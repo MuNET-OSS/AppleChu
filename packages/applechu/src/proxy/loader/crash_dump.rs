@@ -21,6 +21,7 @@ const EXCEPTION_CONTINUE_SEARCH: i32 = 0;
 const EXCEPTION_STACK_OVERFLOW: u32 = 0xC00000FD;
 
 static CRASH_HANDLING: AtomicBool = AtomicBool::new(false);
+static INSTALLED: AtomicBool = AtomicBool::new(false);
 
 extern "system" {
     fn CreateDirectoryA(path: *const u8, security: *const c_void) -> i32;
@@ -47,6 +48,9 @@ struct SYSTEMTIME {
 }
 
 pub unsafe fn install() {
+    if INSTALLED.swap(true, Ordering::AcqRel) {
+        return;
+    }
     // VEH（first=1，最高优先级）：异常分发最早期捕获，不会被游戏/第三方 DLL 后装的
     // UEF 顶掉，覆盖游戏本体与其他环境的致命崩溃
     AddVectoredExceptionHandler(1, vectored_handler);
@@ -203,5 +207,7 @@ pub fn log_panic_context(scope: &str, name: &str) {
         "Rust panic caught: {}: {}; report: {}",
         scope, name, path
     ));
-    crash_ui::show(&report, &crash_dir, None);
+    if INSTALLED.load(Ordering::Acquire) {
+        crash_ui::show(&report, &crash_dir, None);
+    }
 }

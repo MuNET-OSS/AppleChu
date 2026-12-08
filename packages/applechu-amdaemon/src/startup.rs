@@ -176,7 +176,9 @@ fn initialize_hooks() -> Result<(), String> {
         AMDAEMON_MODULE_ORDER,
     )?;
     crate::amvideo_loader::install();
-    unsafe { crate::exit_trace::install() };
+    if winhttp::amdaemon::crash_handler_enabled(&base_dir) {
+        unsafe { crate::exit_trace::install() };
+    }
     crate::console::info("AM Daemon compatibility initialization completed");
     Ok(())
 }

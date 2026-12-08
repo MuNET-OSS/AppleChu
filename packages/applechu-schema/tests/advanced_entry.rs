@@ -10,13 +10,18 @@ fn advanced_entry_is_marked_and_omitted_from_default_config() {
     let entry = schema
         .entry("System", "EnableConsole")
         .expect("EnableConsole must exist");
+    let crash_handler = schema
+        .entry("System", "EnableCrashHandler")
+        .expect("EnableCrashHandler must exist");
     let manifest = schema.manifest_toml().expect("manifest must serialize");
     let default_config = schema.default_config_toml();
 
     // Then: 清单标记该项，默认配置不提前展开它。
     assert!(entry.advanced);
+    assert!(crash_handler.advanced);
     assert!(manifest.contains("advanced = true"));
     assert!(!default_config.contains("EnableConsole"));
+    assert!(!default_config.contains("EnableCrashHandler"));
 }
 
 #[test]

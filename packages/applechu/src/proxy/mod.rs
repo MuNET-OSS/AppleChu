@@ -175,12 +175,19 @@ unsafe extern "system" fn entry_bootstrap() {
         restore_entry_point();
     }
 
-    loader::crash_dump::install();
+    let crash_handler_enabled = base_dir().is_none_or(|dir| {
+        crate::system_config::is_crash_handler_enabled(crate::config::Config::global(&dir))
+    });
+    if crash_handler_enabled {
+        loader::crash_dump::install();
+    }
     loader::load_mods();
     if let Some(base_dir) = base_dir() {
         crate::amdaemon::auto_start(&base_dir);
     }
-    loader::exit_trace::install();
+    if crash_handler_enabled {
+        loader::exit_trace::install();
+    }
 
     if HIJACK.game_base != 0 {
         d3d9::install_early(HIJACK.game_base);

@@ -27,5 +27,9 @@ pub use openssl::OpenSslConfig;
 pub use process::{auto_start, stop_auto_started};
 pub use runtime::initialize;
 
+pub fn crash_handler_enabled(base_dir: &str) -> bool {
+    crate::system_config::is_crash_handler_enabled(crate::config::Config::global(base_dir))
+}
+
 #[cfg(test)]
 pub(crate) use launch::AmdaemonConfig;

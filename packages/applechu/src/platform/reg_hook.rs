@@ -175,12 +175,6 @@ impl RegValue {
 pub fn init(api: &Api, _config: &Config) {
     let _ = API.set(*api);
     install_hooks(api);
-    push_key(HKEY_LOCAL_MACHINE, "SYSTEM\\SEGA", Vec::new());
-    push_key(
-        HKEY_LOCAL_MACHINE,
-        "SYSTEM\\SEGA\\SystemProperty",
-        Vec::new(),
-    );
 }
 
 pub fn push_key(root: usize, path: &str, values: Vec<RegValue>) {

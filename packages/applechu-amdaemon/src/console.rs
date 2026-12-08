@@ -75,15 +75,21 @@ pub(crate) fn initialize(base_dir: &str) -> bool {
     let inherited =
         (!inherited.is_null() && inherited != INVALID_HANDLE_VALUE).then_some(inherited);
 
+    let crash_handler_enabled = winhttp::amdaemon::crash_handler_enabled(base_dir);
+
     if std::env::var_os(winhttp::amdaemon::INHERIT_CONSOLE_ENV).is_some() {
-        return start_on(inherited, "AM Daemon proxy started on the game console");
+        return start_on(
+            inherited,
+            crash_handler_enabled,
+            "AM Daemon proxy started on the game console",
+        );
     }
 
     // 继承来的控制台/管道属于父进程（cmd 窗口、wine 终端），不是自己开的窗口，
     // 既不需要隐藏也没法隐藏：HideWindow 只该拦住「新建控制台窗口」这一步。
     // Wine 下 AttachConsole(父进程) 不可用，父进程是 Linux shell，没有 Windows 控制台可挂
     if inherited.is_some() || winhttp::amdaemon::hide_window(base_dir) {
-        return start_on(inherited, "AM Daemon proxy started");
+        return start_on(inherited, crash_handler_enabled, "AM Daemon proxy started");
     }
 
     unsafe {
@@ -98,18 +104,22 @@ pub(crate) fn initialize(base_dir: &str) -> bool {
         }
     }
     print_banner();
-    crate::crash::install();
+    if crash_handler_enabled {
+        crate::crash::install();
+    }
     info("AM Daemon proxy started");
     true
 }
 
-fn start_on(handle: Option<HANDLE>, message: &str) -> bool {
+fn start_on(handle: Option<HANDLE>, crash_handler_enabled: bool, message: &str) -> bool {
     // None 表示有意不往控制台写（只落文件日志），不算失败
     let ready = handle
         .map(|handle| set_output(handle, false))
         .unwrap_or(true);
     print_banner();
-    crate::crash::install();
+    if crash_handler_enabled {
+        crate::crash::install();
+    }
     info(message);
     ready
 }

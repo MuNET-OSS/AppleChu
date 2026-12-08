@@ -1056,7 +1056,7 @@ mod tests {
         let config = schema.default_config_toml();
 
         for name in [
-            "Clock", "Misc", "DVD", "Epay", "OpenSsl", "Hwmon", "Hwreset", "HookMode",
+            "Clock", "DVD", "Epay", "OpenSsl", "Hwmon", "Hwreset", "HookMode",
         ] {
             assert!(schema.section(name).is_none());
             assert!(!config.contains(&format!("[{name}]")));
@@ -1065,6 +1065,8 @@ mod tests {
             .section("AMVideo")
             .is_some_and(|section| section.hidden));
         assert!(!config.contains("[AMVideo]"));
+        assert!(schema.section("Misc").is_some_and(|section| section.hidden));
+        assert!(!config.contains("[Misc]"));
         assert!(config.contains("[PCBID]"));
         assert!(config.contains("[VFS]"));
         assert!(config.contains("[SliderDevice]"));

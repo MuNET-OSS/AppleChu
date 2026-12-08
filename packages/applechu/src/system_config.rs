@@ -39,6 +39,9 @@ crate::config_section! {
             pub enable_console: bool = true,
             advanced: true,
             comment: "启用日志显示控制台";
+            pub enable_crash_handler: bool = true,
+            advanced: true,
+            comment: "启用崩溃处理器";
             pub lan_slave: bool = false,
             comment: "店内联机从机模式";
             pub mode: CabinetMode = CabinetMode::Sp,
@@ -84,9 +87,28 @@ mod tests {
 
         // Then: 默认配置隐藏高级项，显式值则使用规范键名保留。
         assert!(!absent_output.contains("EnableConsole"));
+        assert!(!absent_output.contains("EnableCrashHandler"));
         assert!(!absent_output.contains("是否创建新的控制台窗口"));
         assert!(explicit_output.contains("EnableConsole = false"));
         assert!(!explicit_output.contains("enable_console"));
+    }
+
+    #[test]
+    fn crash_handler_is_enabled_by_default_and_can_be_disabled() {
+        let default_cfg = Config::parse(".", "ConfigVersion = 1\n").expect("测试配置必须有效");
+        assert!(is_crash_handler_enabled(&default_cfg));
+        assert!(!default_cfg.to_toml().contains("EnableCrashHandler"));
+
+        let disabled_cfg = Config::parse(
+            ".",
+            "ConfigVersion = 1\n[System]\nenable_crash_handler = false\n",
+        )
+        .expect("测试配置必须有效");
+        assert!(disabled_cfg.diagnostics().is_empty());
+        assert!(!is_crash_handler_enabled(&disabled_cfg));
+        assert!(disabled_cfg
+            .to_toml()
+            .contains("EnableCrashHandler = false"));
     }
 
     #[test]
@@ -114,6 +136,13 @@ pub(crate) fn is_sp_mode(config: &Config) -> bool {
         .section::<SystemConfig>()
         .filter(|config| config.enabled)
         .is_none_or(|config| config.is_sp_mode())
+}
+
+pub(crate) fn is_crash_handler_enabled(config: &Config) -> bool {
+    config
+        .section::<SystemConfig>()
+        .filter(|config| config.enabled)
+        .is_none_or(|config| config.enable_crash_handler)
 }
 
 crate::config_section! {

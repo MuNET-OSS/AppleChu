@@ -128,9 +128,13 @@ mod tests {
         assert_eq!(example, schema.default_config_toml());
         assert!(full.parse::<toml::Table>().is_ok());
         assert!(!example.contains("EnableConsole"));
+        assert!(!example.contains("EnableCrashHandler"));
         assert!(!example.contains("[AMVideo]"));
         assert!(!full.contains("[AMVideo]"));
+        assert!(!example.contains("[Misc]"));
+        assert!(!full.contains("[Misc]"));
         assert!(full.contains("#EnableConsole = true"));
+        assert!(full.contains("#EnableCrashHandler = true"));
         assert!(full.contains("#AppendConfigArgs = true"));
         assert!(example.contains("#Test = 0x70"));
         assert!(example.contains("#Hotkey = 0x24"));
