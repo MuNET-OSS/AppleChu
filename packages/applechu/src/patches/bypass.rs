@@ -70,9 +70,13 @@ const fn patch_appuser_branch(mut bytes: [u8; 34]) -> [u8; 34] {
     bytes
 }
 
+const APPUSER_250_PATTERN: &str =
+    "83 7C 24 04 00 75 1A 56 E8 33 E1 FF FF 8B 70 04 E8 9B FF FF FF 56 8B C8 E8 13 FF FF FF 83 C4 04 5E C3";
+
 pub(crate) fn apply_early<M: PatchMemory>(api: &M, config: &Config) {
-    apply_bypass_1080p(api, config);
+    // 1080p 补丁会把紧随其后的分辨率比较字节清为 NOP，必须先完成 120Hz 特征匹配与改写
     apply_bypass_120hz(api, config);
+    apply_bypass_1080p(api, config);
     if !config
         .section::<BypassAppUserConfig>()
         .is_some_and(|config| config.enabled)
@@ -85,9 +89,9 @@ pub(crate) fn apply_early<M: PatchMemory>(api: &M, config: &Config) {
             name: "bypass AppUser check",
             variants: &[
                 PatchVariant {
-                    pattern: None,
+                    pattern: Some(APPUSER_250_PATTERN),
                     pattern_offset: 0,
-                    known_offsets: &[0x8B3A0],
+                    known_offsets: &[0x8B3A0, 0x8CB30],
                     expected: &APPUSER_250_EXPECTED,
                     patch: &APPUSER_250_PATCH,
                 },
