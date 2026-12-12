@@ -152,12 +152,13 @@ mod tests {
     #[test]
     fn localhost_stub_v2_parses_and_validates_target_slice() {
         let (bytes, mask) = parse_pattern(LOCALHOST_STUB_V2).expect("签名必须有效");
-        assert_eq!(bytes.len(), 28);
-        assert_eq!(mask.len(), 28);
+        assert_eq!(bytes.len(), 29);
+        assert_eq!(mask.len(), 29);
         // 2.55 rva 0x412630 真实序列
-        let fn_255: [u8; 28] = [
+        let fn_255: [u8; 29] = [
             0x48, 0x83, 0xEC, 0x28, 0xFF, 0x15, 0xA6, 0x00, 0x33, 0x00, 0x8B, 0xC8, 0x3D, 0xFF,
             0xFF, 0xFF, 0x00, 0x77, 0x0A, 0xB8, 0x01, 0x00, 0x00, 0x00, 0x48, 0x83, 0xC4, 0x28,
+            0xC3,
         ];
         let stub: [u8; 13] = fn_255[LOCALHOST_STUB_V2_OFFSET..LOCALHOST_STUB_V2_OFFSET + 13]
             .try_into()
