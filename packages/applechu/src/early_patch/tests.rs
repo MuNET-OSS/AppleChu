@@ -510,3 +510,26 @@ fn appuser_matches_255_revision_site_by_pattern() {
     assert_eq!(image[0x8B855], 0x75);
     assert_eq!(image[0x8DF05], 0xEB);
 }
+
+#[test]
+fn unlock_track_clamp_is_patched_by_pattern_for_255() {
+    // Given: 2.55 clamp 指令整体移动至非历史已知偏移处。
+    let offset = 0x4000;
+    let mut image = vec![0x90; 0x5000];
+    image[offset..offset + 11]
+        .copy_from_slice(&[0xB8, 0x07, 0, 0, 0, 0x3B, 0xC1, 0x0F, 0x47, 0xC1, 0xC3]);
+    let memory = FakeMemory::new(image);
+
+    // When: 执行 UnlockTracks early patch。
+    patches::apply_pre_tls(&memory, &config("[UnlockTracks]\nmax=7"));
+
+    // Then: 通过特征码仍可将返回上限改为 99 并 NOP 掉条件移动。
+    assert_eq!(
+        &memory.image.borrow()[offset + 1..offset + 5],
+        &99_i32.to_le_bytes()
+    );
+    assert_eq!(
+        &memory.image.borrow()[offset + 7..offset + 10],
+        &[0x90, 0x90, 0x90]
+    );
+}

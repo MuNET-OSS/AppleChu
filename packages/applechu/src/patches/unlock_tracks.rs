@@ -4,8 +4,10 @@ use crate::util::memory::PatchMemory;
 use crate::util::pattern;
 
 const MAX_TRACKS_PATTERN: &str = "B8 ?? ?? ?? ?? C3 CC CC CC CC CC CC CC CC CC CC 8B 44 24 04 53 B3 14 8B 10 85 D2 78 1E 83 FA 10";
+const CLAMP_250_PATTERN: &str = "B8 07 00 00 00 3B C1 0F 47 C1 C3";
 const CLAMP_247_OFFSET: u32 = 0x6F8F92;
 const CLAMP_250_OFFSET: u32 = 0x3DF06D;
+const CLAMP_255_OFFSET: u32 = 0x3E30CD;
 
 crate::config_section! {
     pub(crate) struct UnlockTracksConfig => UNLOCK_TRACKS_CONFIG_SECTION {
@@ -43,9 +45,9 @@ fn apply_unlock_limit<M: PatchMemory>(api: &M) {
             name: "unlock track limit",
             variants: &[
                 PatchVariant {
-                    pattern: None,
+                    pattern: Some(CLAMP_250_PATTERN),
                     pattern_offset: 0,
-                    known_offsets: &[CLAMP_250_OFFSET],
+                    known_offsets: &[CLAMP_250_OFFSET, CLAMP_255_OFFSET],
                     expected: &[0xB8, 0x07, 0, 0, 0, 0x3B, 0xC1, 0x0F, 0x47, 0xC1, 0xC3],
                     patch: &[0xB8, 0x63, 0, 0, 0, 0x3B, 0xC1, 0x90, 0x90, 0x90, 0xC3],
                 },
