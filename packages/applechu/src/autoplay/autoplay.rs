@@ -17,13 +17,13 @@ static DEMO_IS_DWORD: AtomicBool = AtomicBool::new(false);
 static PRESET_OFF: AtomicU32 = AtomicU32::new(0);
 
 const DEMO_CHECKER_BYTE_SIG: [u8; 23] = [
-    0x80, 0xB9, 0, 0, 0, 0, 0x00, 0x74, 0x00, 0x83, 0xB9, 0, 0, 0, 0, 0x00, 0x0F, 0x95, 0xC0,
-    0xC3, 0x32, 0xC0, 0xC3,
+    0x80, 0xB9, 0, 0, 0, 0, 0x00, 0x74, 0x00, 0x83, 0xB9, 0, 0, 0, 0, 0x00, 0x0F, 0x95, 0xC0, 0xC3,
+    0x32, 0xC0, 0xC3,
 ];
 const DEMO_CHECKER_BYTE_MASK: &str = "xx????xx?xx????xxxxxxxx";
 const DEMO_CHECKER_DWORD_SIG: [u8; 23] = [
-    0x83, 0xB9, 0, 0, 0, 0, 0x00, 0x75, 0x03, 0x32, 0xC0, 0xC3, 0x83, 0xB9, 0, 0, 0, 0, 0x00,
-    0x0F, 0x95, 0xC0, 0xC3,
+    0x83, 0xB9, 0, 0, 0, 0, 0x00, 0x75, 0x03, 0x32, 0xC0, 0xC3, 0x83, 0xB9, 0, 0, 0, 0, 0x00, 0x0F,
+    0x95, 0xC0, 0xC3,
 ];
 const DEMO_CHECKER_DWORD_MASK: &str = "xx????xxxxxxxx????xxxxx";
 
@@ -93,14 +93,7 @@ pub fn init(api: &Api, hotkey: i32) {
     JUDGE_ADDR.store(judge, Ordering::Release);
     api.log_info(&format!("Autoplay JudgeTapChecker::check @ 0x{judge:08X}"));
 
-    let state_ptr = find_state_ptr(
-        api,
-        text_base,
-        text_size,
-        checker,
-        game_base,
-        game_size,
-    );
+    let state_ptr = find_state_ptr(api, text_base, text_size, checker, game_base, game_size);
     if state_ptr == 0 {
         api.log_error("Autoplay init failed: global game state pointer not found");
         return;
@@ -277,7 +270,8 @@ fn find_state_ptr(
                         }
                     }
                 }
-                if q + 6 <= text.len() && text[q] == 0x8B && text[q + 1] == ((rm << 3) | 0x05) as u8 {
+                if q + 6 <= text.len() && text[q] == 0x8B && text[q + 1] == ((rm << 3) | 0x05) as u8
+                {
                     if let Some(target) = read_le_u32(&text, q + 2).map(|value| value as usize) {
                         if (game_base..game_end).contains(&target) {
                             return target;
@@ -603,10 +597,9 @@ mod tests {
     fn matches_aob(bytes: &[u8], pattern: &[u8], mask: &str) -> bool {
         bytes.len() == pattern.len()
             && pattern.len() == mask.len()
-            && bytes
-                .iter()
-                .zip(pattern.iter().zip(mask.as_bytes()))
-                .all(|(actual, (expected, kind))| *kind != b'?' && *actual == *expected || *kind == b'?')
+            && bytes.iter().zip(pattern.iter().zip(mask.as_bytes())).all(
+                |(actual, (expected, kind))| *kind != b'?' && *actual == *expected || *kind == b'?',
+            )
     }
 
     #[test]
