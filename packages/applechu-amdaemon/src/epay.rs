@@ -3,6 +3,7 @@ use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
+use windows_sys::Win32::Foundation::HMODULE;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, LoadLibraryA};
 
 use applechu::amdaemon::EpayConfig;
@@ -12,6 +13,10 @@ use applechu::iohook::hook_table::{
 use applechu::iohook::proc_addr;
 use applechu::platform::reg_hook::{self, RegValue, HKEY_LOCAL_MACHINE};
 use applechu::util::api::Api;
+
+const THINCA_V1_DLL: &str = "ThincaPayment.dll";
+const THINCA_V2_DLL: &str = "thincapayment2.dll";
+static THINCA_V2_VERSION: &[u8] = b"2.2.0\0";
 
 type GetVersionFn = unsafe extern "system" fn() -> u64;
 type GetInstanceFn = unsafe extern "system" fn(u64) -> *mut ThincaMain;
@@ -86,9 +91,12 @@ pub fn init(api: &Api, config: &EpayConfig) {
                 original: ptr::addr_of_mut!(ORIG_GET_INSTANCE_PTR),
             },
         ];
-        proc_addr::push("ThincaPayment.dll", &symbols, sync_originals);
+        proc_addr::push(THINCA_V1_DLL, &symbols, sync_originals);
+        let v2_symbols = thinca2_hook_symbols();
+        proc_addr::push(THINCA_V2_DLL, &v2_symbols, sync_noop);
         proc_addr::push_get_proc_ordinal_override(thinca_ordinal_override);
-        let mut patched = hook_table_apply(null_module(), "ThincaPayment.dll", &symbols);
+        let mut patched = hook_table_apply(null_module(), THINCA_V1_DLL, &symbols);
+        patched += hook_table_apply(null_module(), THINCA_V2_DLL, &v2_symbols);
         let ordinal_symbols = [
             OrdinalHookSymbol {
                 ordinal: 1,
@@ -101,7 +109,9 @@ pub fn init(api: &Api, config: &EpayConfig) {
                 original: ptr::addr_of_mut!(ORIG_GET_INSTANCE_PTR),
             },
         ];
-        patched += hook_table_apply_ordinals(null_module(), "ThincaPayment.dll", &ordinal_symbols);
+        patched += hook_table_apply_ordinals(null_module(), THINCA_V1_DLL, &ordinal_symbols);
+        patched +=
+            hook_table_apply_ordinals(null_module(), THINCA_V2_DLL, &thinca2_ordinal_symbols());
         sync_originals();
         api.log_info(&format!(
             "E-pay compatibility ready with {patched} patched entries"
@@ -110,16 +120,88 @@ pub fn init(api: &Api, config: &EpayConfig) {
 }
 
 fn thinca_ordinal_override(module: usize, ordinal: u16) -> Option<*const ()> {
-    let thinca = unsafe { GetModuleHandleA(c"ThincaPayment.dll".as_ptr().cast()) };
-    if thinca.is_null() || thinca as usize != module {
-        return None;
+    let v1 = unsafe { GetModuleHandleA(c"ThincaPayment.dll".as_ptr().cast()) };
+    if !v1.is_null() && v1 as usize == module {
+        return match ordinal {
+            1 => Some(hooked_get_version as *const ()),
+            2 => Some(hooked_get_instance as *const ()),
+            _ => None,
+        };
     }
+
+    let v2 = unsafe { GetModuleHandleA(c"thincapayment2.dll".as_ptr().cast()) };
+    if !v2.is_null() && v2 as usize == module {
+        return thinca2_ordinal_detour(ordinal);
+    }
+
+    None
+}
+
+fn thinca2_ordinal_detour(ordinal: u16) -> Option<*const ()> {
     match ordinal {
-        1 => Some(hooked_get_version as *const ()),
-        2 => Some(hooked_get_instance as *const ()),
+        1 => Some(thinca2_get_version as *const ()),
+        2 => Some(thinca2_create_handle as *const ()),
+        4 => Some(thinca2_is_running as *const ()),
+        11 | 12 => Some(thinca2_get_brand_data as *const ()),
+        3 | 5 | 6 | 9 | 10 | 14 | 18 | 20 | 24 | 26 | 41 | 45 | 47 | 48 | 52 => {
+            Some(thinca2_ok as *const ())
+        }
         _ => None,
     }
 }
+
+fn thinca2_ordinal_symbols() -> Vec<OrdinalHookSymbol> {
+    const ORDINALS: &[u16] = &[
+        1, 2, 3, 4, 5, 6, 9, 10, 11, 12, 14, 18, 20, 24, 26, 41, 45, 47, 48, 52,
+    ];
+    ORDINALS
+        .iter()
+        .filter_map(|&ordinal| {
+            thinca2_ordinal_detour(ordinal).map(|patch| OrdinalHookSymbol {
+                ordinal,
+                patch,
+                original: ptr::null_mut(),
+            })
+        })
+        .collect()
+}
+
+fn thinca2_hook_symbols() -> Vec<HookSymbol> {
+    const EXPORTS: &[(&str, u16)] = &[
+        ("ThincaPayment2_GetVersion", 1),
+        ("ThincaPayment2_CreateHandle", 2),
+        ("ThincaPayment2_CloseHandle", 3),
+        ("ThincaPayment2_IsRunning", 4),
+        ("ThincaPayment2_LoadBrandResource", 5),
+        ("ThincaPayment2_LoadRwAdapter", 6),
+        ("ThincaPayment2_SetGoodsCode", 9),
+        ("ThincaPayment2_SetQrCodeImageFormat", 10),
+        ("ThincaPayment2_GetBrandName", 11),
+        ("ThincaPayment2_GetBrandIcon", 12),
+        ("ThincaPayment2_AddEvent", 14),
+        ("ThincaPayment2_AuthenticateTerminal", 18),
+        ("ThincaPayment2_RemoveTerminal", 20),
+        ("ThincaPayment2_CheckDeal", 24),
+        ("ThincaPayment2_NfcPayment", 26),
+        ("ThincaPayment2_NfcBalanceInquiry", 41),
+        ("ThincaPayment2_QrMpmPayment", 45),
+        ("ThincaPayment2_QrMpmVoidPayment", 47),
+        ("ThincaPayment2_CancelRequest", 48),
+        ("ThincaPayment2_CheckBrandListForEachService", 52),
+    ];
+    EXPORTS
+        .iter()
+        .filter_map(|&(name, ordinal)| {
+            thinca2_ordinal_detour(ordinal).map(|patch| HookSymbol {
+                name,
+                patch,
+                original: ptr::null_mut(),
+            })
+        })
+        .collect()
+}
+
+fn sync_noop() {}
 
 fn register_values() {
     reg_hook::push_key(
@@ -160,30 +242,50 @@ fn register_values() {
 fn preload_dependencies(api: &Api) {
     for (name, apply_dns) in [
         (b"thincahttpclient.dll\0".as_slice(), true),
-        (b"ThincaPayment.dll\0".as_slice(), false),
         (b"thincatcapclient.dll\0".as_slice(), false),
     ] {
         let module = unsafe { LoadLibraryA(name.as_ptr()) };
         if module.is_null() {
             api.log_warn(&format!(
                 "Failed to load E-pay dependency: {}",
-                String::from_utf8_lossy(&name[..name.len() - 1])
+                cstr_name(name)
             ));
             continue;
         }
+        attach_dependency_hooks(api, cstr_name(name), module, apply_dns);
+    }
 
-        let path_patched = unsafe { applechu::platform::path_hook::apply_hooks(module) };
-        let dns_patched = if apply_dns {
-            unsafe { crate::dns::apply_hooks(module) }
-        } else {
-            0
-        };
-        if path_patched + dns_patched > 0 {
-            api.log_info(&format!(
-                "E-pay dependency attached: {}",
-                String::from_utf8_lossy(&name[..name.len() - 1])
-            ));
+    // 2.55 起支付库由 ThincaPayment.dll 升级为 thincapayment2.dll，按版本存在性二选一预加载
+    let mut payment_loaded = false;
+    for name in [
+        b"thincapayment2.dll\0".as_slice(),
+        b"ThincaPayment.dll\0".as_slice(),
+    ] {
+        let module = unsafe { LoadLibraryA(name.as_ptr()) };
+        if !module.is_null() {
+            attach_dependency_hooks(api, cstr_name(name), module, false);
+            payment_loaded = true;
+            break;
         }
+    }
+    if !payment_loaded {
+        api.log_warn("Failed to load E-pay dependency: ThincaPayment.dll / thincapayment2.dll");
+    }
+}
+
+fn cstr_name(name: &[u8]) -> String {
+    String::from_utf8_lossy(&name[..name.len().saturating_sub(1)]).into_owned()
+}
+
+fn attach_dependency_hooks(api: &Api, name: String, module: HMODULE, apply_dns: bool) {
+    let path_patched = unsafe { applechu::platform::path_hook::apply_hooks(module) };
+    let dns_patched = if apply_dns {
+        unsafe { crate::dns::apply_hooks(module) }
+    } else {
+        0
+    };
+    if path_patched + dns_patched > 0 {
+        api.log_info(&format!("E-pay dependency attached: {name}"));
     }
 }
 
@@ -278,6 +380,45 @@ unsafe extern "system" fn thinca_pointer(_this: *mut ThincaImpl, _value: *mut c_
     0
 }
 unsafe extern "system" fn thinca_value(_this: *mut ThincaImpl, _value: u64) -> u64 {
+    0
+}
+
+unsafe extern "system" fn thinca2_get_version() -> *const c_char {
+    THINCA_V2_VERSION.as_ptr().cast()
+}
+
+unsafe extern "system" fn thinca2_create_handle(
+    _cfg: *const c_void,
+    _a2: usize,
+    _a3: usize,
+    out_handle: *mut usize,
+) -> i32 {
+    if !out_handle.is_null() {
+        *out_handle = 1;
+    }
+    0
+}
+
+unsafe extern "system" fn thinca2_is_running(_handle: usize) -> i32 {
+    0
+}
+
+unsafe extern "system" fn thinca2_get_brand_data(
+    _handle: usize,
+    _brand: u32,
+    buf: *mut u8,
+    out_size: *mut u32,
+) -> i32 {
+    if !buf.is_null() {
+        *buf = 0;
+    }
+    if !out_size.is_null() {
+        *out_size = 0;
+    }
+    0
+}
+
+unsafe extern "system" fn thinca2_ok() -> i32 {
     0
 }
 
