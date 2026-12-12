@@ -14,6 +14,16 @@ const TLS_FLAG_PATTERN: &str = "85 C0 75 07 BE 00 00 ?? 00 EB 02 33 F6 8B 5B 34"
 const TLS_FLAG_PATTERN_OFFSET: isize = 7;
 const ENCRYPTION_FIRST_PATTERN_OFFSET: isize = 0;
 const ENCRYPTION_SECOND_PATTERN_OFFSET: isize = 4;
+const ENCRYPTION_FIRST_FF_PATTERN: &str = concat!(
+    "FF 00 00 00 ?? 00 00 00 ",
+    "?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ",
+    "01 00 00 00 00 00 00 40 FF FF FF 3F"
+);
+const ENCRYPTION_SECOND_FF_PATTERN: &str = concat!(
+    "?? 00 00 00 FF 00 00 00 ",
+    "?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ",
+    "01 00 00 00 00 00 00 40 FF FF FF 3F"
+);
 const ENCRYPTION_FIRST_F5_PATTERN: &str = concat!(
     "F5 00 00 00 ?? 00 00 00 ",
     "?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ",
@@ -87,6 +97,14 @@ pub(crate) fn apply_early<M: PatchMemory>(api: &M, config: &Config) {
             &VersionedPatch {
                 name: "disable encryption 1",
                 variants: &[
+                    // 优先匹配新版 0xFF 结构体，避免旧偏移恰为 0x00 时被误判为已应用补丁
+                    PatchVariant {
+                        pattern: Some(ENCRYPTION_FIRST_FF_PATTERN),
+                        pattern_offset: ENCRYPTION_FIRST_PATTERN_OFFSET,
+                        known_offsets: &[0x18613B4],
+                        expected: &[0xFF],
+                        patch: &[0x00],
+                    },
                     PatchVariant {
                         pattern: Some(ENCRYPTION_FIRST_F5_PATTERN),
                         pattern_offset: ENCRYPTION_FIRST_PATTERN_OFFSET,
@@ -109,6 +127,13 @@ pub(crate) fn apply_early<M: PatchMemory>(api: &M, config: &Config) {
             &VersionedPatch {
                 name: "disable encryption 2",
                 variants: &[
+                    PatchVariant {
+                        pattern: Some(ENCRYPTION_SECOND_FF_PATTERN),
+                        pattern_offset: ENCRYPTION_SECOND_PATTERN_OFFSET,
+                        known_offsets: &[0x18613B8],
+                        expected: &[0xFF],
+                        patch: &[0x00],
+                    },
                     PatchVariant {
                         pattern: Some(ENCRYPTION_SECOND_F5_PATTERN),
                         pattern_offset: ENCRYPTION_SECOND_PATTERN_OFFSET,
@@ -219,6 +244,26 @@ mod tests {
             Some(7)
         );
         assert_eq!(bytes[7], 0x80);
+    }
+
+    #[test]
+    fn encryption_signatures_match_ff_revision_when_offsets_move() {
+        // Given: 2.55 版本的加密结构体使用 0xFF 字节
+        let bytes = encryption_fixture(0xFF);
+
+        // When: 分别定位两个 FF 特征码
+        let first = find_pattern(&bytes, ENCRYPTION_FIRST_FF_PATTERN);
+        let second = find_pattern(&bytes, ENCRYPTION_SECOND_FF_PATTERN);
+
+        // Then: 精确命中两个需要清零的字节位置
+        assert_eq!(
+            first.and_then(|offset| offset.checked_add_signed(ENCRYPTION_FIRST_PATTERN_OFFSET)),
+            Some(0)
+        );
+        assert_eq!(
+            second.and_then(|offset| offset.checked_add_signed(ENCRYPTION_SECOND_PATTERN_OFFSET)),
+            Some(4)
+        );
     }
 
     #[test]

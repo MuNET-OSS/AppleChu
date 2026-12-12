@@ -393,3 +393,28 @@ fn appuser_uses_current_revision_site_in_single_pre_tls_pass() {
     assert_eq!(image[0x8A0C5], 0x75);
     assert_eq!(image[0x8B3A5], 0xEB);
 }
+
+#[test]
+fn encryption_255_ff_revision_ignores_legacy_zero_offsets() {
+    // Given: 旧版本已知偏移处恰为 0x00，2.55 真实 FF 结构体位于新偏移。
+    let mut image = pe_image(0x1820000);
+    image[0x17D200C] = 0x00;
+    image[0x17D2010] = 0x00;
+    image[0x1812814] = 0x00;
+    image[0x1812818] = 0x00;
+    let target = 0x1818000;
+    image[target..target + 36].copy_from_slice(&[
+        0xFF, 0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, 0x00, 0x20, 0x50, 0x93, 0x01, 0x20, 0x50, 0x93,
+        0x01, 0x30, 0x50, 0x93, 0x01, 0x30, 0x50, 0x93, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x40, 0xFF, 0xFF, 0xFF, 0x3F,
+    ]);
+    let memory = FakeMemory::new(image);
+
+    // When: 执行 pre-TLS 补丁管线，优先匹配新版 FF 特征码。
+    patches::apply_pre_tls(&memory, &config("[DisableEncryption]"));
+
+    // Then: 新偏移处的两个 0xFF 均被清零。
+    let image = memory.image.borrow();
+    assert_eq!(image[target], 0x00);
+    assert_eq!(image[target + 4], 0x00);
+}
