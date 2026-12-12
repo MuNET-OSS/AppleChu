@@ -13,7 +13,27 @@ static HOTKEY: AtomicI32 = AtomicI32::new(VK_HOME);
 static API_HANDLE: OnceLock<Api> = OnceLock::new();
 static STATE_PTR: AtomicUsize = AtomicUsize::new(0);
 static DEMO_OFF: AtomicU32 = AtomicU32::new(0);
+static DEMO_IS_DWORD: AtomicBool = AtomicBool::new(false);
 static PRESET_OFF: AtomicU32 = AtomicU32::new(0);
+
+const DEMO_CHECKER_BYTE_SIG: [u8; 23] = [
+    0x80, 0xB9, 0, 0, 0, 0, 0x00, 0x74, 0x00, 0x83, 0xB9, 0, 0, 0, 0, 0x00, 0x0F, 0x95, 0xC0,
+    0xC3, 0x32, 0xC0, 0xC3,
+];
+const DEMO_CHECKER_BYTE_MASK: &str = "xx????xx?xx????xxxxxxxx";
+const DEMO_CHECKER_DWORD_SIG: [u8; 23] = [
+    0x83, 0xB9, 0, 0, 0, 0, 0x00, 0x75, 0x03, 0x32, 0xC0, 0xC3, 0x83, 0xB9, 0, 0, 0, 0, 0x00,
+    0x0F, 0x95, 0xC0, 0xC3,
+];
+const DEMO_CHECKER_DWORD_MASK: &str = "xx????xxxxxxxx????xxxxx";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DemoCheckerInfo {
+    addr: usize,
+    demo_off: u32,
+    preset_off: u32,
+    is_dword: bool,
+}
 static JUDGE_ADDR: AtomicUsize = AtomicUsize::new(0);
 static ORIG_JUDGE: AtomicUsize = AtomicUsize::new(0);
 static UPSERT_ADDR: AtomicUsize = AtomicUsize::new(0);
@@ -52,23 +72,17 @@ pub fn init(api: &Api, hotkey: i32) {
         return;
     }
 
-    let demo_checker = find_demo_checker(api, text_base, text_size);
-    if demo_checker == 0 {
+    let Some(checker) = find_demo_checker(api, text_base, text_size) else {
         api.log_error("Autoplay init failed: demo checker not found");
         return;
-    }
-    let Some(demo_off) = read_u32(api, demo_checker.wrapping_add(2)) else {
-        api.log_error("Autoplay init failed: failed to read demo offset");
-        return;
     };
-    let Some(preset_off) = read_u32(api, demo_checker.wrapping_add(11)) else {
-        api.log_error("Autoplay init failed: failed to read preset offset");
-        return;
-    };
-    DEMO_OFF.store(demo_off, Ordering::Release);
-    PRESET_OFF.store(preset_off, Ordering::Release);
+    let demo_checker = checker.addr;
+    DEMO_OFF.store(checker.demo_off, Ordering::Release);
+    DEMO_IS_DWORD.store(checker.is_dword, Ordering::Release);
+    PRESET_OFF.store(checker.preset_off, Ordering::Release);
     api.log_info(&format!(
-        "Autoplay demo checker @ 0x{demo_checker:08X}, offsets +0x{demo_off:X}/+0x{preset_off:X}"
+        "Autoplay demo checker @ 0x{demo_checker:08X}, offsets +0x{:X}/+0x{:X}, dword={}",
+        checker.demo_off, checker.preset_off, checker.is_dword
     ));
 
     let judge = find_judge_check(api, text_base, text_size);
@@ -83,7 +97,7 @@ pub fn init(api: &Api, hotkey: i32) {
         api,
         text_base,
         text_size,
-        demo_checker,
+        checker,
         game_base,
         game_size,
     );
@@ -153,12 +167,42 @@ fn reset_was_used() {
     WAS_USED.store(false, Ordering::Relaxed);
 }
 
-fn find_demo_checker(api: &Api, text_base: usize, text_size: u32) -> usize {
-    let sig = [
-        0x80, 0xB9, 0, 0, 0, 0, 0x00, 0x74, 0x00, 0x83, 0xB9, 0, 0, 0, 0, 0x00, 0x0F, 0x95, 0xC0,
-        0xC3, 0x32, 0xC0, 0xC3,
-    ];
-    api.aob_scan(text_base, text_size, &sig, "xx????xx?xx????xxxxxxxx")
+fn find_demo_checker(api: &Api, text_base: usize, text_size: u32) -> Option<DemoCheckerInfo> {
+    let byte_addr = api.aob_scan(
+        text_base,
+        text_size,
+        &DEMO_CHECKER_BYTE_SIG,
+        DEMO_CHECKER_BYTE_MASK,
+    );
+    if byte_addr != 0 {
+        let demo_off = read_u32(api, byte_addr.wrapping_add(2))?;
+        let preset_off = read_u32(api, byte_addr.wrapping_add(11))?;
+        return Some(DemoCheckerInfo {
+            addr: byte_addr,
+            demo_off,
+            preset_off,
+            is_dword: false,
+        });
+    }
+
+    let dword_addr = api.aob_scan(
+        text_base,
+        text_size,
+        &DEMO_CHECKER_DWORD_SIG,
+        DEMO_CHECKER_DWORD_MASK,
+    );
+    if dword_addr != 0 {
+        let demo_off = read_u32(api, dword_addr.wrapping_add(2))?;
+        let preset_off = read_u32(api, dword_addr.wrapping_add(14))?;
+        return Some(DemoCheckerInfo {
+            addr: dword_addr,
+            demo_off,
+            preset_off,
+            is_dword: true,
+        });
+    }
+
+    None
 }
 
 fn find_judge_check(api: &Api, text_base: usize, text_size: u32) -> usize {
@@ -195,7 +239,7 @@ fn find_state_ptr(
     api: &Api,
     text_base: usize,
     text_size: u32,
-    demo_checker: usize,
+    checker: DemoCheckerInfo,
     game_base: usize,
     game_size: u32,
 ) -> usize {
@@ -203,38 +247,78 @@ fn find_state_ptr(
     if !api.mem_read(text_base, &mut text) {
         return 0;
     }
-    let demo_off = DEMO_OFF.load(Ordering::Acquire);
     let game_end = game_base.saturating_add(game_size as usize);
-    let demo_checker_end = demo_checker.wrapping_add(24);
 
-    for i in 0..text.len().saturating_sub(7) {
-        let addr = text_base.wrapping_add(i);
-        if (demo_checker..demo_checker_end).contains(&addr) || text[i] != 0x80 {
-            continue;
-        }
-        let modrm = text[i + 1];
-        if !(0xB8..=0xBF).contains(&modrm) || modrm == 0xBC {
-            continue;
-        }
-        if read_le_u32(&text, i + 2) != Some(demo_off) || text[i + 6] != 0 {
-            continue;
-        }
+    if !checker.is_dword {
+        let demo_checker = checker.addr;
+        let demo_off = checker.demo_off;
+        let demo_checker_end = demo_checker.wrapping_add(24);
 
-        let rm = (modrm & 7) as usize;
-        let start = i.saturating_sub(300);
-        for q in (start..i.saturating_sub(4)).rev() {
-            if rm == 0 && text[q] == 0xA1 {
-                if let Some(target) = read_le_u32(&text, q + 1).map(|value| value as usize) {
-                    if (game_base..game_end).contains(&target) {
-                        return target;
+        for i in 0..text.len().saturating_sub(7) {
+            let addr = text_base.wrapping_add(i);
+            if (demo_checker..demo_checker_end).contains(&addr) || text[i] != 0x80 {
+                continue;
+            }
+            let modrm = text[i + 1];
+            if !(0xB8..=0xBF).contains(&modrm) || modrm == 0xBC {
+                continue;
+            }
+            if read_le_u32(&text, i + 2) != Some(demo_off) || text[i + 6] != 0 {
+                continue;
+            }
+
+            let rm = (modrm & 7) as usize;
+            let start = i.saturating_sub(300);
+            for q in (start..i.saturating_sub(4)).rev() {
+                if rm == 0 && text[q] == 0xA1 {
+                    if let Some(target) = read_le_u32(&text, q + 1).map(|value| value as usize) {
+                        if (game_base..game_end).contains(&target) {
+                            return target;
+                        }
+                    }
+                }
+                if q + 6 <= text.len() && text[q] == 0x8B && text[q + 1] == ((rm << 3) | 0x05) as u8 {
+                    if let Some(target) = read_le_u32(&text, q + 2).map(|value| value as usize) {
+                        if (game_base..game_end).contains(&target) {
+                            return target;
+                        }
                     }
                 }
             }
-            if q + 6 <= text.len() && text[q] == 0x8B && text[q + 1] == ((rm << 3) | 0x05) as u8 {
-                if let Some(target) = read_le_u32(&text, q + 2).map(|value| value as usize) {
-                    if (game_base..game_end).contains(&target) {
-                        return target;
-                    }
+        }
+    }
+
+    // 2.55 起直接调用或经 E9 thunk 调用 demo_checker，前条指令即 `mov ecx, [global_ptr]`
+    find_state_ptr_by_callers(&text, text_base, checker.addr, game_base, game_end)
+}
+
+fn find_state_ptr_by_callers(
+    text: &[u8],
+    text_base: usize,
+    demo_checker: usize,
+    game_base: usize,
+    game_end: usize,
+) -> usize {
+    for j in 6..text.len().saturating_sub(5) {
+        if text[j] != 0xE8 {
+            continue;
+        }
+        let Some(rel) = read_le_i32(text, j + 1) else {
+            continue;
+        };
+        let call_target = text_base
+            .wrapping_add(j)
+            .wrapping_add(5)
+            .wrapping_add_signed(rel as isize);
+        let matched = call_target == demo_checker
+            || jump_target(text, text_base, call_target) == Some(demo_checker);
+        if !matched {
+            continue;
+        }
+        if text[j - 6] == 0x8B && text[j - 5] == 0x0D {
+            if let Some(target) = read_le_u32(text, j - 4).map(|value| value as usize) {
+                if (game_base..game_end).contains(&target) {
+                    return target;
                 }
             }
         }
@@ -303,7 +387,11 @@ fn write_demo_flags() {
     }
     let demo_off = DEMO_OFF.load(Ordering::Acquire) as usize;
     let preset_off = PRESET_OFF.load(Ordering::Acquire) as usize;
-    let _ = api.mem_write(state.wrapping_add(demo_off), &[1]);
+    if DEMO_IS_DWORD.load(Ordering::Acquire) {
+        let _ = api.mem_write(state.wrapping_add(demo_off), &1u32.to_le_bytes());
+    } else {
+        let _ = api.mem_write(state.wrapping_add(demo_off), &[1]);
+    }
     let _ = api.mem_write(state.wrapping_add(preset_off), &1u32.to_le_bytes());
 }
 
@@ -316,7 +404,11 @@ fn clear_demo_flag() {
     };
     if state != 0 {
         let address = state.wrapping_add(DEMO_OFF.load(Ordering::Acquire) as usize);
-        let _ = api.mem_write(address, &[0]);
+        if DEMO_IS_DWORD.load(Ordering::Acquire) {
+            let _ = api.mem_write(address, &0u32.to_le_bytes());
+        } else {
+            let _ = api.mem_write(address, &[0]);
+        }
     }
 }
 
@@ -459,7 +551,7 @@ fn jump_target(text: &[u8], text_base: usize, target: usize) -> Option<usize> {
         return None;
     }
     let rel = read_le_i32(text, offset.checked_add(1)?)?;
-    Some(target.wrapping_add(5).wrapping_add(rel as usize))
+    Some(target.wrapping_add(5).wrapping_add_signed(rel as isize))
 }
 
 fn hotkey_name(vk: i32) -> String {
@@ -501,5 +593,84 @@ fn read_le_i32(buf: &[u8], offset: usize) -> Option<i32> {
 fn log_info(message: &str) {
     if let Some(api) = API_HANDLE.get() {
         api.log_info(message);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn matches_aob(bytes: &[u8], pattern: &[u8], mask: &str) -> bool {
+        bytes.len() == pattern.len()
+            && pattern.len() == mask.len()
+            && bytes
+                .iter()
+                .zip(pattern.iter().zip(mask.as_bytes()))
+                .all(|(actual, (expected, kind))| *kind != b'?' && *actual == *expected || *kind == b'?')
+    }
+
+    #[test]
+    fn demo_checker_dword_signature_matches_255_layout_and_offsets() {
+        assert_eq!(DEMO_CHECKER_BYTE_SIG.len(), DEMO_CHECKER_BYTE_MASK.len());
+        assert_eq!(DEMO_CHECKER_DWORD_SIG.len(), DEMO_CHECKER_DWORD_MASK.len());
+
+        // 2.55 demo_checker (rva 0x754160) 真实机器码
+        let bytes_255 = [
+            0x83, 0xB9, 0xD0, 0x02, 0x00, 0x00, 0x00, 0x75, 0x03, 0x32, 0xC0, 0xC3, 0x83, 0xB9,
+            0x60, 0x03, 0x00, 0x00, 0x00, 0x0F, 0x95, 0xC0, 0xC3,
+        ];
+        assert!(matches_aob(
+            &bytes_255,
+            &DEMO_CHECKER_DWORD_SIG,
+            DEMO_CHECKER_DWORD_MASK
+        ));
+        assert_eq!(read_le_u32(&bytes_255, 2), Some(0x2D0));
+        assert_eq!(read_le_u32(&bytes_255, 14), Some(0x360));
+    }
+
+    #[test]
+    fn find_state_ptr_by_callers_resolves_direct_and_thunk_calls() {
+        let text_base = 0x0040_1000usize;
+        let game_base = 0x0040_0000usize;
+        let game_end = 0x0200_0000usize;
+        let target_ptr = 0x01D0_A984u32;
+
+        // 场景 A: 经由 E9 thunk 跳转到 demo_checker
+        let mut text = vec![0x90u8; 0x200];
+        let thunk_off = 0x20usize;
+        let checker_off = 0x100usize;
+        let demo_checker = text_base + checker_off;
+        let rel_thunk = (demo_checker as isize - (text_base + thunk_off + 5) as isize) as i32;
+        text[thunk_off] = 0xE9;
+        text[thunk_off + 1..thunk_off + 5].copy_from_slice(&rel_thunk.to_le_bytes());
+
+        let caller_off = 0x80usize;
+        text[caller_off - 6..caller_off - 4].copy_from_slice(&[0x8B, 0x0D]);
+        text[caller_off - 4..caller_off].copy_from_slice(&target_ptr.to_le_bytes());
+        let rel_call =
+            ((text_base + thunk_off) as isize - (text_base + caller_off + 5) as isize) as i32;
+        text[caller_off] = 0xE8;
+        text[caller_off + 1..caller_off + 5].copy_from_slice(&rel_call.to_le_bytes());
+
+        assert_eq!(
+            find_state_ptr_by_callers(&text, text_base, demo_checker, game_base, game_end),
+            target_ptr as usize
+        );
+
+        // 场景 B: 无 thunk，直接 E8 调用 demo_checker（含负向相对偏移）
+        let mut direct_text = vec![0x90u8; 0x200];
+        let checker_off2 = 0x40usize;
+        let caller_off2 = 0x100usize;
+        let demo_checker2 = text_base + checker_off2;
+        direct_text[caller_off2 - 6..caller_off2 - 4].copy_from_slice(&[0x8B, 0x0D]);
+        direct_text[caller_off2 - 4..caller_off2].copy_from_slice(&target_ptr.to_le_bytes());
+        let rel_direct = (demo_checker2 as isize - (text_base + caller_off2 + 5) as isize) as i32;
+        direct_text[caller_off2] = 0xE8;
+        direct_text[caller_off2 + 1..caller_off2 + 5].copy_from_slice(&rel_direct.to_le_bytes());
+
+        assert_eq!(
+            find_state_ptr_by_callers(&direct_text, text_base, demo_checker2, game_base, game_end),
+            target_ptr as usize
+        );
     }
 }
