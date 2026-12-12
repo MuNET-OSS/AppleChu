@@ -15,13 +15,18 @@ const PLAY_UPDATE_PATTERN: &[u8] = &[
     0, 0, 0x8B, 0x1D, 0, 0, 0, 0, 0x8B, 0xCB,
 ];
 const PLAY_UPDATE_MASK: &str = "xxxxxxxx????xxxxx????xx????xx";
+const PLAY_UPDATE_255_PATTERN: &[u8] = &[
+    0x53, 0x55, 0x56, 0x57, 0x6A, 0x01, 0x8B, 0xF1, 0xE8, 0, 0, 0, 0, 0x6A, 0x00, 0x8B, 0xCE, 0xE8,
+    0, 0, 0, 0, 0x8B, 0x2D, 0, 0, 0, 0, 0x8B, 0xCD,
+];
+const PLAY_UPDATE_255_MASK: &str = "xxxxxxxxx????xxxxx????xx????xx";
 const PARTY_WAIT_UPDATE_PATTERN: &[u8] = &[
     0x83, 0xEC, 0x08, 0x53, 0x56, 0x57, 0x6A, 0x01, 0x8B, 0xF1, 0xE8, 0, 0, 0, 0, 0x6A, 0x01, 0x8B,
     0xCE,
 ];
 const PARTY_WAIT_UPDATE_MASK: &str = "xxxxxxxxxxx????xxxx";
-const KNOWN_PLAY_UPDATE_RVAS: &[usize] = &[0x9D42D0];
-const KNOWN_PARTY_WAIT_UPDATE_RVAS: &[usize] = &[0x9D3BD0];
+const KNOWN_PLAY_UPDATE_RVAS: &[usize] = &[0x9D42D0, 0x9F5200];
+const KNOWN_PARTY_WAIT_UPDATE_RVAS: &[usize] = &[0x9D3BD0, 0x9F4AA0];
 
 type UpdateFn = unsafe extern "thiscall" fn(*mut u8) -> *mut c_void;
 
@@ -53,10 +58,18 @@ pub fn shutdown() {
 fn install_play_hook(api: &Api) -> Result<(), String> {
     let target = find_update(
         api,
-        PLAY_UPDATE_PATTERN,
-        PLAY_UPDATE_MASK,
+        PLAY_UPDATE_255_PATTERN,
+        PLAY_UPDATE_255_MASK,
         KNOWN_PLAY_UPDATE_RVAS,
     )
+    .or_else(|| {
+        find_update(
+            api,
+            PLAY_UPDATE_PATTERN,
+            PLAY_UPDATE_MASK,
+            KNOWN_PLAY_UPDATE_RVAS,
+        )
+    })
     .ok_or_else(|| "PlayMusic update method was not found".to_owned())?;
     install_hook(
         api,
@@ -216,4 +229,39 @@ unsafe extern "fastcall" fn hooked_party_wait_update(
     }
     let original: UpdateFn = std::mem::transmute(original_address);
     original(this)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn slice_matches(bytes: &[u8], pattern: &[u8], mask: &str) -> bool {
+        bytes.len() == pattern.len()
+            && pattern.len() == mask.len()
+            && bytes
+                .iter()
+                .zip(pattern.iter().zip(mask.as_bytes()))
+                .all(|(actual, (expected, kind))| *kind != b'x' || actual == expected)
+    }
+
+    #[test]
+    fn play_and_party_wait_patterns_match_expected_lengths_and_255_prologues() {
+        assert_eq!(PLAY_UPDATE_PATTERN.len(), PLAY_UPDATE_MASK.len());
+        assert_eq!(PLAY_UPDATE_255_PATTERN.len(), PLAY_UPDATE_255_MASK.len());
+        assert_eq!(
+            PARTY_WAIT_UPDATE_PATTERN.len(),
+            PARTY_WAIT_UPDATE_MASK.len()
+        );
+
+        let play_255 = [
+            0x53, 0x55, 0x56, 0x57, 0x6A, 0x01, 0x8B, 0xF1, 0xE8, 0x97, 0x02, 0x64, 0xFF, 0x6A,
+            0x00, 0x8B, 0xCE, 0xE8, 0x3C, 0x58, 0x65, 0xFF, 0x8B, 0x2D, 0x54, 0xA9, 0xD0, 0x01,
+            0x8B, 0xCD,
+        ];
+        assert!(slice_matches(
+            &play_255,
+            PLAY_UPDATE_255_PATTERN,
+            PLAY_UPDATE_255_MASK
+        ));
+    }
 }
