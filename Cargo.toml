@@ -3,8 +3,6 @@ members = [
     "packages/applechu",
     "packages/applechu-amdaemon",
     "packages/applechu-config",
-    "packages/applechu-macros",
-    "packages/applechu-schema",
     "packages/chu-abi",
 ]
 default-members = ["packages/applechu"]
@@ -17,17 +15,11 @@ license = "Apache-2.0"
 
 [workspace.dependencies]
 applechu-config = { path = "packages/applechu-config" }
-applechu-macros = { path = "packages/applechu-macros" }
-applechu-schema = { path = "packages/applechu-schema" }
 chu-abi = { path = "packages/chu-abi" }
 forward-dll = "0.1.11"
-linkme = "0.3.36"
 once_cell = "1"
-proc-macro2 = "1"
-quote = "1"
 retour = "0.4.0-alpha.4"
 sha2 = "0.11"
-syn = { version = "2", features = ["full"] }
 toml = "0.8"
 windows-sys = { version = "0.59", features = [
     "Win32_Devices_Communication",

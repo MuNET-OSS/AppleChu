@@ -23,8 +23,11 @@ jobs:
       - name: Format check
         run: cargo fmt --all -- --check
 
-      - name: Schema tests
-        run: cargo test -p applechu-schema --target x86_64-pc-windows-msvc
+      - name: Config tests
+        run: cargo test -p applechu-config --target x86_64-pc-windows-msvc
+
+      - name: Clippy config
+        run: cargo clippy -p applechu-config --all-targets --target x86_64-pc-windows-msvc -- -D warnings
 
       - name: Check game-side proxy
         run: cargo check -p applechu --tests --target i686-pc-windows-msvc

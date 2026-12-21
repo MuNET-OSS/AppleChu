@@ -33,7 +33,11 @@
 
 ## 配置
 
-所有功能通过游戏目录下的 `AppleChu.toml` 控制。每个功能 section 使用统一的 `Enable = true/false` 开关，缺失的 section 和字段都会使用代码默认值。用户文件只保存覆盖项，程序不会因 schema 变化自动重写已有配置。
+所有功能通过游戏目录下的 `AppleChu.toml`（`ConfigVersion = 2`）控制。常用配置分为 6 个顶层段：`[Network]`、`[Display]`、`[Audio]`、`[Input]`、`[Gameplay]`、`[System]`，底层选项与覆盖项位于 `[Advanced]`（默认自动推导，可按需覆盖）。
+
+首次启动会在游戏目录生成 `AppleChu.toml`。检测到旧版 v1 配置时，程序会自动将其备份为 `AppleChu.toml.v1.bak` 并差量迁移到 v2，保留默认与可自动推导的精简结构。
+
+部分可选开关采用“留空或注释即关闭”的写法（例如 `AutoplayKey`、`RestartSongKey`、`MaxTracks`、`FreePlayText`、`CustomVersion` 及计时器）。
 
 > [!NOTE]
 > 如需图形化编辑，可使用 [ChuChartManager](https://github.com/MuNET-OSS/ChuChartManager)
@@ -54,9 +58,7 @@
 | 游戏 | 解锁游戏内容 | 社区贡献功能，内存改写 XML 解锁角色 / 乐曲 / 铭牌 / 语音 / 活动 / 小人 / 称号，不改动磁盘文件 |
 | 游戏 | 自定义计时器 | 单独调整各场景计时器 |
 | 游戏 | 自动游玩 | Autoplay，默认 `Home` 键切换，可配置键位 |
-| 显示 | 解锁 120fps | 解除帧率限制 |
 | 显示 | FPS 显示 | 屏幕内显示实时帧率 |
-| 显示 | 帧率锁定 | 锁定到自定义目标帧率 |
 | 显示 | 绕过 1080P / 120Hz | 跳过分辨率与刷新率检测 |
 | 显示 | DPI 感知 | 启用高 DPI 适配 |
 | 音频 | 强制共享音频 | 使用共享模式输出 |
@@ -70,25 +72,21 @@
 
 ## IO 仿真
 
-AppleChu 内置一套与 segatools 配置和 API 完全兼容的游戏侧 IO 仿真，无需 segatools 即可驱动游戏输入与外设
+AppleChu 内置与 segatools API 兼容的游戏侧 IO 仿真，在 `[Input]` 中通过 `Controller` 和 `Aime` 指定模式，程序会自动推导 IO4、触摸条、LED15093 与 VFD 的启用状态，无需逐项开关。需要单独覆盖时，可在 `[Advanced]` 中显式设置。
 
-| 模块 | 配置段 | 说明 |
+| 配置项 | 取值 | 说明 |
 | --- | --- | --- |
-| 控制器 IO DLL | `[ChuniIo]` | 加载外部 `chuniio` DLL，支持 `path` / `path32` / `path64` |
-| IO4 仿真 | `[Io4]` | 内置 IO4 主控仿真及按钮、AIR、触摸条键位映射 |
-| 触摸条仿真 | `[SliderDevice]` | 内置触摸条设备仿真 |
-| Aime 读卡器 | `[Aime]` | 从 `aime.txt` / `felica.txt` 读卡，支持扫卡键及外部 `iodll` |
-| LED15093 灯板 | `[Led15093]` | LED15093 灯板仿真 |
-| VFD 显示板 | `[Vfd]` | VFD 显示板仿真 |
+| `Controller` | `"keyboard"` / `"native"` / `"split"` / `"*.dll"` | 选择键盘仿真、原装串口、官拆或加载外部 `chuniio` DLL |
+| `Aime` | `"com"` / `"com<N>"` / `"file"` / `"*.txt"` / `"*.dll"` | 选择真实串口读卡器（支持 COM 端口重定向）、本地卡号文件或加载外部 `aimeio` DLL |
 
 > [!IMPORTANT]
-> 键位值为 Windows 虚拟键码（VK code）。若配置了外部 `[ChuniIo]` DLL 或 `[Aime].iodll`，则优先使用外部 DLL
+> 键位配置支持可读按键名（如 `"F1"`、`"Home"`）以及十六进制 Windows 虚拟键码（如 `"0xE2"`）。
 
 ## 构建
 
 需要 Rust nightly 工具链与 `i686-pc-windows-msvc` 和 `x86_64-pc-windows-msvc` 目标：
 
-配置 schema 由 `config_section!` Rust 声明在构建时自动生成并嵌入 `winhttp.dll` 的 `.acmani` section，无需维护独立 schema 文件。构建同时输出普通配置 `AppleChu.example.toml` 和包含高级选项的 `AppleChu.full.toml`。
+配置模板由 `applechu-config`（`applechu-config-gen`）在构建时直接生成，无需维护独立 schema 文件。构建同时输出常用配置 `AppleChu.example.toml` 和包含高级子项的 `AppleChu.full.toml`。
 
 ```powershell
 rustup target add i686-pc-windows-msvc
