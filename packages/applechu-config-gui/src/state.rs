@@ -307,6 +307,20 @@ impl AppState {
         Ok(())
     }
 
+    pub fn aime_card_error(&self) -> Option<&'static str> {
+        if matches!(self.loaded.config.cabinet.aime, AimeMode::File(_)) && self.aime_card_dirty {
+            let card = self.aime_card.trim();
+            if !card.is_empty() && !platform::is_valid_aime_card(card) {
+                return Some("虚拟卡号必须是 20 位纯数字");
+            }
+        }
+        None
+    }
+
+    pub fn can_save(&self) -> bool {
+        self.loaded.is_valid() && self.aime_card_error().is_none()
+    }
+
     pub fn save(&mut self) -> Result<(), String> {
         self.sync_explicit_flags();
         self.loaded.validate();
@@ -320,27 +334,29 @@ impl AppState {
             return Err(msg);
         }
 
-        // 若使用文件模拟读卡器且填写了卡号，先校验卡号格式
+        if let Some(err) = self.aime_card_error() {
+            return Err(err.to_owned());
+        }
+
+        // 先更新卡号文件再落盘配置，避免卡号写入失败却提前改动 AppleChu.toml
         if matches!(self.loaded.config.cabinet.aime, AimeMode::File(_)) && self.aime_card_dirty {
             let card = self.aime_card.trim();
-            if !card.is_empty() && !platform::is_valid_aime_card(card) {
-                return Err("虚拟卡号必须是 20 位纯数字".to_owned());
+            if card.is_empty() {
+                if self.aime_card_path.exists() {
+                    std::fs::remove_file(&self.aime_card_path)
+                        .map_err(|err| format!("删除卡号文件失败：{err}"))?;
+                }
+            } else {
+                platform::write_aime_card(&self.aime_card_path, card)
+                    .map_err(|err| format!("保存卡号文件失败：{err}"))?;
             }
+            self.aime_card_dirty = false;
         }
 
         let (wrote, backup) = self
             .loaded
             .save_if_needed()
             .map_err(|err| format!("保存 AppleChu.toml 失败：{err}"))?;
-
-        if matches!(self.loaded.config.cabinet.aime, AimeMode::File(_)) && self.aime_card_dirty {
-            let card = self.aime_card.trim();
-            if platform::is_valid_aime_card(card) {
-                platform::write_aime_card(&self.aime_card_path, card)
-                    .map_err(|err| format!("保存卡号文件失败：{err}"))?;
-            }
-            self.aime_card_dirty = false;
-        }
 
         let rendered = self.loaded.to_toml();
         self.loaded.original_text = Some(rendered);
@@ -631,6 +647,24 @@ mod tests {
         let saved2 = std::fs::read_to_string(dir.join(CONFIG_FILENAME)).unwrap();
         assert!(saved2.contains("#ShowFps = false"));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clearing_aime_card_removes_existing_card_file() {
+        let dir = std::env::temp_dir().join(format!("applechu-gui-card-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("DEVICE")).unwrap();
+        let card_path = dir.join("DEVICE").join("aime.txt");
+        std::fs::write(&card_path, "01234567890123456789\r\n").unwrap();
+
+        let mut state = AppState::load(dir.clone());
+        state.loaded.config.cabinet.aime = AimeMode::File(None);
+        state.aime_card = String::new();
+        state.aime_card_dirty = true;
+        state.save().unwrap();
+
+        assert!(!card_path.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -68,12 +68,15 @@ pub fn scan_local_dlls(dir: &Path) -> Vec<String> {
                 | "cgd3d9.dll"
                 | "emotedriver.dll"
                 | "thincahttpclient.dll"
+                | "thincapayment.dll"
                 | "thincapayment2.dll"
                 | "thincatcapclient.dll"
+                | "ucrtbase.dll"
         ) || lower.starts_with("d3dcompiler_")
             || lower.starts_with("msvcp")
             || lower.starts_with("msvcr")
             || lower.starts_with("vcruntime")
+            || lower.starts_with("api-ms-win-")
         {
             continue;
         }
@@ -222,10 +225,11 @@ mod windows_impl {
     use std::os::windows::ffi::OsStrExt;
     use std::ptr;
 
-    use windows_sys::Win32::Foundation::{BOOL, LPARAM, RECT, TRUE};
+    use windows_sys::Win32::Foundation::{FreeLibrary, BOOL, LPARAM, RECT, TRUE};
     use windows_sys::Win32::Graphics::Gdi::{
         EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
     };
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
     use windows_sys::Win32::System::Registry::{
         RegCloseKey, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE,
         KEY_READ, REG_SZ,
@@ -581,6 +585,11 @@ mod windows_impl {
     }
 
     pub fn enumerate_monitors() -> Vec<MonitorInfo> {
+        // 优先使用 D3D9 adapter ordinal 枚举，保证与游戏侧 CreateDevice(adapter) 序号一致
+        if let Some(d3d_monitors) = enumerate_monitors_d3d9() {
+            return d3d_monitors;
+        }
+
         let mut raw: Vec<(i32, i32, bool)> = Vec::new();
         unsafe extern "system" fn callback(
             hmonitor: HMONITOR,
@@ -614,6 +623,8 @@ mod windows_impl {
                 label: "0（主显示器）".to_owned(),
             }];
         }
+        // 回退路径按主显示器优先排序，尽量贴近 D3D9 序号
+        raw.sort_by_key(|(_, _, primary)| !*primary);
         raw.into_iter()
             .enumerate()
             .map(|(index, (w, h, primary))| {
@@ -628,6 +639,74 @@ mod windows_impl {
                 }
             })
             .collect()
+    }
+
+    fn enumerate_monitors_d3d9() -> Option<Vec<MonitorInfo>> {
+        const D3D_SDK_VERSION: u32 = 32;
+        type Direct3DCreate9Fn = unsafe extern "system" fn(u32) -> *mut c_void;
+        type ReleaseFn = unsafe extern "system" fn(*mut c_void) -> u32;
+        type GetAdapterCountFn = unsafe extern "system" fn(*mut c_void) -> u32;
+        type GetAdapterMonitorFn = unsafe extern "system" fn(*mut c_void, u32) -> HMONITOR;
+
+        let dll_name: Vec<u16> = "d3d9.dll\0".encode_utf16().collect();
+        // SAFETY: dll_name 以 NUL 结尾
+        let module = unsafe { LoadLibraryW(dll_name.as_ptr()) };
+        if module.is_null() {
+            return None;
+        }
+        // SAFETY: 导出名以 NUL 结尾且 module 有效
+        let create_ptr = unsafe { GetProcAddress(module, c"Direct3DCreate9".as_ptr().cast()) };
+        let Some(create_fn) = create_ptr else {
+            unsafe { FreeLibrary(module) };
+            return None;
+        };
+        // SAFETY: Direct3DCreate9 符合标准 Windows stdcall 签名
+        let d3d_create: Direct3DCreate9Fn = unsafe { std::mem::transmute(create_fn) };
+        let d3d = unsafe { d3d_create(D3D_SDK_VERSION) };
+        if d3d.is_null() {
+            unsafe { FreeLibrary(module) };
+            return None;
+        }
+
+        // SAFETY: IDirect3D9 首个字段为 vtable 指针，槽位 2=Release、4=GetAdapterCount、15=GetAdapterMonitor
+        let vtable = unsafe { *(d3d as *const *const *const c_void) };
+        let release: ReleaseFn = unsafe { std::mem::transmute(*vtable.add(2)) };
+        let get_adapter_count: GetAdapterCountFn = unsafe { std::mem::transmute(*vtable.add(4)) };
+        let get_adapter_monitor: GetAdapterMonitorFn =
+            unsafe { std::mem::transmute(*vtable.add(15)) };
+
+        let count = unsafe { get_adapter_count(d3d) };
+        let mut monitors = Vec::new();
+        for adapter in 0..count {
+            let hmonitor = unsafe { get_adapter_monitor(d3d, adapter) };
+            if hmonitor.is_null() {
+                continue;
+            }
+            let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
+            info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            let label = if unsafe { GetMonitorInfoW(hmonitor, &mut info) } != 0 {
+                let width = info.rcMonitor.right - info.rcMonitor.left;
+                let height = info.rcMonitor.bottom - info.rcMonitor.top;
+                let primary = (info.dwFlags & MONITORINFOF_PRIMARY) != 0;
+                if primary {
+                    format!("{adapter}: {width}×{height}（主显示器）")
+                } else {
+                    format!("{adapter}: {width}×{height}")
+                }
+            } else {
+                format!("{adapter}")
+            };
+            monitors.push(MonitorInfo {
+                index: adapter as i32,
+                label,
+            });
+        }
+
+        unsafe {
+            release(d3d);
+            FreeLibrary(module);
+        }
+        (!monitors.is_empty()).then_some(monitors)
     }
 
     pub fn open_file_default(path: &Path) -> Result<(), String> {
@@ -754,8 +833,11 @@ mod tests {
             "msvcr110.dll",
             "vcruntime140.dll",
             "thincahttpclient.dll",
+            "thincapayment.dll",
             "thincapayment2.dll",
             "thincatcapclient.dll",
+            "ucrtbase.dll",
+            "api-ms-win-crt-runtime-l1-1-0.dll",
             "chuniio.dll",
             "aimeio.dll",
         ] {

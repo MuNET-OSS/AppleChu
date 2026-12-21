@@ -41,10 +41,18 @@ enum ControllerKind {
     Split,
 }
 
+#[derive(Clone, Debug)]
+enum PendingAction {
+    Close,
+    SwitchDir(PathBuf),
+    Reload,
+}
+
 pub struct ConfigApp {
     state: AppState,
     drop_rects: Vec<(DropTarget, Rect)>,
-    confirm_close: bool,
+    pending_action: Option<PendingAction>,
+    confirm_error: Option<String>,
     allow_close: bool,
 }
 
@@ -53,21 +61,54 @@ impl ConfigApp {
         Self {
             state: AppState::load(initial_dir),
             drop_rects: Vec::new(),
-            confirm_close: false,
+            pending_action: None,
+            confirm_error: None,
             allow_close: false,
         }
     }
 
     fn has_unsaved_changes(&self) -> bool {
-        self.state.dirty || self.state.loaded.migrated_from_v1
+        self.state.dirty || self.state.aime_card_dirty || self.state.loaded.migrated_from_v1
     }
 
-    fn draw_close_confirm(&mut self, ctx: &egui::Context) {
-        if !self.confirm_close {
+    fn request_action(&mut self, action: PendingAction) {
+        if self.has_unsaved_changes() {
+            self.confirm_error = None;
+            self.pending_action = Some(action);
+        } else {
+            self.run_action(action, None);
+        }
+    }
+
+    fn run_action(&mut self, action: PendingAction, ctx: Option<&egui::Context>) {
+        match action {
+            PendingAction::Close => {
+                self.allow_close = true;
+                if let Some(ctx) = ctx {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+            PendingAction::SwitchDir(dir) => {
+                self.state.switch_dir(dir);
+            }
+            PendingAction::Reload => {
+                self.state.reload();
+            }
+        }
+    }
+
+    fn draw_confirm_dialog(&mut self, ctx: &egui::Context) {
+        let Some(action) = self.pending_action.clone() else {
+            return;
+        };
+        if !self.has_unsaved_changes() {
+            self.pending_action = None;
+            self.confirm_error = None;
             return;
         }
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.confirm_close = false;
+            self.pending_action = None;
+            self.confirm_error = None;
             return;
         }
 
@@ -82,9 +123,26 @@ impl ConfigApp {
                     .rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(70));
             });
 
-        let can_save = self.state.loaded.is_valid();
-        let mut save_and_close = false;
-        let mut discard_and_close = false;
+        let can_save = self.state.can_save();
+        let (body, save_label, discard_label) = match action {
+            PendingAction::Close => (
+                "当前配置尚未保存，是否保存后再退出？",
+                "保存并退出",
+                "不保存退出",
+            ),
+            PendingAction::SwitchDir(_) => (
+                "当前配置尚未保存，切换目录会丢失更改。",
+                "保存并切换",
+                "放弃修改",
+            ),
+            PendingAction::Reload => (
+                "当前配置尚未保存，重新加载会丢失更改。",
+                "保存并重载",
+                "放弃修改",
+            ),
+        };
+        let mut save_and_run = false;
+        let mut discard_and_run = false;
         let mut cancel = false;
 
         egui::Window::new("未保存的修改")
@@ -92,11 +150,20 @@ impl ConfigApp {
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .fixed_size(Vec2::new(360.0, 0.0))
+            .default_width(360.0)
             .show(ctx, |ui| {
+                ui.set_min_width(320.0);
+                ui.set_max_width(360.0);
                 ui.add_space(4.0);
-                ui.label("当前配置尚未保存，是否保存后再退出？");
-                if !can_save {
+                ui.label(body);
+                if let Some(err) = self
+                    .confirm_error
+                    .as_deref()
+                    .or_else(|| self.state.aime_card_error())
+                {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(err).color(BANNER_ERR_TEXT).size(12.5));
+                } else if !self.state.loaded.is_valid() {
                     ui.add_space(4.0);
                     ui.label(
                         RichText::new("当前配置存在校验错误，无法直接保存")
@@ -108,16 +175,16 @@ impl ConfigApp {
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let clicked = if can_save {
-                            primary_button(ui, "保存并退出")
+                            primary_button(ui, save_label)
                         } else {
-                            ui.add_enabled(false, egui::Button::new("保存并退出"))
+                            ui.add_enabled(false, egui::Button::new(save_label))
                                 .clicked()
                         };
                         if clicked {
-                            save_and_close = true;
+                            save_and_run = true;
                         }
-                        if ui.button("不保存退出").clicked() {
-                            discard_and_close = true;
+                        if ui.button(discard_label).clicked() {
+                            discard_and_run = true;
                         }
                         if ui.button("取消").clicked() {
                             cancel = true;
@@ -126,24 +193,24 @@ impl ConfigApp {
                 });
             });
 
-        if save_and_close {
+        if save_and_run {
             match self.state.save() {
                 Ok(()) => {
-                    self.allow_close = true;
-                    self.confirm_close = false;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    self.pending_action = None;
+                    self.confirm_error = None;
+                    self.run_action(action, Some(ctx));
                 }
                 Err(err) => {
-                    self.confirm_close = false;
-                    self.state.set_status(err, true);
+                    self.confirm_error = Some(err);
                 }
             }
-        } else if discard_and_close {
-            self.allow_close = true;
-            self.confirm_close = false;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if discard_and_run {
+            self.pending_action = None;
+            self.confirm_error = None;
+            self.run_action(action, Some(ctx));
         } else if cancel {
-            self.confirm_close = false;
+            self.pending_action = None;
+            self.confirm_error = None;
         }
     }
 
@@ -190,8 +257,7 @@ impl ConfigApp {
             let path = file.path().to_path_buf();
             if is_config_file(&path) {
                 if let Some(parent) = path.parent() {
-                    self.state.switch_dir(parent.to_path_buf());
-                    self.state.set_status("已加载拖入的 AppleChu.toml", false);
+                    self.request_action(PendingAction::SwitchDir(parent.to_path_buf()));
                     return;
                 }
             }
@@ -277,7 +343,21 @@ impl ConfigApp {
             )
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 6.0;
-                if self.state.dll_report.has_mismatch() {
+                if self.state.dll_report.has_read_error() {
+                    let details: Vec<String> = self
+                        .state
+                        .dll_report
+                        .read_errors()
+                        .into_iter()
+                        .map(|(name, err)| format!("{name}: {err}"))
+                        .collect();
+                    banner_box(
+                        ui,
+                        BANNER_ERR_BG,
+                        BANNER_ERR_TEXT,
+                        &format!("无法读取 DLL 版本信息（{}）", details.join("；")),
+                    );
+                } else if self.state.dll_report.has_mismatch() {
                     let mut parts = Vec::new();
                     if matches!(self.state.dll_report.winhttp, DllStatus::Mismatch { .. }) {
                         parts.push("winhttp.dll");
@@ -358,7 +438,7 @@ impl ConfigApp {
                             if let Some(dir) =
                                 platform::pick_folder("选择游戏 bin 目录", Some(&self.state.dir))
                             {
-                                self.state.switch_dir(dir);
+                                self.request_action(PendingAction::SwitchDir(dir));
                             }
                         }
 
@@ -372,12 +452,13 @@ impl ConfigApp {
                         }
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let can_save = self.state.loaded.is_valid();
+                            let can_save = self.state.can_save();
                             let needs_save = self.has_unsaved_changes();
+                            let save_label = if needs_save { "保存 *" } else { "保存" };
                             let save_clicked = if needs_save && can_save {
-                                primary_button(ui, "保存 *")
+                                primary_button(ui, save_label)
                             } else {
-                                ui.add_enabled(can_save, egui::Button::new("保存"))
+                                ui.add_enabled(can_save, egui::Button::new(save_label))
                                     .clicked()
                             };
                             if save_clicked {
@@ -386,7 +467,7 @@ impl ConfigApp {
                                 }
                             }
                             if ui.button("重新加载").clicked() {
-                                self.state.reload();
+                                self.request_action(PendingAction::Reload);
                             }
                             if ui.button("打开配置文件").clicked() {
                                 let path = self.state.loaded.config_path();
@@ -1334,9 +1415,11 @@ impl ConfigApp {
 impl eframe::App for ConfigApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        let was_recording = self.state.recording_key.is_some();
         self.drop_rects.clear();
         self.capture_recording_key(&ctx);
-        if self.state.recording_key.is_none()
+        if !was_recording
+            && self.state.recording_key.is_none()
             && ctx.input_mut(|i| {
                 i.consume_shortcut(&egui::KeyboardShortcut::new(
                     egui::Modifiers::COMMAND,
@@ -1362,9 +1445,10 @@ impl eframe::App for ConfigApp {
             && self.has_unsaved_changes()
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.confirm_close = true;
+            self.confirm_error = None;
+            self.pending_action = Some(PendingAction::Close);
         }
-        self.draw_close_confirm(&ctx);
+        self.draw_confirm_dialog(&ctx);
     }
 }
 
@@ -1406,6 +1490,9 @@ fn sidebar_item(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Respons
         font_id,
         text_color,
     );
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), selected, label)
+    });
     response
 }
 
