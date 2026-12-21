@@ -44,6 +44,8 @@ enum ControllerKind {
 pub struct ConfigApp {
     state: AppState,
     drop_rects: Vec<(DropTarget, Rect)>,
+    confirm_close: bool,
+    allow_close: bool,
 }
 
 impl ConfigApp {
@@ -51,6 +53,97 @@ impl ConfigApp {
         Self {
             state: AppState::load(initial_dir),
             drop_rects: Vec::new(),
+            confirm_close: false,
+            allow_close: false,
+        }
+    }
+
+    fn has_unsaved_changes(&self) -> bool {
+        self.state.dirty || self.state.loaded.migrated_from_v1
+    }
+
+    fn draw_close_confirm(&mut self, ctx: &egui::Context) {
+        if !self.confirm_close {
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.confirm_close = false;
+            return;
+        }
+
+        // 半透明遮罩拦截背景点击，避免用户在弹窗未处理时继续改动表单
+        let screen = ctx.content_rect();
+        egui::Area::new(egui::Id::new("close_confirm_backdrop"))
+            .order(egui::Order::Middle)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
+                ui.painter()
+                    .rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(70));
+            });
+
+        let can_save = self.state.loaded.is_valid();
+        let mut save_and_close = false;
+        let mut discard_and_close = false;
+        let mut cancel = false;
+
+        egui::Window::new("未保存的修改")
+            .order(egui::Order::Foreground)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .fixed_size(Vec2::new(360.0, 0.0))
+            .show(ctx, |ui| {
+                ui.add_space(4.0);
+                ui.label("当前配置尚未保存，是否保存后再退出？");
+                if !can_save {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new("当前配置存在校验错误，无法直接保存")
+                            .color(BANNER_ERR_TEXT)
+                            .size(12.5),
+                    );
+                }
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let clicked = if can_save {
+                            primary_button(ui, "保存并退出")
+                        } else {
+                            ui.add_enabled(false, egui::Button::new("保存并退出"))
+                                .clicked()
+                        };
+                        if clicked {
+                            save_and_close = true;
+                        }
+                        if ui.button("不保存退出").clicked() {
+                            discard_and_close = true;
+                        }
+                        if ui.button("取消").clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+            });
+
+        if save_and_close {
+            match self.state.save() {
+                Ok(()) => {
+                    self.allow_close = true;
+                    self.confirm_close = false;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                Err(err) => {
+                    self.confirm_close = false;
+                    self.state.set_status(err, true);
+                }
+            }
+        } else if discard_and_close {
+            self.allow_close = true;
+            self.confirm_close = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if cancel {
+            self.confirm_close = false;
         }
     }
 
@@ -280,7 +373,7 @@ impl ConfigApp {
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let can_save = self.state.loaded.is_valid();
-                            let needs_save = self.state.dirty || self.state.loaded.migrated_from_v1;
+                            let needs_save = self.has_unsaved_changes();
                             let save_clicked = if needs_save && can_save {
                                 primary_button(ui, "保存 *")
                             } else {
@@ -1263,6 +1356,15 @@ impl eframe::App for ConfigApp {
 
         self.draw_drag_overlays(&ctx);
         self.handle_dropped_files(&ctx);
+
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.allow_close
+            && self.has_unsaved_changes()
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.confirm_close = true;
+        }
+        self.draw_close_confirm(&ctx);
     }
 }
 
