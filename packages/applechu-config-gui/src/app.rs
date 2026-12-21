@@ -1330,15 +1330,14 @@ fn section_card(ui: &mut egui::Ui, title: Option<&str>, add_contents: impl FnOnc
 }
 
 fn primary_button(ui: &mut egui::Ui, text: &str) -> bool {
-    let mut visuals = ui.visuals().clone();
-    visuals.widgets.inactive.weak_bg_fill = theme::PRIMARY_BTN_BG;
-    visuals.widgets.inactive.bg_fill = theme::PRIMARY_BTN_BG;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, theme::ACCENT);
-    visuals.widgets.hovered.weak_bg_fill = theme::PRIMARY_BTN_HOVER;
-    visuals.widgets.hovered.bg_fill = theme::PRIMARY_BTN_HOVER;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, theme::ACCENT_DEEP);
     ui.scope(|ui| {
-        ui.set_visuals(visuals);
+        let visuals = &mut ui.style_mut().visuals;
+        visuals.widgets.inactive.weak_bg_fill = theme::PRIMARY_BTN_BG;
+        visuals.widgets.inactive.bg_fill = theme::PRIMARY_BTN_BG;
+        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, theme::ACCENT);
+        visuals.widgets.hovered.weak_bg_fill = theme::PRIMARY_BTN_HOVER;
+        visuals.widgets.hovered.bg_fill = theme::PRIMARY_BTN_HOVER;
+        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, theme::ACCENT_DEEP);
         ui.add(egui::Button::new(
             RichText::new(text).strong().color(theme::TEXT_PRIMARY),
         ))
