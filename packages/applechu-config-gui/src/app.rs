@@ -249,60 +249,66 @@ impl ConfigApp {
                     .inner_margin(egui::Margin::symmetric(12, 8)),
             )
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let dir_text = self.state.dir.to_string_lossy().to_string();
-                    ui.add(
-                        egui::Label::new(RichText::new(&dir_text).small().color(theme::TEXT_MUTED))
+                ui.allocate_ui_with_layout(
+                    Vec2::new(ui.available_width(), 28.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        let dir_text = self.state.dir.to_string_lossy().to_string();
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&dir_text).small().color(theme::TEXT_MUTED),
+                            )
                             .truncate(),
-                    )
-                    .on_hover_text(&dir_text);
-                    if ui.button("切换目录").clicked() {
-                        if let Some(dir) =
-                            platform::pick_folder("选择游戏 bin 目录", Some(&self.state.dir))
-                        {
-                            self.state.switch_dir(dir);
-                        }
-                    }
-
-                    if let Some((msg, is_err)) = &self.state.status {
-                        let color = if *is_err {
-                            BANNER_ERR_TEXT
-                        } else {
-                            Color32::from_rgb(0x1F, 0x6F, 0x3D)
-                        };
-                        ui.label(RichText::new(msg).small().color(color));
-                    }
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let can_save = self.state.loaded.is_valid();
-                        let needs_save = self.state.dirty || self.state.loaded.migrated_from_v1;
-                        let save_clicked = if needs_save && can_save {
-                            primary_button(ui, "保存 *")
-                        } else {
-                            ui.add_enabled(can_save, egui::Button::new("保存"))
-                                .clicked()
-                        };
-                        if save_clicked {
-                            if let Err(err) = self.state.save() {
-                                self.state.set_status(err, true);
+                        )
+                        .on_hover_text(&dir_text);
+                        if ui.button("切换目录").clicked() {
+                            if let Some(dir) =
+                                platform::pick_folder("选择游戏 bin 目录", Some(&self.state.dir))
+                            {
+                                self.state.switch_dir(dir);
                             }
                         }
-                        if ui.button("重新加载").clicked() {
-                            self.state.reload();
+
+                        if let Some((msg, is_err)) = &self.state.status {
+                            let color = if *is_err {
+                                BANNER_ERR_TEXT
+                            } else {
+                                Color32::from_rgb(0x1F, 0x6F, 0x3D)
+                            };
+                            ui.label(RichText::new(msg).small().color(color));
                         }
-                        if ui.button("打开配置文件").clicked() {
-                            let path = self.state.loaded.config_path();
-                            if !path.exists() {
+
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let can_save = self.state.loaded.is_valid();
+                            let needs_save = self.state.dirty || self.state.loaded.migrated_from_v1;
+                            let save_clicked = if needs_save && can_save {
+                                primary_button(ui, "保存 *")
+                            } else {
+                                ui.add_enabled(can_save, egui::Button::new("保存"))
+                                    .clicked()
+                            };
+                            if save_clicked {
                                 if let Err(err) = self.state.save() {
                                     self.state.set_status(err, true);
                                 }
                             }
-                            if let Err(err) = platform::open_file_default(&path) {
-                                self.state.set_status(err, true);
+                            if ui.button("重新加载").clicked() {
+                                self.state.reload();
                             }
-                        }
-                    });
-                });
+                            if ui.button("打开配置文件").clicked() {
+                                let path = self.state.loaded.config_path();
+                                if !path.exists() {
+                                    if let Err(err) = self.state.save() {
+                                        self.state.set_status(err, true);
+                                    }
+                                }
+                                if let Err(err) = platform::open_file_default(&path) {
+                                    self.state.set_status(err, true);
+                                }
+                            }
+                        });
+                    },
+                );
             });
     }
 
@@ -435,30 +441,28 @@ impl ConfigApp {
                         CabinetMode::Sp => "SP (120Hz)",
                         CabinetMode::Cvt => "CVT (60Hz)",
                     };
-                    egui::ComboBox::from_id_salt("cabinet_mode")
-                        .selected_text(current_label)
-                        .show_ui(ui, |ui| {
-                            if ui
-                                .selectable_value(
-                                    &mut self.state.loaded.config.cabinet.mode,
-                                    CabinetMode::Sp,
-                                    "SP (120Hz)",
-                                )
-                                .changed()
-                            {
-                                changed = true;
-                            }
-                            if ui
-                                .selectable_value(
-                                    &mut self.state.loaded.config.cabinet.mode,
-                                    CabinetMode::Cvt,
-                                    "CVT (60Hz)",
-                                )
-                                .changed()
-                            {
-                                changed = true;
-                            }
-                        });
+                    combo_box("cabinet_mode", current_label).show_ui(ui, |ui| {
+                        if ui
+                            .selectable_value(
+                                &mut self.state.loaded.config.cabinet.mode,
+                                CabinetMode::Sp,
+                                "SP (120Hz)",
+                            )
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                        if ui
+                            .selectable_value(
+                                &mut self.state.loaded.config.cabinet.mode,
+                                CabinetMode::Cvt,
+                                "CVT (60Hz)",
+                            )
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                    });
                     ui.end_row();
                 });
 
@@ -492,30 +496,32 @@ impl ConfigApp {
                 AimeMode::Dll(_) => AimeKind::Dll,
             };
             let prev_aime_kind = aime_kind;
-            egui::ComboBox::from_id_salt("aime_mode")
-                .selected_text(match aime_kind {
+            combo_box(
+                "aime_mode",
+                match aime_kind {
                     AimeKind::Com => "串口读卡器（默认）",
                     AimeKind::ComRedirect => "串口读卡器（指定端口）",
                     AimeKind::DefaultFile => "虚拟读卡器（aime.txt）",
                     AimeKind::CustomFile => "自定义卡号文件",
                     AimeKind::Dll => "外部 AimeIO DLL",
-                })
-                .width(240.0)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut aime_kind, AimeKind::Com, "串口读卡器（默认）");
-                    ui.selectable_value(
-                        &mut aime_kind,
-                        AimeKind::ComRedirect,
-                        "串口读卡器（指定端口）",
-                    );
-                    ui.selectable_value(
-                        &mut aime_kind,
-                        AimeKind::DefaultFile,
-                        "虚拟读卡器（aime.txt）",
-                    );
-                    ui.selectable_value(&mut aime_kind, AimeKind::CustomFile, "自定义卡号文件");
-                    ui.selectable_value(&mut aime_kind, AimeKind::Dll, "外部 AimeIO DLL");
-                });
+                },
+            )
+            .width(240.0)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut aime_kind, AimeKind::Com, "串口读卡器（默认）");
+                ui.selectable_value(
+                    &mut aime_kind,
+                    AimeKind::ComRedirect,
+                    "串口读卡器（指定端口）",
+                );
+                ui.selectable_value(
+                    &mut aime_kind,
+                    AimeKind::DefaultFile,
+                    "虚拟读卡器（aime.txt）",
+                );
+                ui.selectable_value(&mut aime_kind, AimeKind::CustomFile, "自定义卡号文件");
+                ui.selectable_value(&mut aime_kind, AimeKind::Dll, "外部 AimeIO DLL");
+            });
             if aime_kind != prev_aime_kind {
                 self.state.loaded.config.cabinet.aime = match aime_kind {
                     AimeKind::Com => AimeMode::Com,
@@ -572,28 +578,30 @@ impl ConfigApp {
                 AimeKind::ComRedirect => {
                     ui.horizontal(|ui| {
                         ui.label("COM 端口");
-                        egui::ComboBox::from_id_salt("com_port_pick")
-                            .selected_text(format!("COM{}", self.state.com_redirect_input))
-                            .width(100.0)
-                            .show_ui(ui, |ui| {
-                                if self.state.com_ports.is_empty() {
-                                    ui.label("未检测到串口");
+                        combo_box(
+                            "com_port_pick",
+                            format!("COM{}", self.state.com_redirect_input),
+                        )
+                        .width(100.0)
+                        .show_ui(ui, |ui| {
+                            if self.state.com_ports.is_empty() {
+                                ui.label("未检测到串口");
+                            }
+                            for port in self.state.com_ports.clone() {
+                                if ui
+                                    .selectable_label(
+                                        self.state.com_redirect_input == port.to_string(),
+                                        format!("COM{port}"),
+                                    )
+                                    .clicked()
+                                {
+                                    self.state.com_redirect_input = port.to_string();
+                                    self.state.loaded.config.cabinet.aime =
+                                        AimeMode::ComRedirect(port);
+                                    changed = true;
                                 }
-                                for port in self.state.com_ports.clone() {
-                                    if ui
-                                        .selectable_label(
-                                            self.state.com_redirect_input == port.to_string(),
-                                            format!("COM{port}"),
-                                        )
-                                        .clicked()
-                                    {
-                                        self.state.com_redirect_input = port.to_string();
-                                        self.state.loaded.config.cabinet.aime =
-                                            AimeMode::ComRedirect(port);
-                                        changed = true;
-                                    }
-                                }
-                            });
+                            }
+                        });
                         if ui
                             .add(
                                 egui::TextEdit::singleline(&mut self.state.com_redirect_input)
@@ -728,24 +736,22 @@ impl ConfigApp {
                 ControllerMode::Split => ControllerKind::Split,
             };
             let prev_ctrl_kind = ctrl_kind;
-            egui::ComboBox::from_id_salt("controller_mode")
-                .selected_text(match ctrl_kind {
+            combo_box(
+                "controller_mode",
+                match ctrl_kind {
                     ControllerKind::Keyboard => "键盘模拟",
                     ControllerKind::Native => "原装串口",
                     ControllerKind::Dll => "外部 ChuniIO DLL",
                     ControllerKind::Split => "32 / 64 位分离 DLL",
-                })
-                .width(240.0)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut ctrl_kind, ControllerKind::Keyboard, "键盘模拟");
-                    ui.selectable_value(&mut ctrl_kind, ControllerKind::Native, "原装串口");
-                    ui.selectable_value(&mut ctrl_kind, ControllerKind::Dll, "外部 ChuniIO DLL");
-                    ui.selectable_value(
-                        &mut ctrl_kind,
-                        ControllerKind::Split,
-                        "32 / 64 位分离 DLL",
-                    );
-                });
+                },
+            )
+            .width(240.0)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut ctrl_kind, ControllerKind::Keyboard, "键盘模拟");
+                ui.selectable_value(&mut ctrl_kind, ControllerKind::Native, "原装串口");
+                ui.selectable_value(&mut ctrl_kind, ControllerKind::Dll, "外部 ChuniIO DLL");
+                ui.selectable_value(&mut ctrl_kind, ControllerKind::Split, "32 / 64 位分离 DLL");
+            });
             if ctrl_kind != prev_ctrl_kind {
                 self.state.loaded.config.cabinet.controller = match ctrl_kind {
                     ControllerKind::Keyboard => ControllerMode::Keyboard,
@@ -977,8 +983,7 @@ impl ConfigApp {
                     .find(|m| m.index == d.monitor)
                     .map(|m| m.label.clone())
                     .unwrap_or_else(|| d.monitor.to_string());
-                egui::ComboBox::from_id_salt("monitor_select")
-                    .selected_text(current_label)
+                combo_box("monitor_select", current_label)
                     .width(220.0)
                     .show_ui(ui, |ui| {
                         for monitor in &self.state.monitors {
@@ -1256,6 +1261,18 @@ impl eframe::App for ConfigApp {
         let ctx = ui.ctx().clone();
         self.drop_rects.clear();
         self.capture_recording_key(&ctx);
+        if self.state.recording_key.is_none()
+            && ctx.input_mut(|i| {
+                i.consume_shortcut(&egui::KeyboardShortcut::new(
+                    egui::Modifiers::COMMAND,
+                    egui::Key::S,
+                ))
+            })
+        {
+            if let Err(err) = self.state.save() {
+                self.state.set_status(err, true);
+            }
+        }
 
         self.draw_top_banners(ui);
         self.draw_bottom_bar(ui);
@@ -1346,21 +1363,24 @@ fn primary_button(ui: &mut egui::Ui, text: &str) -> bool {
     .inner
 }
 
+fn combo_box(id: &str, selected_text: impl Into<egui::WidgetText>) -> egui::ComboBox {
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(selected_text)
+        .popup_style(theme::combo_popup_style())
+}
+
 fn local_dll_combo(ui: &mut egui::Ui, dlls: &[String], id: &str) -> Option<String> {
     let mut chosen = None;
-    egui::ComboBox::from_id_salt(id)
-        .selected_text("选择")
-        .width(68.0)
-        .show_ui(ui, |ui| {
-            if dlls.is_empty() {
-                ui.label("目录内无 DLL");
+    combo_box(id, "选择").width(68.0).show_ui(ui, |ui| {
+        if dlls.is_empty() {
+            ui.label("目录内无 DLL");
+        }
+        for dll in dlls {
+            if ui.selectable_label(false, dll).clicked() {
+                chosen = Some(dll.clone());
             }
-            for dll in dlls {
-                if ui.selectable_label(false, dll).clicked() {
-                    chosen = Some(dll.clone());
-                }
-            }
-        });
+        }
+    });
     chosen
 }
 
@@ -1394,14 +1414,11 @@ fn tristate_row(
         Some(false) => "关闭",
     };
     ui.label(label);
-    egui::ComboBox::from_id_salt(id)
-        .selected_text(selected)
-        .width(120.0)
-        .show_ui(ui, |ui| {
-            changed |= ui.selectable_value(value, None, auto_text).changed();
-            changed |= ui.selectable_value(value, Some(true), "开启").changed();
-            changed |= ui.selectable_value(value, Some(false), "关闭").changed();
-        });
+    combo_box(id, selected).width(120.0).show_ui(ui, |ui| {
+        changed |= ui.selectable_value(value, None, auto_text).changed();
+        changed |= ui.selectable_value(value, Some(true), "开启").changed();
+        changed |= ui.selectable_value(value, Some(false), "关闭").changed();
+    });
     ui.end_row();
     changed
 }

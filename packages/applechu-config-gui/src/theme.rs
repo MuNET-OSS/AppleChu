@@ -85,3 +85,31 @@ pub fn apply(ctx: &egui::Context) {
     style.spacing.button_padding = egui::vec2(10.0, 5.0);
     ctx.set_style_of(egui::Theme::Light, style);
 }
+
+/// 下拉菜单内统一去掉选项描边，确保未选中、悬停、按下与选中四种状态高度一致，避免出现滚动条。
+pub fn combo_popup_style() -> egui::style::StyleModifier {
+    egui::style::StyleModifier::new(|style: &mut egui::Style| {
+        style.spacing.button_padding = egui::vec2(8.0, 4.0);
+        style.visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+        style.visuals.widgets.inactive.bg_stroke = Stroke::NONE;
+        style.visuals.widgets.inactive.expansion = 0.0;
+
+        style.visuals.widgets.hovered.weak_bg_fill = NAV_HOVER;
+        style.visuals.widgets.hovered.bg_fill = NAV_HOVER;
+        style.visuals.widgets.hovered.bg_stroke = Stroke::NONE;
+        style.visuals.widgets.hovered.expansion = 0.0;
+
+        style.visuals.widgets.active.weak_bg_fill = NAV_ACTIVE;
+        style.visuals.widgets.active.bg_fill = NAV_ACTIVE;
+        style.visuals.widgets.active.bg_stroke = Stroke::NONE;
+        style.visuals.widgets.active.expansion = 0.0;
+
+        style.visuals.widgets.open.weak_bg_fill = NAV_ACTIVE;
+        style.visuals.widgets.open.bg_fill = NAV_ACTIVE;
+        style.visuals.widgets.open.bg_stroke = Stroke::NONE;
+        style.visuals.widgets.open.expansion = 0.0;
+
+        style.visuals.selection.bg_fill = NAV_ACTIVE;
+        style.visuals.selection.stroke = Stroke::new(1.0, TEXT_PRIMARY);
+    })
+}
