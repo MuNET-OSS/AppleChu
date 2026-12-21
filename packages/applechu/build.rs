@@ -1,6 +1,3 @@
-use std::fs;
-use std::path::PathBuf;
-
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=build.rs");
 
@@ -9,10 +6,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Ok(());
     }
-
-    let _ = fs::metadata(PathBuf::from(
-        std::env::var_os("OUT_DIR").ok_or("OUT_DIR must be available")?,
-    ));
 
     let runtime_dll = r"C:\Windows\System32\winhttp.dll";
     if std::env::consts::OS == "windows" {

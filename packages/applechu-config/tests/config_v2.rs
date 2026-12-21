@@ -317,5 +317,38 @@ fn build_id_marker_extraction_and_dll_consistency_report() {
     let report = verify_dll_consistency(&dir);
     assert!(report.is_ok());
 
+    let err_report = applechu_config::DllConsistencyReport {
+        expected: BUILD_ID.to_owned(),
+        winhttp: DllStatus::ReadError("permission denied".to_owned()),
+        winmm: DllStatus::Matched,
+    };
+    assert!(err_report.has_read_error());
+    assert_eq!(
+        err_report.read_errors(),
+        vec![("winhttp.dll", "permission denied")]
+    );
+
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn validate_preserves_parse_errors_and_ascii_symbols_and_merges_unknown_sections() {
+    let mut cfg =
+        LoadedConfig::parse(".", "ConfigVersion = 2\n[Gameplay]\nMaxTracks = \"bad\"\n").unwrap();
+    assert!(!cfg.is_valid());
+    cfg.validate();
+    assert!(!cfg.is_valid());
+    assert!(cfg.errors().iter().any(|d| d.message.contains("MaxTracks")));
+
+    assert_eq!(VirtualKey::parse_str(";"), Some(VirtualKey::new(b';')));
+    assert_eq!(VirtualKey::parse_str(","), Some(VirtualKey::new(b',')));
+
+    let merged = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\n[Legacy]\nNewKey = 1\n#[Legacy]\n#~ OldKey = 2\n",
+    )
+    .unwrap();
+    let rendered = merged.to_toml();
+    assert!(rendered.contains("#~ NewKey = 1"));
+    assert!(rendered.contains("#~ OldKey = 2"));
 }

@@ -53,6 +53,8 @@ pub struct LoadedConfig {
     pub explicit: ExplicitFlags,
     pub unknown: UnknownEntries,
     pub diagnostics: Vec<ConfigDiagnostic>,
+    /// 解析阶段产生的致命错误（在二次校验时保留，避免被静默清除）。
+    pub parse_errors: Vec<ConfigDiagnostic>,
     pub valid: bool,
     pub migrated_from_v1: bool,
     pub created_new: bool,
@@ -124,6 +126,7 @@ impl LoadedConfig {
             explicit,
             unknown: UnknownEntries::default(),
             diagnostics: Vec::new(),
+            parse_errors: Vec::new(),
             valid: true,
             migrated_from_v1: false,
             created_new: true,
@@ -132,12 +135,14 @@ impl LoadedConfig {
     }
 
     fn invalid(base_dir: &Path, message: String) -> Self {
+        let err = ConfigDiagnostic::error(message);
         Self {
             base_dir: base_dir.to_owned(),
             config: Config::default(),
             explicit: ExplicitFlags::default(),
             unknown: UnknownEntries::default(),
-            diagnostics: vec![ConfigDiagnostic::error(message)],
+            diagnostics: vec![err.clone()],
+            parse_errors: vec![err],
             valid: false,
             migrated_from_v1: false,
             created_new: false,
@@ -148,6 +153,7 @@ impl LoadedConfig {
     pub fn validate(&mut self) {
         self.diagnostics
             .retain(|d| d.level != DiagnosticLevel::Error);
+        self.diagnostics.extend(self.parse_errors.iter().cloned());
         let mut errors = Vec::new();
         schema::validate(&self.config, &mut errors);
         self.diagnostics.extend(errors);
@@ -180,7 +186,8 @@ impl LoadedConfig {
                     config: Config::default(),
                     explicit: ExplicitFlags::default(),
                     unknown: UnknownEntries::default(),
-                    diagnostics: diag,
+                    diagnostics: diag.clone(),
+                    parse_errors: diag,
                     valid: false,
                     migrated_from_v1: false,
                     created_new: false,
@@ -202,6 +209,12 @@ impl LoadedConfig {
             }
         };
 
+        let parse_errors: Vec<ConfigDiagnostic> = diagnostics
+            .iter()
+            .filter(|d| d.level == DiagnosticLevel::Error)
+            .cloned()
+            .collect();
+
         if let Some(source) = original_text.as_deref() {
             schema::extract_preserved_unknown_lines(source, &mut unknown);
         }
@@ -217,6 +230,7 @@ impl LoadedConfig {
             explicit,
             unknown,
             diagnostics,
+            parse_errors,
             valid,
             migrated_from_v1,
             created_new: false,

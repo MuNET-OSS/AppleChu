@@ -44,6 +44,22 @@ impl DllConsistencyReport {
     pub fn has_missing(&self) -> bool {
         self.winhttp == DllStatus::Missing || self.winmm == DllStatus::Missing
     }
+
+    pub fn has_read_error(&self) -> bool {
+        matches!(self.winhttp, DllStatus::ReadError(_))
+            || matches!(self.winmm, DllStatus::ReadError(_))
+    }
+
+    pub fn read_errors(&self) -> Vec<(&'static str, &str)> {
+        let mut errors = Vec::new();
+        if let DllStatus::ReadError(msg) = &self.winhttp {
+            errors.push(("winhttp.dll", msg.as_str()));
+        }
+        if let DllStatus::ReadError(msg) = &self.winmm {
+            errors.push(("winmm.dll", msg.as_str()));
+        }
+        errors
+    }
 }
 
 /// 从 DLL 原始字节中扫描 `APPLECHU_BUILD_ID=<id>\0` 标记，不加载 DLL、不触发 DllMain。

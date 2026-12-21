@@ -265,3 +265,24 @@ Flag = true
     assert!(rendered.contains("#[CustomLegacySection]"));
     assert!(rendered.contains("#~ Flag = true"));
 }
+
+#[test]
+fn migrates_legacy_integer_and_string_booleans() {
+    let v1 = r#"
+ConfigVersion = 1
+[VFS]
+Enable = 0
+[Misc]
+Enable = "false"
+[FpsDisplay]
+Enable = 1
+[SkipStartup]
+Enable = "true"
+"#;
+    let cfg = LoadedConfig::parse(".", v1).unwrap();
+    assert!(cfg.is_valid());
+    assert!(!cfg.advanced.vfs);
+    assert!(!cfg.advanced.misc);
+    assert!(cfg.display.show_fps);
+    assert!(cfg.gameplay.skip_startup);
+}

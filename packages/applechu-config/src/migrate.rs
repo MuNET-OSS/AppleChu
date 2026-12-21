@@ -1505,7 +1505,16 @@ fn section_enabled(table: &toml::Table, default_on: bool) -> bool {
 }
 
 fn get_bool(table: &toml::Table, key: &str) -> Option<bool> {
-    find_key(table, key)?.as_bool()
+    match find_key(table, key)? {
+        toml::Value::Boolean(v) => Some(*v),
+        toml::Value::Integer(v) => Some(*v != 0),
+        toml::Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
+            "true" | "1" | "yes" | "on" => Some(true),
+            "false" | "0" | "no" | "off" => Some(false),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 fn get_str<'a>(table: &'a toml::Table, key: &str) -> Option<&'a str> {

@@ -636,8 +636,31 @@ fn render(cfg: &Config, mode: Mode<'_>) -> String {
             for (k, v) in entries {
                 let _ = writeln!(w.out, "#~ {} = {}", format_toml_key(k), format_value(v));
             }
-            if let Some(lines) = unknown.preserved_sections.get(name) {
-                for line in lines {
+            let mut emitted_lines = Vec::new();
+            for line in unknown
+                .preserved_sections
+                .get(name)
+                .into_iter()
+                .flatten()
+                .chain(
+                    unknown
+                        .preserved_extra_sections
+                        .iter()
+                        .filter(|(extra_name, _)| extra_name == name)
+                        .flat_map(|(_, lines)| lines.iter()),
+                )
+            {
+                let key_part = line
+                    .strip_prefix("#~")
+                    .and_then(|s| s.split_once('='))
+                    .map(|(k, _)| k.trim());
+                let dup_with_entry = key_part.is_some_and(|k| {
+                    entries
+                        .iter()
+                        .any(|(ek, _)| k == format_toml_key(ek) || k == ek)
+                });
+                if !dup_with_entry && !emitted_lines.contains(&line) {
+                    emitted_lines.push(line);
                     let _ = writeln!(w.out, "{line}");
                 }
             }

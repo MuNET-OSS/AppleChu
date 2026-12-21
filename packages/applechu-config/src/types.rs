@@ -62,7 +62,7 @@ impl VirtualKey {
             "DOWN" => 0x28,
             "INSERT" => 0x2D,
             "DELETE" | "DEL" => 0x2E,
-            key if key.len() == 1 && key.as_bytes()[0].is_ascii_alphanumeric() => key.as_bytes()[0],
+            key if key.len() == 1 && key.is_ascii() => key.as_bytes()[0],
             key if key.starts_with('F') => {
                 let number = key[1..].parse::<u8>().ok()?;
                 (1..=24).contains(&number).then_some(0x70 + number - 1)?
