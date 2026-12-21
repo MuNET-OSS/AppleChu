@@ -22,9 +22,9 @@
 
 ## 安装
 
-1. 将 `winhttp.dll` 放到 `chusanApp.exe` 旁边，将 `winmm.dll` 放到 `amdaemon.exe` 旁边 通常两者都在 `bin/` 目录下
+1. 将 `winhttp.dll` 放到 `chusanApp.exe` 旁边，将 `winmm.dll` 放到 `amdaemon.exe` 旁边（可选一并放入同包内的 `AppleChuConfig.exe`），通常都在 `bin/` 目录下
 2. 启动 `chusanApp.exe` 和 `AM Daemon.exe` ，`AppleChu.toml` 会在游戏目录自动生成
-3. 按需编辑 `AppleChu.toml` 启用功能
+3. 直接双击 `AppleChuConfig.exe` 图形化编辑配置，或手动编辑 `AppleChu.toml` 启用功能
 
 其他兼容 ChuMod API 的 DLL 仍可放入 `mods/` 目录自动加载。（包括原本依靠注入进 `chusanApp.exe` 的 DLL 也可以自动加载）
 
@@ -40,7 +40,7 @@
 部分可选项删除或注释即可关闭；文本和热键字段（例如 `FreePlayText`、`CustomVersion`、`AutoplayKey`、`RestartSongKey`）也可设置为空字符串，`MaxTracks` 及计时器必须填写整数。
 
 > [!NOTE]
-> 如需图形化编辑，可使用 [ChuChartManager](https://github.com/MuNET-OSS/ChuChartManager)
+> 发行包内置 `AppleChuConfig.exe` 图形化配置器（支持按键录制、串口与显示器枚举、DLL/卡号文件拖放，并自动校验与同目录 DLL 的版本一致性）。
 
 ## 使用
 
@@ -99,6 +99,7 @@ rustup target add x86_64-pc-windows-msvc
 ```text
 target/winhttp.dll
 target/winmm.dll
+target/AppleChuConfig.exe
 target/AppleChu.example.toml
 target/AppleChu.full.toml
 ```

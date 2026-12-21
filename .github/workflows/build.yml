@@ -41,6 +41,12 @@ jobs:
       - name: Clippy AM Daemon proxy
         run: cargo clippy -p applechu-amdaemon --target x86_64-pc-windows-msvc -- -D warnings
 
+      - name: Check config GUI
+        run: cargo check -p applechu-config-gui --target x86_64-pc-windows-msvc
+
+      - name: Clippy config GUI
+        run: cargo clippy -p applechu-config-gui --all-targets --target x86_64-pc-windows-msvc -- -D warnings
+
   build:
     runs-on: windows-latest
     steps:
@@ -61,6 +67,7 @@ jobs:
           New-Item -ItemType Directory -Path target/AppleChu-artifact
           Copy-Item target/winhttp.dll target/AppleChu-artifact/
           Copy-Item target/winmm.dll target/AppleChu-artifact/
+          Copy-Item target/AppleChuConfig.exe target/AppleChu-artifact/
           Copy-Item target/AppleChu.example.toml target/AppleChu-artifact/
           Copy-Item target/AppleChu.full.toml target/AppleChu-artifact/
 

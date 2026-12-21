@@ -109,6 +109,14 @@ $artifacts = @(
         DevDllEnv = 'APPLECHU_WINMM_DEV_DLL'
         WineArch = 'x86_64'
         WslSubDir = 'System32'
+    },
+    @{
+        Name = 'AppleChuConfig.exe'
+        Package = 'applechu-config-gui'
+        Triple = 'x86_64-pc-windows-msvc'
+        DevDllEnv = $null
+        WineArch = $null
+        WslSubDir = $null
     }
 )
 
@@ -135,6 +143,9 @@ try {
         }
 
         foreach ($artifact in $artifacts) {
+            if ([string]::IsNullOrWhiteSpace($artifact.DevDllEnv)) {
+                continue
+            }
             $resolved = Resolve-DevForwardDll -EnvName $artifact.DevDllEnv -DllName $artifact.Name -WineArch $artifact.WineArch -WslSubDir $artifact.WslSubDir
             if (-not $resolved.FromEnv) {
                 $savedEnv[$artifact.DevDllEnv] = [Environment]::GetEnvironmentVariable($artifact.DevDllEnv)
