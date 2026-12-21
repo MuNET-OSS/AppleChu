@@ -38,7 +38,7 @@ pub fn apply(ctx: &egui::Context) {
     visuals.extreme_bg_color = INPUT_BG;
     visuals.override_text_color = Some(TEXT_PRIMARY);
     visuals.selection.bg_fill = Color32::from_rgb(0xF6, 0xDF, 0x9B);
-    visuals.selection.stroke = Stroke::new(1.5, ACCENT);
+    visuals.selection.stroke = Stroke::new(1.0, ACCENT);
     visuals.window_stroke = Stroke::new(1.0, BORDER);
     visuals.window_corner_radius = CornerRadius::same(10);
 
@@ -66,14 +66,14 @@ pub fn apply(ctx: &egui::Context) {
 
     visuals.widgets.active.bg_fill = BTN_ACTIVE;
     visuals.widgets.active.weak_bg_fill = BTN_ACTIVE;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.2, ACCENT_DEEP);
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0, ACCENT_DEEP);
     visuals.widgets.active.fg_stroke = Stroke::new(1.0, TEXT_PRIMARY);
     visuals.widgets.active.corner_radius = CornerRadius::same(7);
     visuals.widgets.active.expansion = 0.0;
 
     visuals.widgets.open.bg_fill = BTN_ACTIVE;
     visuals.widgets.open.weak_bg_fill = BTN_ACTIVE;
-    visuals.widgets.open.bg_stroke = Stroke::new(1.2, ACCENT);
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0, ACCENT);
     visuals.widgets.open.fg_stroke = Stroke::new(1.0, TEXT_PRIMARY);
     visuals.widgets.open.corner_radius = CornerRadius::same(7);
     visuals.widgets.open.expansion = 0.0;
