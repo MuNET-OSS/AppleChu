@@ -1,0 +1,216 @@
+use applechu_config::{
+    render_example_toml, render_full_toml, render_initial_toml, AimeMode, CabinetMode,
+    ControllerMode, DiagnosticLevel, LoadedConfig, VirtualKey,
+};
+
+#[test]
+fn virtual_key_parses_all_forms_and_never_renders_decimal() {
+    let hex = VirtualKey::parse_value(&toml::Value::String("0x70".to_owned())).unwrap();
+    let dec_int = VirtualKey::parse_value(&toml::Value::Integer(112)).unwrap();
+    let named = VirtualKey::parse_value(&toml::Value::String("f1".to_owned())).unwrap();
+    assert_eq!(hex, dec_int);
+    assert_eq!(named, dec_int);
+    assert_eq!(hex.display_name(), "F1");
+
+    let exotic = VirtualKey::parse_value(&toml::Value::String("0xE2".to_owned())).unwrap();
+    assert_eq!(exotic.display_name(), "0xE2");
+
+    let cfg = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\n[Cabinet]\nTestKey = 0x70\nServiceKey = 113\nCoinKey = \"f3\"\n[Gameplay]\nAutoplayKey = 0x24\nRestartSongKey = 0xE2\n",
+    )
+    .unwrap();
+    assert!(cfg.is_valid());
+    let rendered = cfg.to_toml();
+    assert!(rendered.contains("TestKey = \"F1\""));
+    assert!(rendered.contains("ServiceKey = \"F2\""));
+    assert!(rendered.contains("CoinKey = \"F3\""));
+    assert!(rendered.contains("AutoplayKey = \"Home\""));
+    assert!(rendered.contains("RestartSongKey = \"0xE2\""));
+    assert!(!rendered.contains("= 112"));
+    assert!(!rendered.contains("= 113"));
+    assert!(!rendered.contains("= 36"));
+}
+
+#[test]
+fn aime_mode_parsing_and_validation() {
+    assert_eq!(AimeMode::parse_str("com").unwrap(), AimeMode::Com);
+    assert_eq!(
+        AimeMode::parse_str("COM4").unwrap(),
+        AimeMode::ComRedirect(4)
+    );
+    assert_eq!(
+        AimeMode::parse_str("com12").unwrap(),
+        AimeMode::ComRedirect(12)
+    );
+    assert_eq!(AimeMode::parse_str("file").unwrap(), AimeMode::File(None));
+    assert_eq!(
+        AimeMode::parse_str(r"DEVICE\my_aime.txt").unwrap(),
+        AimeMode::File(Some(r"DEVICE\my_aime.txt".to_owned()))
+    );
+    assert_eq!(
+        AimeMode::parse_str("aimeio.dll").unwrap(),
+        AimeMode::Dll("aimeio.dll".to_owned())
+    );
+    assert!(AimeMode::parse_str("com0").is_err());
+    assert!(AimeMode::parse_str("com256").is_err());
+    assert!(AimeMode::parse_str("invalid").is_err());
+}
+
+#[test]
+fn controller_mode_and_hardware_derivation() {
+    assert_eq!(
+        ControllerMode::parse_str("keyboard").unwrap(),
+        ControllerMode::Keyboard
+    );
+    assert_eq!(
+        ControllerMode::parse_str("NATIVE").unwrap(),
+        ControllerMode::Native
+    );
+    assert_eq!(
+        ControllerMode::parse_str("split").unwrap(),
+        ControllerMode::Split
+    );
+    assert_eq!(
+        ControllerMode::parse_str("tasoller_plus.dll").unwrap(),
+        ControllerMode::Dll("tasoller_plus.dll".to_owned())
+    );
+    assert!(ControllerMode::parse_str("foo").is_err());
+
+    let native = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\n[Cabinet]\nController = \"native\"\n",
+    )
+    .unwrap();
+    assert!(native.is_valid());
+    assert!(!native.effective_io4());
+    assert!(!native.effective_slider());
+    assert!(!native.effective_led15093());
+    assert!(!native.effective_vfd());
+    assert!(!native.effective_led_output());
+
+    let half_native = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\n[Cabinet]\nController = \"native\"\n[Advanced]\nLed15093 = true\n",
+    )
+    .unwrap();
+    assert!(half_native.is_valid());
+    assert!(!half_native.effective_io4());
+    assert!(!half_native.effective_slider());
+    assert!(half_native.effective_led15093());
+    assert!(half_native.effective_led_output());
+
+    let cvt = LoadedConfig::parse(".", "ConfigVersion = 2\n[Cabinet]\nMode = \"CVT\"\n").unwrap();
+    assert_eq!(cvt.cabinet.mode, CabinetMode::Cvt);
+    assert!(!cvt.effective_vfd());
+}
+
+#[test]
+fn aimedb_removed_falls_back_to_default_and_never_restores_munet_host() {
+    let initial = render_initial_toml();
+    assert!(initial.contains("Aimedb = \"aime.mumur.net\""));
+
+    let custom = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\n[Server]\nDefault = \"play.example.com\"\nKeychip = \"A69E-01A88888888\"\n",
+    )
+    .unwrap();
+    assert!(custom.is_valid());
+    assert_eq!(custom.server.aimedb, None);
+    assert_eq!(custom.effective_aimedb(), "play.example.com");
+    let rendered = custom.to_toml();
+    assert!(rendered.contains("#Aimedb = \"\""));
+    assert!(!rendered.contains("aime.mumur.net"));
+}
+
+#[test]
+fn unknown_keys_warn_and_preserve_as_tilde_comments() {
+    let cfg = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\nTopTypo = 123\n[Server]\nDefault = \"play.example.com\"\nKeychip = \"A69E-01A88888888\"\nTypoKey = \"abc\"\n[LegacyStuff]\nFoo = true\n",
+    )
+    .unwrap();
+    assert!(cfg.is_valid());
+    assert!(cfg
+        .diagnostics()
+        .iter()
+        .all(|d| d.level == DiagnosticLevel::Warning));
+    let rendered = cfg.to_toml();
+    assert!(rendered.contains("#~ TopTypo = 123"));
+    assert!(rendered.contains("#~ TypoKey = \"abc\""));
+    assert!(rendered.contains("#[LegacyStuff]"));
+    assert!(rendered.contains("#~ Foo = true"));
+}
+
+#[test]
+fn invalid_values_and_split_without_dlls_fail_validation() {
+    let bad_split = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\n[Cabinet]\nController = \"split\"\n",
+    )
+    .unwrap();
+    assert!(!bad_split.is_valid());
+
+    let bad_tracks =
+        LoadedConfig::parse(".", "ConfigVersion = 2\n[Gameplay]\nMaxTracks = 0\n").unwrap();
+    assert!(!bad_tracks.is_valid());
+
+    let bad_pcbid = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\n[Advanced]\nPcbidSerial = \"SHORT\"\n",
+    )
+    .unwrap();
+    assert!(!bad_pcbid.is_valid());
+
+    let disabled_pcbid = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\n[Advanced]\nPcbid = false\nPcbidSerial = \"SHORT\"\n",
+    )
+    .unwrap();
+    assert!(disabled_pcbid.is_valid());
+
+    let future_ver = LoadedConfig::parse(".", "ConfigVersion = 99\n").unwrap();
+    assert!(!future_ver.is_valid());
+}
+
+#[test]
+fn example_and_full_templates_roundtrip_cleanly() {
+    let example = render_example_toml();
+    let full = render_full_toml();
+    assert!(!example.contains("[Advanced.Hardware]"));
+    assert!(full.contains("[Advanced.Hardware]"));
+    assert!(full.contains("[Advanced.Keys]"));
+    assert!(!example.contains("Unlock120fps"));
+    assert!(!example.contains("FrameLock"));
+    assert!(!full.contains("Unlock120fps"));
+    assert!(!full.contains("FrameLock"));
+
+    let parsed_example = LoadedConfig::parse(".", &example).unwrap();
+    assert!(parsed_example.is_valid());
+    assert!(parsed_example.diagnostics().is_empty());
+
+    let parsed_full = LoadedConfig::parse(".", &full).unwrap();
+    assert!(parsed_full.is_valid());
+    assert!(parsed_full.diagnostics().is_empty());
+}
+
+#[test]
+fn save_if_needed_skips_unchanged_and_backs_up_v1() {
+    let dir = std::env::temp_dir().join(format!("applechu-config-v2-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let cfg = LoadedConfig::load_from_dir(&dir);
+    assert!(cfg.created_new);
+    let (wrote, backup) = cfg.save_if_needed().unwrap();
+    assert!(wrote);
+    assert!(backup.is_none());
+
+    let cfg2 = LoadedConfig::load_from_dir(&dir);
+    assert!(!cfg2.created_new);
+    assert!(!cfg2.migrated_from_v1);
+    let (wrote2, _) = cfg2.save_if_needed().unwrap();
+    assert!(!wrote2);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

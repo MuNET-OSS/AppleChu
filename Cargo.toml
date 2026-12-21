@@ -2,6 +2,7 @@
 members = [
     "packages/applechu",
     "packages/applechu-amdaemon",
+    "packages/applechu-config",
     "packages/applechu-macros",
     "packages/applechu-schema",
     "packages/chu-abi",
@@ -15,6 +16,7 @@ edition = "2021"
 license = "Apache-2.0"
 
 [workspace.dependencies]
+applechu-config = { path = "packages/applechu-config" }
 applechu-macros = { path = "packages/applechu-macros" }
 applechu-schema = { path = "packages/applechu-schema" }
 chu-abi = { path = "packages/chu-abi" }
