@@ -3,13 +3,11 @@
 
 mod app;
 mod fonts;
-mod keys;
 mod platform;
-mod state;
-mod theme;
 
 use std::path::PathBuf;
 
+use applechu_config_gui::theme;
 use eframe::egui;
 
 const APP_TITLE: &str = "AppleChu 配置";

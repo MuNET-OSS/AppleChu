@@ -1,7 +1,7 @@
 //! egui 按键事件到 Windows 虚拟键码的映射，用于一键录制按键绑定。
 
 use applechu_config::VirtualKey;
-use eframe::egui::Key;
+use egui::Key;
 
 pub fn egui_key_to_vk(key: Key) -> Option<VirtualKey> {
     let code = match key {

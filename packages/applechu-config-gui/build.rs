@@ -1,4 +1,8 @@
 fn main() {
+    // 仅独立桌面程序嵌入图标资源；作为库引用时不向宿主链接器注入 .res，避免冲突。
+    if std::env::var_os("CARGO_FEATURE_STANDALONE").is_none() {
+        return;
+    }
     // Windows 使用 rc.exe，Linux 交叉编译由 embed-resource 自动使用 llvm-rc 嵌入图标资源。
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;

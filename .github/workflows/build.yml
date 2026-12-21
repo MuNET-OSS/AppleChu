@@ -47,6 +47,12 @@ jobs:
       - name: Clippy config GUI
         run: cargo clippy -p applechu-config-gui --all-targets --target x86_64-pc-windows-msvc -- -D warnings
 
+      - name: Test config GUI library
+        run: cargo test -p applechu-config-gui --no-default-features --lib --target x86_64-pc-windows-msvc
+
+      - name: Clippy config GUI library
+        run: cargo clippy -p applechu-config-gui --no-default-features --lib --target x86_64-pc-windows-msvc -- -D warnings
+
   build:
     runs-on: windows-latest
     steps:

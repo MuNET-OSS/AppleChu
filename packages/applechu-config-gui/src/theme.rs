@@ -1,6 +1,6 @@
 //! 参考 MuNET-UI DynamicLight（OKLCH hue = 85° 暖黄色系）的统一配色与 egui 样式。
 
-use eframe::egui::{self, Color32, CornerRadius, Stroke};
+use egui::{self, Color32, CornerRadius, Stroke};
 
 pub const PAGE_BG: Color32 = Color32::from_rgb(0xFE, 0xFC, 0xF7);
 pub const SIDEBAR_BG: Color32 = Color32::from_rgb(0xFA, 0xF6, 0xEE);
@@ -30,7 +30,7 @@ pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x6E, 0x68, 0x5E);
 /// 统一单行输入框、按钮、下拉框与行容器高度。
 pub const CONTROL_HEIGHT: f32 = 28.0;
 
-pub fn apply(ctx: &egui::Context) {
+pub fn build_visuals() -> egui::Visuals {
     let mut visuals = egui::Visuals::light();
     visuals.panel_fill = PAGE_BG;
     visuals.window_fill = PAGE_BG;
@@ -78,15 +78,26 @@ pub fn apply(ctx: &egui::Context) {
     visuals.widgets.open.corner_radius = CornerRadius::same(7);
     visuals.widgets.open.expansion = 0.0;
 
-    ctx.set_theme(egui::ThemePreference::Light);
-    ctx.set_visuals(visuals.clone());
+    visuals
+}
 
-    let mut style = (*ctx.style_of(egui::Theme::Light)).clone();
-    style.visuals = visuals;
+/// 将内置暖黄主题局部应用到某个 `egui::Style`，避免嵌入时污染宿主全局主题。
+pub fn apply_to_style(style: &mut egui::Style) {
+    style.visuals = build_visuals();
     style.interaction.selectable_labels = false;
     style.spacing.item_spacing = egui::vec2(8.0, 7.0);
     style.spacing.interact_size = egui::vec2(40.0, CONTROL_HEIGHT);
     style.spacing.button_padding = egui::vec2(10.0, 4.0);
+}
+
+/// 将内置暖黄主题应用到全局 `egui::Context`（供独立桌面程序使用）。
+pub fn apply(ctx: &egui::Context) {
+    let visuals = build_visuals();
+    ctx.set_theme(egui::ThemePreference::Light);
+    ctx.set_visuals(visuals);
+
+    let mut style = (*ctx.style_of(egui::Theme::Light)).clone();
+    apply_to_style(&mut style);
     ctx.set_style_of(egui::Theme::Light, style);
 }
 

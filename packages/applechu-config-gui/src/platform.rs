@@ -1,44 +1,9 @@
-//! 平台能力封装：串口与显示器枚举、目录扫描、文件对话框、默认打开、虚拟卡号与路径规整。
+//! 平台能力封装：串口与显示器枚举、目录扫描、文件对话框、默认打开、卡号文件读写与路径规整。
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct MonitorInfo {
-    pub index: i32,
-    pub label: String,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ComPortInfo {
-    pub port: u32,
-    pub name: Option<String>,
-}
-
-impl ComPortInfo {
-    pub fn display_label(&self) -> String {
-        let Some(raw) = self.name.as_deref() else {
-            return format!("COM{}", self.port);
-        };
-        let cleaned = strip_com_suffix(raw.trim(), self.port);
-        if cleaned.is_empty() {
-            format!("COM{}", self.port)
-        } else {
-            format!("COM{} - {cleaned}", self.port)
-        }
-    }
-}
-
-fn strip_com_suffix(name: &str, port: u32) -> &str {
-    let suffix = format!("(COM{port})");
-    if name.len() >= suffix.len() {
-        let split = name.len() - suffix.len();
-        if name.is_char_boundary(split) && name[split..].eq_ignore_ascii_case(&suffix) {
-            return name[..split].trim();
-        }
-    }
-    name
-}
+use applechu_config_gui::{ComPortInfo, MonitorInfo};
 
 /// 扫描目录下可用作 ChuniIO / AimeIO 的 DLL，排除代理本体与系统运行库。
 pub fn scan_local_dlls(dir: &Path) -> Vec<String> {
@@ -153,34 +118,6 @@ pub fn write_aime_card(path: &Path, card: &str) -> Result<(), std::io::Error> {
         }
     }
     fs::write(path, format!("{card}\r\n"))
-}
-
-pub fn is_valid_aime_card(card: &str) -> bool {
-    card.len() == 20 && card.bytes().all(|byte| byte.is_ascii_digit())
-}
-
-/// 生成 20 位虚拟卡号，首位避开 3（Bananapass 卡段）。
-pub fn random_aime_card() -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    let mut seed = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0x9e37_79b9_7f4a_7c15)
-        | 1;
-    let mut next = || {
-        seed ^= seed << 13;
-        seed ^= seed >> 7;
-        seed ^= seed << 17;
-        seed.wrapping_mul(0x2545_f491_4f6c_dd1d)
-    };
-
-    let mut card = String::with_capacity(20);
-    card.push(b"012456789"[(next() % 9) as usize] as char);
-    for _ in 1..20 {
-        card.push((b'0' + (next() % 10) as u8) as char);
-    }
-    card
 }
 
 #[cfg(windows)]
@@ -750,15 +687,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn aime_card_validation_and_generation() {
-        let card = random_aime_card();
-        assert!(is_valid_aime_card(&card));
-        assert!(!card.starts_with('3'));
-        assert!(!is_valid_aime_card("12345"));
-        assert!(!is_valid_aime_card("1234567890123456789a"));
-    }
-
-    #[test]
     fn relative_path_inside_and_outside_base_dir() {
         let dir = std::env::temp_dir().join(format!("applechu-gui-rel-{}", std::process::id()));
         let sub = dir.join("DEVICE");
@@ -776,42 +704,6 @@ mod tests {
             "/some/external/path.dll"
         );
         let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn com_port_display_label_formats_and_strips_suffix() {
-        assert_eq!(
-            ComPortInfo {
-                port: 3,
-                name: Some("USB-Serial CH340 (COM3)".to_owned()),
-            }
-            .display_label(),
-            "COM3 - USB-Serial CH340"
-        );
-        assert_eq!(
-            ComPortInfo {
-                port: 4,
-                name: Some("SEGA Aime Reader".to_owned()),
-            }
-            .display_label(),
-            "COM4 - SEGA Aime Reader"
-        );
-        assert_eq!(
-            ComPortInfo {
-                port: 5,
-                name: None,
-            }
-            .display_label(),
-            "COM5"
-        );
-        assert_eq!(
-            ComPortInfo {
-                port: 6,
-                name: Some("(com6)".to_owned()),
-            }
-            .display_label(),
-            "COM6"
-        );
     }
 
     #[test]
