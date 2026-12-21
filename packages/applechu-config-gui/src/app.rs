@@ -698,6 +698,7 @@ mod tests {
         std::fs::write(&card_path, "01234567890123456789\r\n").unwrap();
 
         let mut app = ConfigApp::new(dir.clone());
+        app.editor.loaded_mut().config.server.keychip = "A69E-01A88888888".to_owned();
         app.editor.loaded_mut().config.cabinet.aime = AimeMode::File(None);
         app.editor.edit_aime_card(String::new());
         app.save().unwrap();

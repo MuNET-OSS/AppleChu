@@ -45,7 +45,10 @@ fn resolve_initial_dir() -> PathBuf {
         let path = PathBuf::from(arg);
         if path.is_file() {
             if let Some(parent) = path.parent() {
-                return parent.to_path_buf();
+                if !parent.as_os_str().is_empty() {
+                    return parent.to_path_buf();
+                }
+                return std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
             }
         }
         if path.is_dir() {

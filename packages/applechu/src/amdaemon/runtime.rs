@@ -20,6 +20,9 @@ pub fn initialize(
         }
     }
     if !config.is_valid() {
+        if let Err(error) = config.ensure_initial_file() {
+            api.log_warn(&format!("Failed to write initial AppleChu.toml: {error}"));
+        }
         crate::util::fatal::show_config_error_and_exit(
             "AppleChu AM Daemon - 配置错误",
             &config.config_path(),

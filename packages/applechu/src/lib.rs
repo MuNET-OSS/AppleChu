@@ -115,6 +115,9 @@ pub extern "C" fn chumod_init(info: *const ChuModInfo, api: *const ChuModAPI) ->
         }
     }
     if !config.is_valid() {
+        if let Err(error) = config.ensure_initial_file() {
+            api.log_warn(&format!("Failed to write initial AppleChu.toml: {error}"));
+        }
         crate::util::fatal::show_config_error_and_exit(
             "AppleChu - 配置错误",
             &config.config_path(),

@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use crate::schema::{Config, ExplicitFlags, UnknownEntries};
+use crate::schema::{Config, ExplicitFlags, UnknownEntries, EXAMPLE_KEYCHIP};
 use crate::CONFIG_VERSION;
 
 const HEADER: &str = "\
@@ -39,13 +39,15 @@ pub fn render_initial_toml() -> String {
 
 /// 渲染随发行包附带的 `AppleChu.example.toml`。
 pub fn render_example_toml() -> String {
-    let (cfg, _) = Config::initial_preset();
+    let (mut cfg, _) = Config::initial_preset();
+    cfg.server.keychip = EXAMPLE_KEYCHIP.to_owned();
     render(&cfg, Mode::Example)
 }
 
 /// 渲染包含全部 `[Advanced.*]` 细项的 `AppleChu.full.toml`。
 pub fn render_full_toml() -> String {
-    let (cfg, _) = Config::initial_preset();
+    let (mut cfg, _) = Config::initial_preset();
+    cfg.server.keychip = EXAMPLE_KEYCHIP.to_owned();
     render(&cfg, Mode::Full)
 }
 
@@ -87,7 +89,12 @@ fn render(cfg: &Config, mode: Mode<'_>) -> String {
             w.line("Aimedb", &toml_str(""), false);
         }
     }
-    w.always_str("Server", "Keychip", &cfg.server.keychip, "Keychip ID");
+    w.always_str(
+        "Server",
+        "Keychip",
+        &cfg.server.keychip,
+        &format!("Keychip ID（必填，格式：XXXX-YYYYYYYYYYY，例如 {EXAMPLE_KEYCHIP}）"),
+    );
     w.str("Server", "GameId", &cfg.server.game_id, "游戏 ID");
     w.unknown_for("Server");
 

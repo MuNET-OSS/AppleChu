@@ -1,8 +1,10 @@
 use applechu_config::{
-    extract_build_id_from_bytes, render_example_toml, render_full_toml, render_initial_toml,
-    verify_dll_consistency, AimeMode, CabinetMode, ControllerMode, DiagnosticLevel, DllStatus,
-    LoadedConfig, VirtualKey, BUILD_ID, BUILD_MARKER_BYTES,
+    extract_build_id_from_bytes, is_valid_keychip, render_example_toml, render_full_toml,
+    render_initial_toml, verify_dll_consistency, AimeMode, CabinetMode, ControllerMode,
+    DiagnosticLevel, DllStatus, LoadedConfig, VirtualKey, BUILD_ID, BUILD_MARKER_BYTES,
 };
+
+const TEST_KEYCHIP: &str = "A69E-01A88888888";
 
 #[test]
 fn virtual_key_parses_all_forms_and_never_renders_decimal() {
@@ -18,7 +20,7 @@ fn virtual_key_parses_all_forms_and_never_renders_decimal() {
 
     let cfg = LoadedConfig::parse(
         ".",
-        "ConfigVersion = 2\n[Cabinet]\nTestKey = 0x70\nServiceKey = 113\nCoinKey = \"f3\"\n[Gameplay]\nAutoplayKey = 0x24\nRestartSongKey = 0xE2\n",
+        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n[Cabinet]\nTestKey = 0x70\nServiceKey = 113\nCoinKey = \"f3\"\n[Gameplay]\nAutoplayKey = 0x24\nRestartSongKey = 0xE2\n",
     )
     .unwrap();
     assert!(cfg.is_valid());
@@ -80,7 +82,7 @@ fn controller_mode_and_hardware_derivation() {
 
     let native = LoadedConfig::parse(
         ".",
-        "ConfigVersion = 2\n[Cabinet]\nController = \"native\"\n",
+        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n[Cabinet]\nController = \"native\"\n",
     )
     .unwrap();
     assert!(native.is_valid());
@@ -92,7 +94,7 @@ fn controller_mode_and_hardware_derivation() {
 
     let half_native = LoadedConfig::parse(
         ".",
-        "ConfigVersion = 2\n[Cabinet]\nController = \"native\"\n[Advanced]\nLed15093 = true\n",
+        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n[Cabinet]\nController = \"native\"\n[Advanced]\nLed15093 = true\n",
     )
     .unwrap();
     assert!(half_native.is_valid());
@@ -101,7 +103,11 @@ fn controller_mode_and_hardware_derivation() {
     assert!(half_native.effective_led15093());
     assert!(half_native.effective_led_output());
 
-    let cvt = LoadedConfig::parse(".", "ConfigVersion = 2\n[Cabinet]\nMode = \"CVT\"\n").unwrap();
+    let cvt = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n[Cabinet]\nMode = \"CVT\"\n",
+    )
+    .unwrap();
     assert_eq!(cvt.cabinet.mode, CabinetMode::Cvt);
     assert!(!cvt.effective_vfd());
 }
@@ -186,7 +192,7 @@ fn invalid_values_and_split_without_dlls_fail_validation() {
 
     let disabled_pcbid = LoadedConfig::parse(
         ".",
-        "ConfigVersion = 2\n[Advanced]\nPcbid = false\nPcbidSerial = \"SHORT\"\n",
+        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n[Advanced]\nPcbid = false\nPcbidSerial = \"SHORT\"\n",
     )
     .unwrap();
     assert!(disabled_pcbid.is_valid());
@@ -219,7 +225,7 @@ fn virtual_key_zero_compat_and_digit_zero_roundtrip() {
 fn hide_amdaemon_window_lives_in_advanced() {
     let cfg = LoadedConfig::parse(
         ".",
-        "ConfigVersion = 2\n[Advanced]\nHideAmdaemonWindow = true\n",
+        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n[Advanced]\nHideAmdaemonWindow = true\n",
     )
     .unwrap();
     assert!(cfg.is_valid());
@@ -249,18 +255,88 @@ fn example_and_full_templates_roundtrip_cleanly() {
 }
 
 #[test]
+fn keychip_validation_rejects_missing_empty_and_bad_format() {
+    assert!(is_valid_keychip("A69E-01A88888888"));
+    assert!(is_valid_keychip("A723-50461293437"));
+    assert!(!is_valid_keychip(""));
+    assert!(!is_valid_keychip("这里填狗号"));
+    assert!(!is_valid_keychip("A69E01A88888888"));
+    assert!(!is_valid_keychip("A69E-01A8888888"));
+    assert!(!is_valid_keychip("A69E-01A888888888"));
+    assert!(!is_valid_keychip("a69e-01a88888888"));
+    assert!(!is_valid_keychip(" A69E-01A88888888"));
+    assert!(!is_valid_keychip("A69E-01A88888888 "));
+
+    let missing = LoadedConfig::parse(".", "ConfigVersion = 2\n").unwrap();
+    assert!(!missing.is_valid());
+    assert!(missing
+        .errors()
+        .iter()
+        .any(|d| d.message.contains("未填写")));
+
+    for bad in [
+        "",
+        "   ",
+        "这里填狗号",
+        "A69E01A88888888",
+        "A69E-01A8888888",
+        "A69E-01A888888888",
+        "a69e-01a88888888",
+        " A69E-01A88888888 ",
+    ] {
+        let cfg = LoadedConfig::parse(
+            ".",
+            &format!("ConfigVersion = 2\n[Server]\nKeychip = \"{bad}\"\n"),
+        )
+        .unwrap();
+        assert!(!cfg.is_valid(), "应拒绝无效狗号: {bad:?}");
+        assert!(cfg.errors().iter().any(|d| d.message.contains("Keychip")));
+    }
+
+    for good in ["A69E-01A88888888", "A723-50461293437"] {
+        let cfg = LoadedConfig::parse(
+            ".",
+            &format!("ConfigVersion = 2\n[Server]\nKeychip = \"{good}\"\n"),
+        )
+        .unwrap();
+        assert!(cfg.is_valid(), "应接受合法狗号: {good}");
+    }
+
+    let disabled = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\n[Server]\nKeychip = \"\"\n[Advanced.Keychip]\nEnable = false\n",
+    )
+    .unwrap();
+    assert!(disabled.is_valid());
+}
+
+#[test]
 fn save_if_needed_skips_unchanged_and_backs_up_v1() {
     let dir = std::env::temp_dir().join(format!("applechu-config-v2-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
 
-    let cfg = LoadedConfig::load_from_dir(&dir);
+    let mut cfg = LoadedConfig::load_from_dir(&dir);
     assert!(cfg.created_new);
+    assert!(!cfg.is_valid());
+    assert!(cfg.write_initial_if_missing().unwrap());
+    assert!(!cfg.write_initial_if_missing().unwrap());
+    let (wrote_invalid, _) = cfg.save_if_needed().unwrap();
+    assert!(!wrote_invalid);
+
+    let initial_text = std::fs::read_to_string(dir.join("AppleChu.toml")).unwrap();
+    assert!(initial_text.contains("Keychip = \"\""));
+    assert!(!initial_text.contains(&format!("Keychip = \"{TEST_KEYCHIP}\"")));
+
+    cfg.config.server.keychip = TEST_KEYCHIP.to_owned();
+    cfg.validate();
+    assert!(cfg.is_valid());
     let (wrote, backup) = cfg.save_if_needed().unwrap();
     assert!(wrote);
     assert!(backup.is_none());
 
     let cfg2 = LoadedConfig::load_from_dir(&dir);
+    assert!(cfg2.is_valid());
     assert!(!cfg2.created_new);
     assert!(!cfg2.migrated_from_v1);
     let (wrote2, _) = cfg2.save_if_needed().unwrap();

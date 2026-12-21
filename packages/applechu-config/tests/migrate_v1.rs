@@ -99,6 +99,9 @@ Default = "play.mumur.net"
 Aimedb = "aime.mumur.net"
 Router = "223.5.5.5"
 Startup = "play.mumur.net"
+[Keychip]
+Enable = true
+Id = "A723-50461293437"
 [ChuniIo]
 Enable = false
 Path = "tasoller_plus.dll"
@@ -171,6 +174,9 @@ Hotkey = 0x24
 fn migrates_legacy_sections_and_split_chuniio_and_aime_dll() {
     let v1 = r#"
 config_version = 1
+[Keychip]
+Enable = true
+Id = "A723-50461293437"
 [General]
 enable = true
 version_text = "CUSTOM"
@@ -214,7 +220,7 @@ fn save_if_needed_creates_v1_backup_before_overwriting() {
     ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let v1_text = "ConfigVersion = 1\n[Dns]\nDefault = \"my.server\"\n";
+    let v1_text = "ConfigVersion = 1\n[Dns]\nDefault = \"my.server\"\n[Keychip]\nEnable = true\nId = \"A723-50461293437\"\n";
     std::fs::write(dir.join("AppleChu.toml"), v1_text).unwrap();
 
     let cfg = LoadedConfig::load_from_dir(&dir);
@@ -236,6 +242,9 @@ fn migrates_custom_timers_defaults_hide_window_and_unknown_entries() {
     let v1 = r#"
 ConfigVersion = 1
 OldTopKey = "keep-me"
+[Keychip]
+Enable = true
+Id = "A723-50461293437"
 [Amdaemon]
 Enable = true
 HideWindow = true
@@ -270,6 +279,9 @@ Flag = true
 fn migrates_legacy_integer_and_string_booleans() {
     let v1 = r#"
 ConfigVersion = 1
+[Keychip]
+Enable = true
+Id = "A723-50461293437"
 [VFS]
 Enable = 0
 [Misc]
@@ -285,4 +297,42 @@ Enable = "true"
     assert!(!cfg.advanced.misc);
     assert!(cfg.display.show_fps);
     assert!(cfg.gameplay.skip_startup);
+}
+
+#[test]
+fn migrates_v1_with_missing_or_placeholder_keychip_as_invalid() {
+    let dir = std::env::temp_dir().join(format!(
+        "applechu-migrate-bad-keychip-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let v1_placeholder = "ConfigVersion = 1\n[Keychip]\nEnable = true\nId = \"这里填狗号\"\n";
+    std::fs::write(dir.join("AppleChu.toml"), v1_placeholder).unwrap();
+    let cfg = LoadedConfig::load_from_dir(&dir);
+    assert!(cfg.migrated_from_v1);
+    assert!(!cfg.is_valid());
+    assert!(cfg.errors().iter().any(|d| d.message.contains("Keychip")));
+    let (wrote, backup) = cfg.save_if_needed().unwrap();
+    assert!(!wrote);
+    assert!(backup.is_none());
+    assert_eq!(
+        std::fs::read_to_string(dir.join("AppleChu.toml")).unwrap(),
+        v1_placeholder
+    );
+
+    let missing_id =
+        LoadedConfig::parse(".", "ConfigVersion = 1\n[Dns]\nDefault = \"a\"\n").unwrap();
+    assert!(!missing_id.is_valid());
+    assert!(missing_id
+        .errors()
+        .iter()
+        .any(|d| d.message.contains("未填写")));
+
+    let disabled_kc =
+        LoadedConfig::parse(".", "ConfigVersion = 1\n[Keychip]\nEnable = false\n").unwrap();
+    assert!(disabled_kc.is_valid());
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
