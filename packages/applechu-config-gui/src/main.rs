@@ -6,6 +6,7 @@ mod fonts;
 mod keys;
 mod platform;
 mod state;
+mod theme;
 
 use std::path::PathBuf;
 
@@ -28,6 +29,7 @@ fn main() {
         options,
         Box::new(move |cc| {
             fonts::install(&cc.egui_ctx);
+            theme::apply(&cc.egui_ctx);
             Ok(Box::new(app::ConfigApp::new(initial_dir)))
         }),
     ) {

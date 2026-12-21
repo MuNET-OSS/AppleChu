@@ -1,4 +1,4 @@
-//! 字体与主题设置：加载系统中文字体，避免内嵌大型字体文件拖慢构建和增大体积。
+//! 字体设置：加载系统中文字体，避免内嵌大型字体文件拖慢构建和增大体积。
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -43,13 +43,6 @@ pub fn install(ctx: &egui::Context) {
     }
 
     ctx.set_fonts(fonts);
-    ctx.set_theme(egui::ThemePreference::Light);
-    ctx.set_visuals(egui::Visuals::light());
-
-    let mut style = (*ctx.style_of(egui::Theme::Light)).clone();
-    style.interaction.selectable_labels = false;
-    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-    ctx.set_style_of(egui::Theme::Light, style);
 }
 
 #[cfg(windows)]
