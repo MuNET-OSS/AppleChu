@@ -1,6 +1,7 @@
 use applechu_config::{
-    render_example_toml, render_full_toml, render_initial_toml, AimeMode, CabinetMode,
-    ControllerMode, DiagnosticLevel, LoadedConfig, VirtualKey,
+    extract_build_id_from_bytes, render_example_toml, render_full_toml, render_initial_toml,
+    verify_dll_consistency, AimeMode, CabinetMode, ControllerMode, DiagnosticLevel, DllStatus,
+    LoadedConfig, VirtualKey, BUILD_ID, BUILD_MARKER_BYTES,
 };
 
 #[test]
@@ -264,6 +265,57 @@ fn save_if_needed_skips_unchanged_and_backs_up_v1() {
     assert!(!cfg2.migrated_from_v1);
     let (wrote2, _) = cfg2.save_if_needed().unwrap();
     assert!(!wrote2);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn build_id_marker_extraction_and_dll_consistency_report() {
+    let mut fake_pe = vec![0u8; 128];
+    fake_pe.extend_from_slice(BUILD_MARKER_BYTES);
+    fake_pe.extend_from_slice(&[0u8; 32]);
+    assert_eq!(
+        extract_build_id_from_bytes(&fake_pe).as_deref(),
+        Some(BUILD_ID)
+    );
+    assert_eq!(extract_build_id_from_bytes(b"no marker here"), None);
+
+    let dir = std::env::temp_dir().join(format!("applechu-build-id-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // 全部缺失
+    let report = verify_dll_consistency(&dir);
+    assert!(report.has_missing());
+    assert!(!report.has_mismatch());
+    assert!(!report.is_ok());
+
+    // winhttp 匹配，winmm 为旧版无标记 DLL
+    std::fs::write(dir.join("winhttp.dll"), &fake_pe).unwrap();
+    std::fs::write(dir.join("winmm.dll"), b"old dll without marker").unwrap();
+    let report = verify_dll_consistency(&dir);
+    assert_eq!(report.winhttp, DllStatus::Matched);
+    assert_eq!(report.winmm, DllStatus::Mismatch { found: None });
+    assert!(report.has_mismatch());
+
+    // winmm 指纹不一致
+    std::fs::write(
+        dir.join("winmm.dll"),
+        b"xxAPPLECHU_BUILD_ID=2.0.0+deadbeef\0yy",
+    )
+    .unwrap();
+    let report = verify_dll_consistency(&dir);
+    assert_eq!(
+        report.winmm,
+        DllStatus::Mismatch {
+            found: Some("2.0.0+deadbeef".to_owned())
+        }
+    );
+
+    // 全部匹配
+    std::fs::write(dir.join("winmm.dll"), &fake_pe).unwrap();
+    let report = verify_dll_consistency(&dir);
+    assert!(report.is_ok());
 
     let _ = std::fs::remove_dir_all(&dir);
 }

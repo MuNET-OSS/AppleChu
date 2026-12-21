@@ -58,6 +58,19 @@ const VERSION: &[u8] = b"2.1.0\0";
 const MIN_LOADER_VERSION: &[u8] = b"1.0.0\0";
 
 #[cfg(target_arch = "x86")]
+#[used]
+#[no_mangle]
+pub static APPLECHU_BUILD_MARKER: [u8; applechu_config::BUILD_MARKER_LEN] =
+    applechu_config::BUILD_MARKER_ARRAY;
+
+// 导出引用该常量的函数，确保 MSVC LTO + /OPT:REF 下仍保留指纹字节供配置器校验
+#[cfg(target_arch = "x86")]
+#[no_mangle]
+pub extern "C" fn applechu_build_id() -> *const u8 {
+    APPLECHU_BUILD_MARKER.as_ptr()
+}
+
+#[cfg(target_arch = "x86")]
 #[no_mangle]
 pub extern "C" fn chumod_name() -> *const c_char {
     NAME.as_ptr().cast()

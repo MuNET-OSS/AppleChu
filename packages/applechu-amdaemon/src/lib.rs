@@ -35,6 +35,17 @@ use windows_sys::Win32::System::LibraryLoader::DisableThreadLibraryCalls;
 const DLL_PROCESS_ATTACH: u32 = 1;
 static MODULE: AtomicUsize = AtomicUsize::new(0);
 
+#[used]
+#[no_mangle]
+pub static APPLECHU_AMDAEMON_BUILD_MARKER: [u8; applechu::config::BUILD_MARKER_LEN] =
+    applechu::config::BUILD_MARKER_ARRAY;
+
+// 导出引用该常量的函数，确保 MSVC LTO + /OPT:REF 下仍保留指纹字节供配置器校验
+#[no_mangle]
+pub extern "C" fn applechu_build_id() -> *const u8 {
+    APPLECHU_AMDAEMON_BUILD_MARKER.as_ptr()
+}
+
 core::arch::global_asm!(
     ".globl DllMain",
     "DllMain:",

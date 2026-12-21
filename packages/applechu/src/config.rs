@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 
 pub use applechu_config::{
     AimeMode, CabinetMode, ConfigDiagnostic, ConfigError, ControllerMode, DiagnosticLevel,
-    LoadedConfig, UnlockerConfig, VirtualKey,
+    LoadedConfig, UnlockerConfig, VirtualKey, BUILD_MARKER_ARRAY, BUILD_MARKER_LEN,
 };
 
 static GLOBAL_CONFIG: OnceLock<Config> = OnceLock::new();

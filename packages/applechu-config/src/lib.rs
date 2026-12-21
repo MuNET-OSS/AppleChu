@@ -1,5 +1,6 @@
 //! AppleChu v2 配置单一真相源：强类型定义、解析校验、自动推导、规范化渲染与 v1 迁移。
 
+mod build_id;
 mod migrate;
 mod render;
 mod schema;
@@ -8,6 +9,11 @@ mod types;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+pub use build_id::{
+    extract_build_id_from_bytes, verify_dll_consistency, DllConsistencyReport, DllStatus, BUILD_ID,
+    BUILD_MARKER_ARRAY, BUILD_MARKER_BYTES, BUILD_MARKER_LEN, BUILD_MARKER_PREFIX,
+};
 
 pub use migrate::migrate_v1_to_v2;
 pub use render::{render_example_toml, render_full_toml, render_initial_toml, render_user_toml};
