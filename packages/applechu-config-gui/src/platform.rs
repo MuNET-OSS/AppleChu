@@ -58,8 +58,22 @@ pub fn scan_local_dlls(dir: &Path) -> Vec<String> {
         if !lower.ends_with(".dll") {
             continue;
         }
-        if matches!(lower.as_str(), "winhttp.dll" | "winmm.dll" | "dbghelp.dll")
-            || lower.starts_with("d3dcompiler_")
+        if matches!(
+            lower.as_str(),
+            "winhttp.dll"
+                | "winmm.dll"
+                | "dbghelp.dll"
+                | "aime_rw_adaptermd.dll"
+                | "cg.dll"
+                | "cgd3d9.dll"
+                | "emotedriver.dll"
+                | "thincahttpclient.dll"
+                | "thincapayment2.dll"
+                | "thincatcapclient.dll"
+        ) || lower.starts_with("d3dcompiler_")
+            || lower.starts_with("msvcp")
+            || lower.starts_with("msvcr")
+            || lower.starts_with("vcruntime")
         {
             continue;
         }
@@ -719,5 +733,38 @@ mod tests {
             .display_label(),
             "COM6"
         );
+    }
+
+    #[test]
+    fn scan_local_dlls_excludes_game_and_runtime_dlls() {
+        let dir = std::env::temp_dir().join(format!("applechu-gui-dlls-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        for name in [
+            "winhttp.dll",
+            "winmm.dll",
+            "dbghelp.dll",
+            "D3DCompiler_43.dll",
+            "aime_rw_adapterMD.dll",
+            "cg.dll",
+            "cgD3D9.dll",
+            "emotedriver.dll",
+            "msvcp110.dll",
+            "msvcr110.dll",
+            "vcruntime140.dll",
+            "thincahttpclient.dll",
+            "thincapayment2.dll",
+            "thincatcapclient.dll",
+            "chuniio.dll",
+            "aimeio.dll",
+        ] {
+            fs::write(dir.join(name), b"").unwrap();
+        }
+
+        let found = scan_local_dlls(&dir);
+        assert_eq!(found, vec!["aimeio.dll", "chuniio.dll"]);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
