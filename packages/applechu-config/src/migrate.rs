@@ -4,15 +4,19 @@
 //! - 严格尊重每个旧段的 `Enable` 开关（段关闭时忽略其内部子项）
 //! - 能由 v2 默认值或 `Controller`/`Mode` 自动推导出来的值，不写入非注释的 `[Advanced]`
 
+use crate::keys_equal;
 use crate::schema::{
-    find_key, find_table, Config, ConfigDiagnostic, ExplicitFlags, DEFAULT_AIME_HOST,
-    DEFAULT_AIME_PATH, DEFAULT_PLAY_HOST,
+    find_key, find_table, Config, ConfigDiagnostic, ExplicitFlags, UnknownEntries,
+    DEFAULT_AIME_HOST, DEFAULT_AIME_PATH, DEFAULT_PLAY_HOST,
 };
 use crate::types::{AimeMode, CabinetMode, ControllerMode, VirtualKey};
 
-pub fn migrate_v1_to_v2(root: &toml::Table) -> (Config, ExplicitFlags, Vec<ConfigDiagnostic>) {
+pub fn migrate_v1_to_v2(
+    root: &toml::Table,
+) -> (Config, ExplicitFlags, UnknownEntries, Vec<ConfigDiagnostic>) {
     let mut cfg = Config::default();
     let mut exp = ExplicitFlags::default();
+    let mut unk = UnknownEntries::default();
     let mut diag = Vec::new();
     let default = Config::default();
 
@@ -87,11 +91,11 @@ pub fn migrate_v1_to_v2(root: &toml::Table) -> (Config, ExplicitFlags, Vec<Confi
             }
             if let Some(v) = get_bool(t, "HideWindow") {
                 set_if_diff(
-                    &mut cfg.cabinet.hide_amdaemon_window,
+                    &mut cfg.advanced.hide_amdaemon_window,
                     v,
-                    default.cabinet.hide_amdaemon_window,
+                    default.advanced.hide_amdaemon_window,
                     &mut exp,
-                    "Cabinet.HideAmdaemonWindow",
+                    "Advanced.HideAmdaemonWindow",
                 );
             }
             if let Some(v) = get_str(t, "Executable") {
@@ -471,7 +475,7 @@ pub fn migrate_v1_to_v2(root: &toml::Table) -> (Config, ExplicitFlags, Vec<Confi
         .filter(|_| chuniio_enabled)
         .and_then(|t| get_nonempty_str(t, "Path64"));
 
-    if path_32.is_some() || path_64.is_some() {
+    if path_32.is_some() && path_64.is_some() {
         cfg.cabinet.controller = ControllerMode::Split;
         if let Some(p) = path_32 {
             cfg.cabinet.chuniio32 = Some(p.to_owned());
@@ -481,6 +485,13 @@ pub fn migrate_v1_to_v2(root: &toml::Table) -> (Config, ExplicitFlags, Vec<Confi
             cfg.cabinet.chuniio64 = Some(p.to_owned());
             exp.mark("Cabinet.ChuniIo64");
         }
+    } else if let Some(p) = path_32 {
+        cfg.cabinet.controller = ControllerMode::Dll(p.to_owned());
+    } else if let Some(p) = path_64 {
+        // 仅填写 64 位 DLL 时保留 split 并让后续校验给出明确提示
+        cfg.cabinet.controller = ControllerMode::Split;
+        cfg.cabinet.chuniio64 = Some(p.to_owned());
+        exp.mark("Cabinet.ChuniIo64");
     } else if let Some(p) = path_single {
         cfg.cabinet.controller = ControllerMode::Dll(p.to_owned());
     } else if !old_io4_on && !old_slider_on {
@@ -857,18 +868,13 @@ pub fn migrate_v1_to_v2(root: &toml::Table) -> (Config, ExplicitFlags, Vec<Confi
     // [CustomTimers]
     // ------------------------------------------------------------------
     if let Some(t) = find_table(root, "CustomTimers").filter(|t| section_enabled(t, false)) {
-        if let Some(v) = get_i8(t, "MapSelect") {
-            cfg.advanced.map_select_timer = Some(v);
-            exp.mark("Advanced.MapSelectTimer");
-        }
-        if let Some(v) = get_i8(t, "TicketSelect") {
-            cfg.advanced.ticket_select_timer = Some(v);
-            exp.mark("Advanced.TicketSelectTimer");
-        }
-        if let Some(v) = get_i8(t, "CourseSelect") {
-            cfg.advanced.course_select_timer = Some(v);
-            exp.mark("Advanced.CourseSelectTimer");
-        }
+        // 旧版 CustomTimers 启用时缺失字段默认即为 60 秒
+        cfg.advanced.map_select_timer = Some(get_i8(t, "MapSelect").unwrap_or(60));
+        exp.mark("Advanced.MapSelectTimer");
+        cfg.advanced.ticket_select_timer = Some(get_i8(t, "TicketSelect").unwrap_or(60));
+        exp.mark("Advanced.TicketSelectTimer");
+        cfg.advanced.course_select_timer = Some(get_i8(t, "CourseSelect").unwrap_or(60));
+        exp.mark("Advanced.CourseSelectTimer");
     }
 
     // ------------------------------------------------------------------
@@ -1294,11 +1300,94 @@ pub fn migrate_v1_to_v2(root: &toml::Table) -> (Config, ExplicitFlags, Vec<Confi
         }
     }
 
+    // 保留未识别的旧版顶层键和配置段，写回时以 #~ 注释保留
+    const KNOWN_V1_TOP_KEYS: &[&str] = &["ConfigVersion", "Version"];
+    const KNOWN_V1_SECTIONS: &[&str] = &[
+        "System",
+        "Amdaemon",
+        "Dns",
+        "Keychip",
+        "Aime",
+        "AimeIo",
+        "ChuniIo",
+        "Io4",
+        "SliderDevice",
+        "Led",
+        "Led15093",
+        "Vfd",
+        "Buttons",
+        "Air",
+        "Slider",
+        "Window",
+        "FpsDisplay",
+        "DpiAware",
+        "ForceSharedAudio",
+        "Force2chAudio",
+        "FreePlay",
+        "CreditFreeze",
+        "SkipStartup",
+        "SkipWarning",
+        "SkipMapAnimation",
+        "DisableTimer",
+        "UnlockTracks",
+        "UnlockAllDifficulty",
+        "CustomVersionText",
+        "General",
+        "Autoplay",
+        "RestartSong",
+        "CustomTimers",
+        "Unlocker",
+        "DisableEncryption",
+        "DisableTLS",
+        "Bypass1080p",
+        "Bypass120hz",
+        "BypassAppUser",
+        "NetLog",
+        "PCBID",
+        "VFS",
+        "NetEnv",
+        "AMVideo",
+        "DVD",
+        "Epay",
+        "Clock",
+        "Misc",
+        "OpenSsl",
+        "HookMode",
+        "Unlock120fps",
+        "FrameLock",
+    ];
+    for (key, value) in root {
+        if value.is_table() {
+            if KNOWN_V1_SECTIONS.iter().any(|known| keys_equal(key, known)) {
+                continue;
+            }
+            diag.push(ConfigDiagnostic::warning(format!(
+                "未识别的旧版配置段 [{key}]，迁移后已作为注释保留"
+            )));
+            if let Some(table) = value.as_table() {
+                for (sub_k, sub_v) in table {
+                    unk.sections
+                        .entry(key.clone())
+                        .or_default()
+                        .push((sub_k.clone(), sub_v.clone()));
+                }
+            }
+        } else {
+            if KNOWN_V1_TOP_KEYS.iter().any(|known| keys_equal(key, known)) {
+                continue;
+            }
+            diag.push(ConfigDiagnostic::warning(format!(
+                "未识别的旧版顶层配置项 {key}，迁移后已作为注释保留"
+            )));
+            unk.top_level.push((key.clone(), value.clone()));
+        }
+    }
+
     diag.push(ConfigDiagnostic::warning(
         "已自动将旧版 v1 配置迁移为 ConfigVersion = 2（原文件已备份）".to_owned(),
     ));
 
-    (cfg, exp, diag)
+    (cfg, exp, unk, diag)
 }
 
 fn migrate_keys_from(

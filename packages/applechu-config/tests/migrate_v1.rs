@@ -230,3 +230,38 @@ fn save_if_needed_creates_v1_backup_before_overwriting() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn migrates_custom_timers_defaults_hide_window_and_unknown_entries() {
+    let v1 = r#"
+ConfigVersion = 1
+OldTopKey = "keep-me"
+[Amdaemon]
+Enable = true
+HideWindow = true
+[ChuniIo]
+Enable = true
+Path32 = "only32.dll"
+[CustomTimers]
+Enable = true
+MapSelect = 45
+[CustomLegacySection]
+Flag = true
+"#;
+    let cfg = LoadedConfig::parse(".", v1).unwrap();
+    assert!(cfg.is_valid());
+    assert!(cfg.advanced.hide_amdaemon_window);
+    assert_eq!(
+        cfg.cabinet.controller,
+        ControllerMode::Dll("only32.dll".to_owned())
+    );
+    assert_eq!(cfg.advanced.map_select_timer, Some(45));
+    assert_eq!(cfg.advanced.ticket_select_timer, Some(60));
+    assert_eq!(cfg.advanced.course_select_timer, Some(60));
+
+    let rendered = cfg.to_toml();
+    assert!(rendered.contains("HideAmdaemonWindow = true"));
+    assert!(rendered.contains("#~ OldTopKey = \"keep-me\""));
+    assert!(rendered.contains("#[CustomLegacySection]"));
+    assert!(rendered.contains("#~ Flag = true"));
+}

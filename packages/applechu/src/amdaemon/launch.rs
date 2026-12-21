@@ -84,7 +84,7 @@ pub fn append_config_args(base_dir: &str) -> bool {
 
 pub fn hide_window(base_dir: &str) -> bool {
     let config = crate::config::Config::global(base_dir);
-    config.advanced.amdaemon.enable && config.cabinet.hide_amdaemon_window
+    config.advanced.amdaemon.enable && config.advanced.hide_amdaemon_window
 }
 
 pub unsafe fn install_command_line_hooks(

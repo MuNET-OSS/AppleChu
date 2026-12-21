@@ -76,6 +76,7 @@ pub fn init_game(api: &Api, config: &Config) {
     }
 
     // Late
+    crate::national_match::init(api);
     if let Some(hotkey) = config.gameplay.autoplay_key {
         crate::autoplay::init_all(api, hotkey);
     }
@@ -153,3 +154,73 @@ pub fn init_amdaemon_common_devices(api: &Api, config: &Config) -> Result<(), St
     crate::aime::init(api, config);
     Ok(())
 }
+
+/// 生成显式初始化计划摘要，便于验证模块顺序与硬件自动推导门控。
+#[cfg(test)]
+pub(crate) fn planned_steps(config: &Config) -> Vec<&'static str> {
+    let p = &config.advanced.platform;
+    let mut steps = vec!["gfx::windowed", "gfx::monitor"];
+    if p.hook_platform {
+        if config.advanced.dvd {
+            steps.push("platform::dvd");
+        }
+        steps.extend([
+            "iohook::proc_addr",
+            "platform::reg_hook",
+            "iohook::init_core",
+            "iohook::serial",
+        ]);
+    }
+    if p.hook_platform && p.hook_platform_modules {
+        if config.advanced.amvideo {
+            steps.push("platform::amvideo");
+        }
+        if config.advanced.clock {
+            steps.push("platform::clock");
+        }
+        if config.advanced.misc {
+            steps.push("platform::misc");
+        }
+        if config.advanced.pcbid {
+            steps.push("platform::pcbid");
+        }
+        if config.advanced.vfs {
+            steps.push("platform::vfs");
+        }
+        steps.push("platform::system");
+    }
+    if p.hook_platform && p.hook_iohook {
+        steps.push("iohook::init_all");
+        if config.unlocker.enable {
+            steps.push("unlocker");
+        }
+    }
+    if p.hook_devices {
+        steps.push("chuniio");
+        if config.effective_io4() {
+            steps.push("io4");
+        }
+        if config.effective_slider() {
+            steps.push("slider");
+        }
+        if config.effective_vfd() {
+            steps.push("vfd");
+        }
+        if config.effective_led15093() {
+            steps.push("led15093");
+        }
+    }
+    steps.push("national_match");
+    if config.gameplay.autoplay_key.is_some() {
+        steps.push("autoplay");
+    }
+    if config.display.dpi_aware {
+        steps.push("ux::dpi_aware");
+    }
+    steps.push("d3d9");
+    steps.push("gameplay");
+    steps
+}
+
+#[cfg(test)]
+mod tests;

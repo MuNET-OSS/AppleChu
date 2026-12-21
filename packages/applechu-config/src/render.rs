@@ -59,7 +59,15 @@ fn render(cfg: &Config, mode: Mode<'_>) -> String {
 
     if let Mode::User { unknown, .. } = mode {
         for (key, value) in &unknown.top_level {
-            let _ = writeln!(w.out, "#~ {key} = {}", format_value(value));
+            let _ = writeln!(
+                w.out,
+                "#~ {} = {}",
+                format_toml_key(key),
+                format_value(value)
+            );
+        }
+        for line in &unknown.preserved_top_level {
+            let _ = writeln!(w.out, "{line}");
         }
     }
 
@@ -102,12 +110,6 @@ fn render(cfg: &Config, mode: Mode<'_>) -> String {
         "AutoStartAmdaemon",
         cfg.cabinet.auto_start_amdaemon,
         "启动游戏时自动拉起 AM Daemon",
-    );
-    w.bool(
-        "Cabinet",
-        "HideAmdaemonWindow",
-        cfg.cabinet.hide_amdaemon_window,
-        "手动启动 AM Daemon 时隐藏其控制台窗口",
     );
     w.always_str(
         "Cabinet",
@@ -267,6 +269,12 @@ fn render(cfg: &Config, mode: Mode<'_>) -> String {
     w.section("Advanced", "高级选项（通常无需修改）");
     w.comment("系统控制台、崩溃捕获与网络日志");
     w.bool("Advanced", "EnableConsole", cfg.advanced.enable_console, "");
+    w.bool(
+        "Advanced",
+        "HideAmdaemonWindow",
+        cfg.advanced.hide_amdaemon_window,
+        "隐藏 AM Daemon 控制台窗口",
+    );
     w.bool(
         "Advanced",
         "EnableCrashHandler",
@@ -623,9 +631,25 @@ fn render(cfg: &Config, mode: Mode<'_>) -> String {
             if known_sections.contains(&name.as_str()) {
                 continue;
             }
-            let _ = writeln!(w.out, "\n## 未识别的配置段（已保留为注释）\n#[{name}]");
+            let header = format_section_header(name);
+            let _ = writeln!(w.out, "\n## 未识别的配置段（已保留为注释）\n#[{header}]");
             for (k, v) in entries {
-                let _ = writeln!(w.out, "#~ {k} = {}", format_value(v));
+                let _ = writeln!(w.out, "#~ {} = {}", format_toml_key(k), format_value(v));
+            }
+            if let Some(lines) = unknown.preserved_sections.get(name) {
+                for line in lines {
+                    let _ = writeln!(w.out, "{line}");
+                }
+            }
+        }
+        for (name, lines) in &unknown.preserved_extra_sections {
+            if known_sections.contains(&name.as_str()) || unknown.sections.contains_key(name) {
+                continue;
+            }
+            let header = format_section_header(name);
+            let _ = writeln!(w.out, "\n## 未识别的配置段（已保留为注释）\n#[{header}]");
+            for line in lines {
+                let _ = writeln!(w.out, "{line}");
             }
         }
     }
@@ -652,7 +676,9 @@ impl<'a> Writer<'a> {
             Mode::Example => false,
             Mode::User { explicit, unknown } => {
                 let sec = prefix.trim_end_matches('.');
-                explicit.has_prefix(prefix) || unknown.sections.contains_key(sec)
+                explicit.has_prefix(prefix)
+                    || unknown.sections.contains_key(sec)
+                    || unknown.preserved_sections.contains_key(sec)
             }
         }
     }
@@ -773,11 +799,40 @@ impl<'a> Writer<'a> {
         if let Mode::User { unknown, .. } = self.mode {
             if let Some(entries) = unknown.sections.get(section) {
                 for (key, value) in entries {
-                    let _ = writeln!(self.out, "#~ {key} = {}", format_value(value));
+                    let _ = writeln!(
+                        self.out,
+                        "#~ {} = {}",
+                        format_toml_key(key),
+                        format_value(value)
+                    );
+                }
+            }
+            if let Some(lines) = unknown.preserved_sections.get(section) {
+                for line in lines {
+                    let _ = writeln!(self.out, "{line}");
                 }
             }
         }
     }
+}
+
+fn format_toml_key(key: &str) -> String {
+    if !key.is_empty()
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+    {
+        key.to_owned()
+    } else {
+        toml::Value::String(key.to_owned()).to_string()
+    }
+}
+
+fn format_section_header(name: &str) -> String {
+    name.split('.')
+        .map(format_toml_key)
+        .collect::<Vec<_>>()
+        .join(".")
 }
 
 fn toml_str(value: &str) -> String {

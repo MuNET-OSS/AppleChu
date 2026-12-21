@@ -189,6 +189,7 @@ fn initialize_hooks() -> Result<(), String> {
             crate::dns::init(api, config);
         }
         crate::hwmon::init(api);
+        crate::hwreset::init(api);
         if config.advanced.misc {
             winhttp::platform::misc::init(api, p);
         }

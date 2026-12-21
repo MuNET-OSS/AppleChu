@@ -10,8 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 extern crate winhttp as applechu;
 
-// 属性宏生成的注册代码使用当前 crate 的统一路径；这些模块只是公共基础设施的
-// 公开转发，不包含 AM Daemon 的专用实现
+// 转发公共基础设施模块，不包含 AM Daemon 专用实现
 pub use applechu::{config, iohook, module_registry, platform, util};
 
 mod amdaemon_patch;

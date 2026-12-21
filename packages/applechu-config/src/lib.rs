@@ -139,9 +139,28 @@ impl LoadedConfig {
         }
     }
 
+    pub fn validate(&mut self) {
+        self.diagnostics
+            .retain(|d| d.level != DiagnosticLevel::Error);
+        let mut errors = Vec::new();
+        schema::validate(&self.config, &mut errors);
+        self.diagnostics.extend(errors);
+        self.valid = !self
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.level == DiagnosticLevel::Error);
+    }
+
+    /// 供外部工具/GUI 直接校验配置结构体。
+    pub fn validate_config(cfg: &Config) -> Vec<ConfigDiagnostic> {
+        let mut diagnostics = Vec::new();
+        schema::validate(cfg, &mut diagnostics);
+        diagnostics
+    }
+
     fn from_table(base_dir: &Path, root: &toml::Table, original_text: Option<String>) -> Self {
         let version = detect_version(root);
-        let (config, explicit, unknown, mut diagnostics, migrated_from_v1) = match version {
+        let (config, explicit, mut unknown, mut diagnostics, migrated_from_v1) = match version {
             Ok(Some(v)) if v == CONFIG_VERSION => {
                 let (cfg, exp, unk, diag) = schema::parse_v2(root);
                 (cfg, exp, unk, diag, false)
@@ -162,14 +181,24 @@ impl LoadedConfig {
                     original_text,
                 };
             }
+            Ok(Some(v)) if v <= 0 => {
+                return Self::invalid(
+                    base_dir,
+                    format!("无效的 ConfigVersion = {v}，仅支持 1 或 2"),
+                );
+            }
             Ok(_) => {
-                let (cfg, exp, diag) = migrate::migrate_v1_to_v2(root);
-                (cfg, exp, UnknownEntries::default(), diag, true)
+                let (cfg, exp, unk, diag) = migrate::migrate_v1_to_v2(root);
+                (cfg, exp, unk, diag, true)
             }
             Err(message) => {
                 return Self::invalid(base_dir, message);
             }
         };
+
+        if let Some(source) = original_text.as_deref() {
+            schema::extract_preserved_unknown_lines(source, &mut unknown);
+        }
 
         schema::validate(&config, &mut diagnostics);
         let valid = !diagnostics
@@ -277,12 +306,38 @@ fn write_atomic(target: &Path, content: &str) -> Result<(), std::io::Error> {
     }
     let temp = target.with_extension(format!("toml.{}.tmp", std::process::id()));
     fs::write(&temp, content)?;
-    if let Err(_rename_err) = fs::rename(&temp, target) {
-        // Windows 上 rename 遇到已存在文件可能失败，退回先写入目标再清理临时文件
-        let write_result = fs::write(target, content);
-        let _ = fs::remove_file(&temp);
-        write_result?;
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+        const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+        extern "system" {
+            fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
+        }
+        let src_wide: Vec<u16> = temp.as_os_str().encode_wide().chain(Some(0)).collect();
+        let dst_wide: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
+        // SAFETY: src_wide 与 dst_wide 均以 NUL 结尾且在调用期间有效
+        let ok = unsafe {
+            MoveFileExW(
+                src_wide.as_ptr(),
+                dst_wide.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        };
+        if ok == 0 {
+            let err = std::io::Error::last_os_error();
+            let _ = fs::remove_file(&temp);
+            return Err(err);
+        }
     }
+
+    #[cfg(not(windows))]
+    if let Err(err) = fs::rename(&temp, target) {
+        let _ = fs::remove_file(&temp);
+        return Err(err);
+    }
+
     Ok(())
 }
 

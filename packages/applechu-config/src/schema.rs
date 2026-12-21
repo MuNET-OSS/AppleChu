@@ -77,7 +77,6 @@ pub struct CabinetConfig {
     pub mode: CabinetMode,
     pub lan_slave: bool,
     pub auto_start_amdaemon: bool,
-    pub hide_amdaemon_window: bool,
     pub aime: AimeMode,
     pub controller: ControllerMode,
     pub chuniio32: Option<String>,
@@ -93,7 +92,6 @@ impl Default for CabinetConfig {
             mode: CabinetMode::Sp,
             lan_slave: false,
             auto_start_amdaemon: true,
-            hide_amdaemon_window: false,
             aime: AimeMode::Com,
             controller: ControllerMode::Keyboard,
             chuniio32: None,
@@ -176,6 +174,7 @@ impl Default for UnlockerConfig {
 #[derive(Clone, Debug)]
 pub struct AdvancedConfig {
     pub enable_console: bool,
+    pub hide_amdaemon_window: bool,
     pub enable_crash_handler: bool,
     pub net_log: bool,
     pub disable_encryption: bool,
@@ -215,6 +214,7 @@ impl Default for AdvancedConfig {
     fn default() -> Self {
         Self {
             enable_console: true,
+            hide_amdaemon_window: false,
             enable_crash_handler: true,
             net_log: false,
             disable_encryption: true,
@@ -471,6 +471,19 @@ impl ExplicitFlags {
         self.keys.insert(path.into());
     }
 
+    pub fn remove(&mut self, path: &str) {
+        self.keys.remove(path);
+    }
+
+    pub fn set(&mut self, path: impl Into<String>, active: bool) {
+        let path = path.into();
+        if active {
+            self.keys.insert(path);
+        } else {
+            self.keys.remove(&path);
+        }
+    }
+
     pub fn has(&self, path: &str) -> bool {
         self.keys.contains(path)
     }
@@ -485,6 +498,96 @@ impl ExplicitFlags {
 pub struct UnknownEntries {
     pub sections: BTreeMap<String, Vec<(String, toml::Value)>>,
     pub top_level: Vec<(String, toml::Value)>,
+    /// 从原文件读取出的既有 `#~` 注释行，保证多次加载写回后仍不丢失。
+    pub preserved_top_level: Vec<String>,
+    pub preserved_sections: BTreeMap<String, Vec<String>>,
+    pub preserved_extra_sections: Vec<(String, Vec<String>)>,
+}
+
+/// 从原配置文本中提取既有 `#~` 注释行（以及其所在的 `#[section]` 块）。
+pub(crate) fn extract_preserved_unknown_lines(source: &str, unknown: &mut UnknownEntries) {
+    let mut current_section: Option<String> = None;
+    let mut in_commented_section = false;
+    for raw_line in source.lines() {
+        let line = raw_line.trim();
+        if let Some(rest) = line.strip_prefix("#[") {
+            if let Some(name) = rest.strip_suffix(']') {
+                current_section = Some(name.trim().to_owned());
+                in_commented_section = true;
+                continue;
+            }
+        }
+        if let Some(rest) = line.strip_prefix('[') {
+            if let Some(name) = rest.strip_suffix(']') {
+                current_section = Some(name.trim().to_owned());
+                in_commented_section = false;
+                continue;
+            }
+        }
+        if !line.starts_with("#~") {
+            continue;
+        }
+        let owned = line.to_owned();
+        let entry_key = line
+            .strip_prefix("#~")
+            .and_then(|s| s.split_once('='))
+            .map(|(k, _)| k.trim());
+        match current_section.as_deref() {
+            None => {
+                let already_parsed = entry_key.is_some_and(|k| {
+                    unknown
+                        .top_level
+                        .iter()
+                        .any(|(ek, _)| eq_preserved_key(ek, k))
+                });
+                if !already_parsed && !unknown.preserved_top_level.contains(&owned) {
+                    unknown.preserved_top_level.push(owned);
+                }
+            }
+            Some(sec) if in_commented_section => {
+                if let Some((_, lines)) = unknown
+                    .preserved_extra_sections
+                    .iter_mut()
+                    .find(|(name, _)| name == sec)
+                {
+                    if !lines.contains(&owned) {
+                        lines.push(owned);
+                    }
+                } else {
+                    unknown
+                        .preserved_extra_sections
+                        .push((sec.to_owned(), vec![owned]));
+                }
+            }
+            Some(sec) => {
+                let already_parsed = entry_key.is_some_and(|k| {
+                    unknown.sections.get(sec).is_some_and(|entries| {
+                        entries.iter().any(|(ek, _)| eq_preserved_key(ek, k))
+                    })
+                });
+                if !already_parsed {
+                    let bucket = unknown
+                        .preserved_sections
+                        .entry(sec.to_owned())
+                        .or_default();
+                    if !bucket.contains(&owned) {
+                        bucket.push(owned);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn eq_preserved_key(raw_key: &str, comment_key: &str) -> bool {
+    let trimmed = comment_key.trim();
+    if trimmed == raw_key {
+        return true;
+    }
+    if let Ok(toml::Value::String(unquoted)) = trimmed.parse::<toml::Value>() {
+        return unquoted == raw_key;
+    }
+    false
 }
 
 impl Config {
@@ -623,6 +726,7 @@ pub(crate) fn parse_v2(
     let mut exp = ExplicitFlags::default();
     let mut unk = UnknownEntries::default();
     let mut diag = Vec::new();
+    detect_duplicate_keys(root, "顶层", &mut diag);
 
     for (key, value) in root {
         if keys_equal(key, "ConfigVersion") || keys_equal(key, "Version") {
@@ -671,7 +775,6 @@ pub(crate) fn parse_v2(
         p.cabinet_mode("Mode", &mut cfg.cabinet.mode);
         p.bool("LanSlave", &mut cfg.cabinet.lan_slave);
         p.bool("AutoStartAmdaemon", &mut cfg.cabinet.auto_start_amdaemon);
-        p.bool("HideAmdaemonWindow", &mut cfg.cabinet.hide_amdaemon_window);
         p.aime_mode("Aime", &mut cfg.cabinet.aime);
         p.controller_mode("Controller", &mut cfg.cabinet.controller);
         p.opt_nonempty_string("ChuniIo32", &mut cfg.cabinet.chuniio32);
@@ -732,6 +835,7 @@ pub(crate) fn parse_v2(
             let mut p = Parser::new("Advanced", t, &mut exp, &mut unk, &mut diag);
             p.allow_subtables(&["Dns", "Keychip", "Amdaemon", "Platform", "Hardware", "Keys"]);
             p.bool("EnableConsole", &mut cfg.advanced.enable_console);
+            p.bool("HideAmdaemonWindow", &mut cfg.advanced.hide_amdaemon_window);
             p.bool("EnableCrashHandler", &mut cfg.advanced.enable_crash_handler);
             p.bool("NetLog", &mut cfg.advanced.net_log);
             p.bool("DisableEncryption", &mut cfg.advanced.disable_encryption);
@@ -953,9 +1057,9 @@ pub(crate) fn validate(cfg: &Config, diagnostics: &mut Vec<ConfigDiagnostic>) {
             .chuniio64
             .as_deref()
             .is_some_and(|s| !s.trim().is_empty());
-        if !has_32 && !has_64 {
+        if !has_32 || !has_64 {
             diagnostics.push(ConfigDiagnostic::error(
-                "[Cabinet] Controller = \"split\" 需要至少填写 ChuniIo32 或 ChuniIo64".to_owned(),
+                "[Cabinet] Controller = \"split\" 需要同时填写 ChuniIo32 和 ChuniIo64；若只有一个 DLL 请直接写 Controller = \"<路径>.dll\"".to_owned(),
             ));
         }
     }
@@ -986,6 +1090,24 @@ struct Parser<'a> {
     diagnostics: &'a mut Vec<ConfigDiagnostic>,
 }
 
+fn detect_duplicate_keys(
+    table: &toml::Table,
+    section: &str,
+    diagnostics: &mut Vec<ConfigDiagnostic>,
+) {
+    let keys: Vec<&str> = table.keys().map(String::as_str).collect();
+    for (idx, key) in keys.iter().enumerate() {
+        for prev in &keys[..idx] {
+            if keys_equal(prev, key) {
+                diagnostics.push(ConfigDiagnostic::error(format!(
+                    "[{section}] 存在重复的配置键：\"{prev}\" 与 \"{key}\"（忽略大小写与下划线后冲突）"
+                )));
+                break;
+            }
+        }
+    }
+}
+
 impl<'a> Parser<'a> {
     fn new(
         section: &'static str,
@@ -994,6 +1116,7 @@ impl<'a> Parser<'a> {
         unknown: &'a mut UnknownEntries,
         diagnostics: &'a mut Vec<ConfigDiagnostic>,
     ) -> Self {
+        detect_duplicate_keys(table, section, diagnostics);
         Self {
             section,
             table,

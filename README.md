@@ -33,11 +33,11 @@
 
 ## 配置
 
-所有功能通过游戏目录下的 `AppleChu.toml`（`ConfigVersion = 2`）控制。常用配置分为 6 个顶层段：`[Network]`、`[Display]`、`[Audio]`、`[Input]`、`[Gameplay]`、`[System]`，底层选项与覆盖项位于 `[Advanced]`（默认自动推导，可按需覆盖）。
+所有功能通过游戏目录下的 `AppleChu.toml`（`ConfigVersion = 2`）控制。常用配置分为 5 个顶层段：`[Server]`、`[Cabinet]`、`[Display]`、`[Gameplay]`、`[Unlocker]`，底层选项与覆盖项位于 `[Advanced]`（默认自动推导，可按需覆盖）。
 
 首次启动会在游戏目录生成 `AppleChu.toml`。检测到旧版 v1 配置时，程序会自动将其备份为 `AppleChu.toml.v1.bak` 并差量迁移到 v2，保留默认与可自动推导的精简结构。
 
-部分可选开关采用“留空或注释即关闭”的写法（例如 `AutoplayKey`、`RestartSongKey`、`MaxTracks`、`FreePlayText`、`CustomVersion` 及计时器）。
+部分可选项删除或注释即可关闭；文本和热键字段（例如 `FreePlayText`、`CustomVersion`、`AutoplayKey`、`RestartSongKey`）也可设置为空字符串，`MaxTracks` 及计时器必须填写整数。
 
 > [!NOTE]
 > 如需图形化编辑，可使用 [ChuChartManager](https://github.com/MuNET-OSS/ChuChartManager)
@@ -72,7 +72,7 @@
 
 ## IO 仿真
 
-AppleChu 内置与 segatools API 兼容的游戏侧 IO 仿真，在 `[Input]` 中通过 `Controller` 和 `Aime` 指定模式，程序会自动推导 IO4、触摸条、LED15093 与 VFD 的启用状态，无需逐项开关。需要单独覆盖时，可在 `[Advanced]` 中显式设置。
+AppleChu 内置与 segatools API 兼容的游戏侧 IO 仿真，在 `[Cabinet]` 中通过 `Controller` 和 `Aime` 指定模式，程序会自动推导 IO4、触摸条、LED15093 与 VFD 的启用状态，无需逐项开关。需要单独覆盖时，可在 `[Advanced]` 中显式设置。
 
 | 配置项 | 取值 | 说明 |
 | --- | --- | --- |

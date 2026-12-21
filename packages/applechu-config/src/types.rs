@@ -35,7 +35,7 @@ impl VirtualKey {
         if let Some(hex) = key.strip_prefix("0x").or_else(|| key.strip_prefix("0X")) {
             return u8::from_str_radix(hex, 16).ok().map(Self);
         }
-        if key.len() > 1 && key.bytes().all(|byte| byte.is_ascii_digit()) {
+        if key.bytes().all(|byte| byte.is_ascii_digit()) {
             return key.parse::<u8>().ok().map(Self);
         }
 
@@ -95,7 +95,8 @@ impl VirtualKey {
             0x28 => Some("Down"),
             0x2D => Some("Insert"),
             0x2E => Some("Delete"),
-            0x30..=0x39 | 0x41..=0x5A => {
+            // 0x30 单独输出十六进制，避免回读时与旧版禁用键码 "0" 混淆
+            0x31..=0x39 | 0x41..=0x5A => {
                 return char::from(self.0).to_string();
             }
             0x70..=0x87 => {

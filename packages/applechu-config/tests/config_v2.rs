@@ -127,19 +127,33 @@ fn aimedb_removed_falls_back_to_default_and_never_restores_munet_host() {
 fn unknown_keys_warn_and_preserve_as_tilde_comments() {
     let cfg = LoadedConfig::parse(
         ".",
-        "ConfigVersion = 2\nTopTypo = 123\n[Server]\nDefault = \"play.example.com\"\nKeychip = \"A69E-01A88888888\"\nTypoKey = \"abc\"\n[LegacyStuff]\nFoo = true\n",
+        "ConfigVersion = 2\nTopTypo = 123\n\"bad.top key\" = true\n[Server]\nDefault = \"play.example.com\"\nKeychip = \"A69E-01A88888888\"\nTypoKey = \"abc\"\n\"spaced key\" = 7\n[LegacyStuff]\nFoo = true\n",
     )
     .unwrap();
     assert!(cfg.is_valid());
+    assert!(!cfg.diagnostics().is_empty());
     assert!(cfg
         .diagnostics()
         .iter()
         .all(|d| d.level == DiagnosticLevel::Warning));
     let rendered = cfg.to_toml();
     assert!(rendered.contains("#~ TopTypo = 123"));
+    assert!(rendered.contains("#~ \"bad.top key\" = true"));
     assert!(rendered.contains("#~ TypoKey = \"abc\""));
+    assert!(rendered.contains("#~ \"spaced key\" = 7"));
     assert!(rendered.contains("#[LegacyStuff]"));
     assert!(rendered.contains("#~ Foo = true"));
+
+    // 多次加载渲染后 #~ 注释仍应保留
+    let cfg2 = LoadedConfig::parse(".", &rendered).unwrap();
+    assert!(cfg2.is_valid());
+    let rendered2 = cfg2.to_toml();
+    assert!(rendered2.contains("#~ TopTypo = 123"));
+    assert!(rendered2.contains("#~ \"bad.top key\" = true"));
+    assert!(rendered2.contains("#~ TypoKey = \"abc\""));
+    assert!(rendered2.contains("#~ \"spaced key\" = 7"));
+    assert!(rendered2.contains("#[LegacyStuff]"));
+    assert!(rendered2.contains("#~ Foo = true"));
 }
 
 #[test]
@@ -150,6 +164,13 @@ fn invalid_values_and_split_without_dlls_fail_validation() {
     )
     .unwrap();
     assert!(!bad_split.is_valid());
+
+    let half_split = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\n[Cabinet]\nController = \"split\"\nChuniIo32 = \"a.dll\"\n",
+    )
+    .unwrap();
+    assert!(!half_split.is_valid());
 
     let bad_tracks =
         LoadedConfig::parse(".", "ConfigVersion = 2\n[Gameplay]\nMaxTracks = 0\n").unwrap();
@@ -171,6 +192,38 @@ fn invalid_values_and_split_without_dlls_fail_validation() {
 
     let future_ver = LoadedConfig::parse(".", "ConfigVersion = 99\n").unwrap();
     assert!(!future_ver.is_valid());
+
+    let zero_ver = LoadedConfig::parse(".", "ConfigVersion = 0\n").unwrap();
+    assert!(!zero_ver.is_valid());
+
+    let neg_ver = LoadedConfig::parse(".", "ConfigVersion = -1\n").unwrap();
+    assert!(!neg_ver.is_valid());
+
+    let dup_key = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\n[Display]\nShowFps = true\nshow_fps = false\n",
+    )
+    .unwrap();
+    assert!(!dup_key.is_valid());
+}
+
+#[test]
+fn virtual_key_zero_compat_and_digit_zero_roundtrip() {
+    assert_eq!(VirtualKey::parse_str("0"), Some(VirtualKey::new(0x00)));
+    assert_eq!(VirtualKey::new(0x30).display_name(), "0x30");
+    assert_eq!(VirtualKey::parse_str("0x30"), Some(VirtualKey::new(0x30)));
+}
+
+#[test]
+fn hide_amdaemon_window_lives_in_advanced() {
+    let cfg = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\n[Advanced]\nHideAmdaemonWindow = true\n",
+    )
+    .unwrap();
+    assert!(cfg.is_valid());
+    assert!(cfg.advanced.hide_amdaemon_window);
+    assert!(cfg.to_toml().contains("HideAmdaemonWindow = true"));
 }
 
 #[test]
