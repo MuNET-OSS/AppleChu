@@ -1,0 +1,31 @@
+[package]
+name = "applechu-config-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "AppleChuConfig"
+path = "src/main.rs"
+
+[dependencies]
+applechu-config.workspace = true
+# 只开 xdg-portal（Linux 后端），不要开 common-controls-v6，避免无清单环境启动报错
+rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
+
+[target.'cfg(windows)'.dependencies]
+eframe = { version = "0.36.2", default-features = false, features = [
+    "accesskit",
+    "default_fonts",
+    "glow",
+] }
+windows-sys.workspace = true
+
+[target.'cfg(not(windows))'.dependencies]
+eframe = { version = "0.36.2", default-features = false, features = [
+    "accesskit",
+    "default_fonts",
+    "glow",
+    "wayland",
+    "x11",
+] }

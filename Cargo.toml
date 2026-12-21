@@ -3,6 +3,7 @@ members = [
     "packages/applechu",
     "packages/applechu-amdaemon",
     "packages/applechu-config",
+    "packages/applechu-config-gui",
     "packages/chu-abi",
 ]
 default-members = ["packages/applechu"]
