@@ -57,41 +57,12 @@ type WinHttpOpenRequestFn = unsafe extern "system" fn(
 
 static ORIG_OPEN_REQUEST: AtomicUsize = AtomicUsize::new(0);
 
-crate::config_section! {
-    pub(crate) struct DisableEncryptionConfig => DISABLE_ENCRYPTION_CONFIG_SECTION {
-        section: "DisableEncryption",
-        order: 240,
-        default_on: true,
-        always_enabled: false,
-        hidden: false,
-        group: "network",
-        comment: "关闭网络加密，私服需要",
-        fields: {}
-    }
-}
-
-crate::config_section! {
-    pub(crate) struct DisableTlsConfig => DISABLE_TLS_CONFIG_SECTION {
-        section: "DisableTLS",
-        order: 250,
-        default_on: true,
-        always_enabled: false,
-        hidden: false,
-        group: "network",
-        comment: "关闭 TLS，私服需要",
-        fields: {}
-    }
-}
-
 pub fn install_pre_entry_hook(api: &Api, config: &Config) {
     apply_disable_tls(api, config);
 }
 
 pub(crate) fn apply_early<M: PatchMemory>(api: &M, config: &Config) {
-    if config
-        .section::<DisableEncryptionConfig>()
-        .is_some_and(|config| config.enabled)
-    {
+    if config.advanced.disable_encryption {
         apply_patch(
             api,
             &VersionedPatch {
@@ -152,10 +123,7 @@ pub(crate) fn apply_early<M: PatchMemory>(api: &M, config: &Config) {
             },
         );
     }
-    if config
-        .section::<DisableTlsConfig>()
-        .is_some_and(|config| config.enabled)
-    {
+    if config.advanced.disable_tls {
         apply_patch(
             api,
             &VersionedPatch {
@@ -173,10 +141,7 @@ pub(crate) fn apply_early<M: PatchMemory>(api: &M, config: &Config) {
 }
 
 fn apply_disable_tls(api: &Api, config: &Config) {
-    if !config
-        .section::<DisableTlsConfig>()
-        .is_some_and(|config| config.enabled)
-    {
+    if !config.advanced.disable_tls {
         return;
     }
 

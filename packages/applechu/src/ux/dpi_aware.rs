@@ -2,19 +2,6 @@ use std::ffi::c_void;
 
 use crate::util::api::Api;
 
-crate::config_section! {
-    pub(crate) struct DpiAwareConfig => DPI_AWARE_CONFIG_SECTION {
-        section: "DpiAware",
-        order: 340,
-        default_on: false,
-        always_enabled: false,
-        hidden: false,
-        group: "display",
-        comment: "启用 Per-Monitor V2 DPI 感知",
-        fields: {}
-    }
-}
-
 type SetProcessDpiAwarenessContextFn = unsafe extern "system" fn(isize) -> i32;
 
 const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: isize = -4isize;
@@ -25,8 +12,7 @@ extern "system" {
     fn GetProcAddress(module: usize, proc_name: *const u8) -> *const c_void;
 }
 
-#[applechu_macros::config_section(stage = Late, order = 30)]
-pub fn init(api: &Api, _config: &DpiAwareConfig) {
+pub fn init(api: &Api) {
     unsafe {
         let user32 = GetModuleHandleA(b"user32.dll\0".as_ptr());
         if user32 == 0 {

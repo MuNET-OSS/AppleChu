@@ -13,26 +13,11 @@ const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
 static ORIG_GET_COMPUTER_NAME_A: OnceCell<GetComputerNameAFn> = OnceCell::new();
 static SERIAL_NO: OnceCell<String> = OnceCell::new();
 
-crate::config_section! {
-    pub(crate) struct PcbIdConfig => PCBID_CONFIG_SECTION {
-        section: "PCBID",
-        order: 350,
-        default_on: true,
-        always_enabled: false,
-        hidden: false,
-        comment: "PCBID 模拟",
-        fields: {
-            pub serial_no: String = String::from("ACAE01A99999999");
-        }
-    }
-}
-
-#[applechu_macros::config_section(stage = Platform, order = 80)]
-pub(crate) fn init(api: &Api, config: &PcbIdConfig) -> Result<(), String> {
-    if config.serial_no.len() != 15 || !config.serial_no.is_ascii() {
+pub fn init(api: &Api, serial_no: &str) -> Result<(), String> {
+    if serial_no.len() != 15 || !serial_no.is_ascii() {
         return Err("PCBID serialNo must contain exactly 15 ASCII characters".to_owned());
     }
-    let _ = SERIAL_NO.set(config.serial_no.clone());
+    let _ = SERIAL_NO.set(serial_no.to_owned());
     // SAFETY: detour 与 GetComputerNameA 使用相同的 system ABI 和参数布局
     unsafe {
         let mut original = std::ptr::null();

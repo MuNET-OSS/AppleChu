@@ -3,45 +3,6 @@ use crate::patch_engine::{apply_patch, PatchVariant, VersionedPatch};
 use crate::util::memory::{patch_bytes, PatchMemory, PatchResult};
 use crate::util::pattern;
 
-crate::config_section! {
-    pub(crate) struct BypassAppUserConfig => BYPASS_APPUSER_CONFIG_SECTION {
-        section: "BypassAppUser",
-        order: 290,
-        default_on: true,
-        always_enabled: false,
-        hidden: false,
-        group: "compatibility",
-        comment: "绕过 AppUser 检测",
-        fields: {}
-    }
-}
-
-crate::config_section! {
-    pub(crate) struct Bypass120hzConfig => BYPASS_120HZ_CONFIG_SECTION {
-        section: "Bypass120hz",
-        order: 280,
-        default_on: true,
-        always_enabled: false,
-        hidden: false,
-        group: "display",
-        comment: "绕过 120Hz 检测",
-        fields: {}
-    }
-}
-
-crate::config_section! {
-    pub(crate) struct Bypass1080pConfig => BYPASS_1080P_CONFIG_SECTION {
-        section: "Bypass1080p",
-        order: 270,
-        default_on: true,
-        always_enabled: false,
-        hidden: false,
-        group: "display",
-        comment: "绕过 1080P 检测",
-        fields: {}
-    }
-}
-
 const BYPASS_1080P_EXPECTED: &[u8] = &[
     0x81, 0xBC, 0x24, 0x34, 0x02, 0x00, 0x00, 0x80, 0x07, 0x00, 0x00, 0x75, 0x1F, 0x81, 0xBC, 0x24,
     0x38, 0x02, 0x00, 0x00, 0x38, 0x04, 0x00, 0x00, 0x75, 0x12,
@@ -67,10 +28,7 @@ pub(crate) fn apply_early<M: PatchMemory>(api: &M, config: &Config) {
 }
 
 fn apply_bypass_appuser<M: PatchMemory>(api: &M, config: &Config) {
-    if !config
-        .section::<BypassAppUserConfig>()
-        .is_some_and(|config| config.enabled)
-    {
+    if !config.advanced.bypass_appuser {
         return;
     }
 
@@ -128,10 +86,7 @@ fn apply_bypass_appuser<M: PatchMemory>(api: &M, config: &Config) {
 }
 
 fn apply_bypass_120hz<M: PatchMemory>(api: &M, config: &Config) {
-    if !config
-        .section::<Bypass120hzConfig>()
-        .is_some_and(|config| config.enabled)
-    {
+    if !config.advanced.bypass_120hz {
         return;
     }
     apply_patch(
@@ -152,10 +107,7 @@ fn apply_bypass_120hz<M: PatchMemory>(api: &M, config: &Config) {
 }
 
 fn apply_bypass_1080p<M: PatchMemory>(api: &M, config: &Config) {
-    if !config
-        .section::<Bypass1080pConfig>()
-        .is_some_and(|config| config.enabled)
-    {
+    if !config.advanced.bypass_1080p {
         return;
     }
     apply_patch(

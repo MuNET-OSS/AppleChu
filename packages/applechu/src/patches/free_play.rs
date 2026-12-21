@@ -2,26 +2,8 @@ use crate::config::Config;
 use crate::patch_engine::{apply_patch, PatchVariant, VersionedPatch};
 use crate::util::memory::PatchMemory;
 
-crate::config_section! {
-    pub(crate) struct FreePlayConfig => FREE_PLAY_CONFIG_SECTION {
-        section: "FreePlay",
-        order: 130,
-        default_on: false,
-        always_enabled: false,
-        hidden: false,
-        comment: "免费游玩",
-        fields: {
-            pub custom_text: String = String::new(),
-            comment: "自定义 FREE PLAY 文本";
-        }
-    }
-}
-
 pub(crate) fn apply_early<M: PatchMemory>(api: &M, config: &Config) {
-    if !config
-        .section::<FreePlayConfig>()
-        .is_some_and(|config| config.enabled)
-    {
+    if !config.gameplay.free_play {
         return;
     }
     apply_patch(

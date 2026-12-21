@@ -168,7 +168,10 @@ fn shared_audio_is_patched_by_early_pipeline() {
     let memory = FakeMemory::new(image);
 
     // When: DLL_PROCESS_ATTACH 执行 early patch 管线。
-    patches::apply_pre_tls(&memory, &config("[ForceSharedAudio]"));
+    patches::apply_pre_tls(
+        &memory,
+        &config("ConfigVersion = 2\n[Display]\nForceSharedAudio = true\n"),
+    );
 
     // Then: 只改写真实 WASAPI share mode，不触碰前面的同形指令。
     let image = memory.image.borrow();
@@ -197,7 +200,7 @@ fn custom_timers_are_patched_by_early_pipeline() {
     // When: DLL_PROCESS_ATTACH 读取三个配置值并执行 early patch。
     patches::apply_pre_tls(
         &memory,
-        &config("[CustomTimers]\nmap_select=61\nticket_select=62\ncourse_select=63"),
+        &config("ConfigVersion = 2\n[Advanced]\nMapSelectTimer = 61\nTicketSelectTimer = 62\nCourseSelectTimer = 63\n"),
     );
 
     // Then: map、ticket、course 各自的立即数均被正确改写。
@@ -217,7 +220,10 @@ fn disable_timer_uses_unique_context_in_pre_tls_pipeline() {
     ]);
     let memory = FakeMemory::new(image);
 
-    patches::apply_pre_tls(&memory, &config("[DisableTimer]"));
+    patches::apply_pre_tls(
+        &memory,
+        &config("ConfigVersion = 2\n[Gameplay]\nDisableSongTimer = true\n"),
+    );
 
     let image = memory.image.borrow();
     assert_eq!(&image[8..11], &[0x32, 0xC0, 0xC3]);
@@ -237,7 +243,10 @@ fn max_tracks_is_patched_by_early_pipeline() {
     let memory = FakeMemory::new(image);
 
     // When: DLL_PROCESS_ATTACH 执行 UnlockTracks early patch。
-    patches::apply_pre_tls(&memory, &config("[UnlockTracks]\nmax=7"));
+    patches::apply_pre_tls(
+        &memory,
+        &config("ConfigVersion = 2\n[Gameplay]\nMaxTracks = 7\n"),
+    );
 
     // Then: 无关函数保持不变，真实曲数函数在入口点运行前从 11 改为 7。
     assert_eq!(&memory.image.borrow()[9..13], &3_i32.to_le_bytes());
@@ -266,7 +275,10 @@ fn unlock_all_difficulty_follows_main_version_thunk() {
     write_rel32(&mut image, 128, 192);
     let memory = FakeMemory::new(image);
 
-    patches::apply_pre_tls(&memory, &config("[UnlockAllDifficulty]\nEnable = true"));
+    patches::apply_pre_tls(
+        &memory,
+        &config("ConfigVersion = 2\n[Gameplay]\nUnlockAllDifficulty = true\n"),
+    );
 
     let image = memory.image.borrow();
     assert_eq!(&image[8..11], &[0x32, 0xC0, 0xC3]);
@@ -285,7 +297,10 @@ fn unlock_all_difficulty_supports_legacy_direct_call() {
     write_rel32(&mut image, 38, 192);
     let memory = FakeMemory::new(image);
 
-    patches::apply_pre_tls(&memory, &config("[UnlockAllDifficulty]\nEnable = true"));
+    patches::apply_pre_tls(
+        &memory,
+        &config("ConfigVersion = 2\n[Gameplay]\nUnlockAllDifficulty = true\n"),
+    );
 
     assert_eq!(&memory.image.borrow()[192..195], &[0xB0, 0x01, 0xC3]);
 }
@@ -299,7 +314,10 @@ fn unlock_track_clamp_is_patched_for_247() {
     let memory = FakeMemory::new(image);
 
     // When: DLL_PROCESS_ATTACH 执行 247 UnlockTracks clamp 补丁。
-    patches::apply_pre_tls(&memory, &config("[UnlockTracks]\nmax=7"));
+    patches::apply_pre_tls(
+        &memory,
+        &config("ConfigVersion = 2\n[Gameplay]\nMaxTracks = 7\n"),
+    );
 
     // Then: 247 的条件移动寄存器被改为自身，clamp 不再限制上限。
     assert_eq!(memory.image.borrow()[offset], 0xC0);
@@ -315,7 +333,10 @@ fn unlock_track_clamp_is_patched_for_250() {
     let memory = FakeMemory::new(image);
 
     // When: DLL_PROCESS_ATTACH 执行 250 UnlockTracks clamp 补丁。
-    patches::apply_pre_tls(&memory, &config("[UnlockTracks]\nmax=7"));
+    patches::apply_pre_tls(
+        &memory,
+        &config("ConfigVersion = 2\n[Gameplay]\nMaxTracks = 7\n"),
+    );
 
     // Then: 250 返回上限改为 99，条件移动指令被 NOP。
     assert_eq!(
@@ -337,8 +358,11 @@ fn custom_version_is_patched_by_early_pipeline() {
     image[96] = 0;
     let memory = FakeMemory::new(image);
 
-    // When: DLL_PROCESS_ATTACH 执行 General early patch。
-    patches::apply_pre_tls(&memory, &config("[General]\nversion_text='EARLY'"));
+    // When: DLL_PROCESS_ATTACH 执行自定义版本号 early patch。
+    patches::apply_pre_tls(
+        &memory,
+        &config("ConfigVersion = 2\n[Gameplay]\nCustomVersion = 'EARLY'\n"),
+    );
 
     // Then: 自定义版本文字在游戏入口点前写入。
     assert_eq!(&memory.image.borrow()[80..86], b"EARLY\0");
@@ -362,7 +386,10 @@ fn custom_free_play_text_is_patched_by_early_pipeline() {
     let memory = FakeMemory::new(image);
 
     // When: DLL_PROCESS_ATTACH 执行 FreePlay early patch。
-    patches::apply_pre_tls(&memory, &config("[FreePlay]\ncustom_text='EARLY'"));
+    patches::apply_pre_tls(
+        &memory,
+        &config("ConfigVersion = 2\n[Gameplay]\nFreePlay = true\nFreePlayText = 'EARLY'\n"),
+    );
 
     // Then: 字符串长度与内容在游戏入口点前保持一致。
     let image = memory.image.borrow();
@@ -381,7 +408,7 @@ fn tls_and_appuser_are_patched_in_single_pre_tls_pass() {
     ]);
     let memory = FakeMemory::new(image);
 
-    let config = config("[BypassAppUser]\n[DisableTLS]");
+    let config = config("ConfigVersion = 2\n[Advanced]\nBypassAppUser = true\nDisableTls = true\n");
 
     // When: DLL_PROCESS_ATTACH 在 EXE TLS callback 前执行全部内存补丁。
     patches::apply_pre_tls(&memory, &config);
@@ -401,7 +428,7 @@ fn invalid_config_skips_pre_tls_memory_changes() {
         0x34,
     ]);
     let memory = FakeMemory::new(image);
-    let config = Config::parse(".", "Version = \"0\"\n[DisableTLS]\n").expect("TOML 语法必须有效");
+    let config = Config::parse(".", "ConfigVersion = 99\n").expect("TOML 语法必须有效");
 
     // When: TLS 前入口尝试应用配置。
     apply_pre_tls_if_valid(&memory, &config);
@@ -432,8 +459,14 @@ fn appuser_uses_current_revision_site_in_single_pre_tls_pass() {
     let memory = FakeMemory::new(image);
 
     // When: AppUser patch 在 EXE TLS callback 前执行，并验证重复执行幂等。
-    patches::apply_pre_tls(&memory, &config("[BypassAppUser]"));
-    patches::apply_pre_tls(&memory, &config("[BypassAppUser]"));
+    patches::apply_pre_tls(
+        &memory,
+        &config("ConfigVersion = 2\n[Advanced]\nBypassAppUser = true\n"),
+    );
+    patches::apply_pre_tls(
+        &memory,
+        &config("ConfigVersion = 2\n[Advanced]\nBypassAppUser = true\n"),
+    );
 
     // Then: 全部 4 处副本分支均被绕过且不破坏周围字节。
     let image = memory.image.borrow();
@@ -460,7 +493,10 @@ fn encryption_255_ff_revision_ignores_legacy_zero_offsets() {
     let memory = FakeMemory::new(image);
 
     // When: 执行 pre-TLS 补丁管线，优先匹配新版 FF 特征码。
-    patches::apply_pre_tls(&memory, &config("[DisableEncryption]"));
+    patches::apply_pre_tls(
+        &memory,
+        &config("ConfigVersion = 2\n[Advanced]\nDisableEncryption = true\n"),
+    );
 
     // Then: 新偏移处的两个 0xFF 均被清零。
     let image = memory.image.borrow();
@@ -481,7 +517,10 @@ fn bypass_120hz_and_1080p_both_apply_together() {
     let memory = FakeMemory::new(image);
 
     // When: 同时启用 Bypass1080p 与 Bypass120hz。
-    patches::apply_pre_tls(&memory, &config("[Bypass1080p]\n[Bypass120hz]"));
+    patches::apply_pre_tls(
+        &memory,
+        &config("ConfigVersion = 2\n[Advanced]\nBypass1080p = true\nBypass120hz = true\n"),
+    );
 
     // Then: 120Hz 跳转与 1080p NOP 均被正确写入。
     let image = memory.image.borrow();
@@ -511,7 +550,10 @@ fn appuser_matches_255_revision_site_by_pattern() {
     let memory = FakeMemory::new(image);
 
     // When: 执行 BypassAppUser early patch。
-    patches::apply_pre_tls(&memory, &config("[BypassAppUser]"));
+    patches::apply_pre_tls(
+        &memory,
+        &config("ConfigVersion = 2\n[Advanced]\nBypassAppUser = true\n"),
+    );
 
     // Then: 全部 4 处副本均被识别并绕过，不再依赖固定版本号轮换猜测。
     let image = memory.image.borrow();
@@ -530,7 +572,10 @@ fn unlock_track_clamp_is_patched_by_pattern_for_255() {
     let memory = FakeMemory::new(image);
 
     // When: 执行 UnlockTracks early patch。
-    patches::apply_pre_tls(&memory, &config("[UnlockTracks]\nEnable = true\nmax=7"));
+    patches::apply_pre_tls(
+        &memory,
+        &config("ConfigVersion = 2\n[Gameplay]\nMaxTracks = 7\n"),
+    );
 
     // Then: 通过特征码仍可将返回上限改为 99 并 NOP 掉条件移动。
     assert_eq!(

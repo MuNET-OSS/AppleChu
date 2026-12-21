@@ -1,4 +1,3 @@
-use applechu::amdaemon::{CreditFreezeConfig, DnsConfig};
 use applechu::config::Config;
 use applechu::patch_engine::{apply_patch, PatchVariant, VersionedPatch};
 use applechu::util::api::Api;
@@ -18,19 +17,16 @@ const CREDIT_FIELD_ON: &str =
 pub(crate) fn apply_pre_tls() {
     let base_dir = crate::startup::executable_base_dir();
     let config = Config::global(&base_dir);
+    if !config.is_valid() {
+        return;
+    }
     let Some(api) = Api::standalone(crate::console::standalone_logger) else {
         return;
     };
-    if config
-        .section::<DnsConfig>()
-        .is_some_and(|section| section.enabled && section.requires_localhost_patch())
-    {
+    if config.requires_localhost_patch() {
         apply_localhost(&api);
     }
-    if config
-        .section::<CreditFreezeConfig>()
-        .is_some_and(|section| section.enabled)
-    {
+    if config.gameplay.credit_freeze {
         apply_credit_freeze(&api);
     }
 }

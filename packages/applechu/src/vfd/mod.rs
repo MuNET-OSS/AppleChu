@@ -2,30 +2,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use crate::aime;
+use crate::config::Config;
 use crate::iohook::uart;
 use crate::iohook::{self, Irp, IrpOp};
 use crate::util::api::Api;
-
-crate::config_section! {
-    pub(crate) struct VfdConfig => VFD_CONFIG_SECTION {
-        section: "Vfd",
-        order: 110,
-        default_on: true,
-        always_enabled: false,
-        hidden: false,
-        group: "io",
-        comment: "VFD 显示板模拟，仅 SP 模式",
-        fields: {
-            pub port: u32 = 0,
-            key: "portNo",
-            advanced: true,
-            comment: "VFD 串口号；0 表示使用 SP 默认串口";
-            pub utf_conversion: bool = false,
-            advanced: true,
-            comment: "启用 VFD 文本编码转换日志";
-        }
-    }
-}
 
 const SYNC1: u8 = 0x1B;
 const SYNC2: u8 = 0x1F;
@@ -309,13 +289,9 @@ impl VfdDevice {
     }
 }
 
-#[applechu_macros::config_section(
-    stage = Device,
-    order = 40,
-    condition = crate::system_config::is_sp_mode
-)]
-pub fn init(api: &Api, _config: &VfdConfig) {
-    let port = if _config.port == 0 { 2 } else { _config.port };
+pub fn init(api: &Api, config: &Config) {
+    let vfd_port = config.advanced.hardware.vfd_port;
+    let port = if vfd_port == 0 { 2 } else { vfd_port };
     if let Ok(mut device) = VFD.lock() {
         *device = Some(VfdDevice::default());
         if let Some(device) = device.as_ref() {

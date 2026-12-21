@@ -32,7 +32,6 @@ mod patches;
 pub mod platform;
 #[cfg(target_arch = "x86")]
 mod proxy;
-mod schema_embed;
 mod slider;
 mod system_config;
 mod unlocker;
@@ -103,17 +102,26 @@ pub extern "C" fn chumod_init(info: *const ChuModInfo, api: *const ChuModAPI) ->
         }
     }
     if !config.is_valid() {
-        return -1;
+        crate::util::fatal::show_config_error_and_exit(
+            "AppleChu - 配置错误",
+            &config.config_path(),
+            config.diagnostics(),
+        );
     }
-    if let Err(error) = config.sync() {
-        api.log_warn(&format!("Failed to update AppleChu.toml: {error}"));
+    match config.sync() {
+        Ok((true, Some(backup))) => api.log_info(&format!(
+            "Migrated AppleChu.toml to v2 (backup saved to {})",
+            backup.display()
+        )),
+        Ok(_) => {}
+        Err(error) => api.log_warn(&format!("Failed to update AppleChu.toml: {error}")),
     }
     patches::install_pre_entry_hooks(api, config);
 
     pin_dll(api, "D3DCompiler_43.dll");
     pin_dll(api, "dbghelp.dll");
 
-    module_registry::init_all(api, config);
+    module_registry::init_game(api, config);
 
     api.log_info("Game feature initialization completed");
     0

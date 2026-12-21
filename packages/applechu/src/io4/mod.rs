@@ -14,82 +14,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW,
 };
 
-use crate::config::{Config, VirtualKey};
+use crate::config::Config;
 use crate::iohook::{self, Irp, IrpOp};
 use crate::util::api::Api;
-
-crate::config_section! {
-    pub(crate) struct Io4Config => IO4_CONFIG_SECTION {
-        section: "Io4",
-        order: 60,
-        default_on: true,
-        always_enabled: false,
-        hidden: false,
-        group: "io",
-        comment: "IO4 USB HID 模拟",
-        fields: {
-            pub foreground: bool = true,
-            advanced: true,
-            comment: "仅在游戏窗口位于前台时读取输入";
-            pub test: VirtualKey = VirtualKey::new(0x70),
-            comment: "测试按钮按键";
-            pub service: VirtualKey = VirtualKey::new(0x71),
-            comment: "服务按钮按键";
-            pub coin: VirtualKey = VirtualKey::new(0x72),
-            comment: "投币按钮按键";
-            pub ir: VirtualKey = VirtualKey::new(0x20),
-            advanced: true,
-            comment: "红外模拟按键";
-            pub air1: VirtualKey = VirtualKey::new(b'4'),
-            advanced: true,
-            comment: "红外传感器按键";
-            pub air2: VirtualKey = VirtualKey::new(b'5'),
-            advanced: true;
-            pub air3: VirtualKey = VirtualKey::new(b'6'),
-            advanced: true;
-            pub air4: VirtualKey = VirtualKey::new(b'7'),
-            advanced: true;
-            pub air5: VirtualKey = VirtualKey::new(b'8'),
-            advanced: true;
-            pub air6: VirtualKey = VirtualKey::new(b'9'),
-            advanced: true;
-            pub cell1: VirtualKey = VirtualKey::new(b'L'),
-            advanced: true,
-            comment: "触摸板按键";
-            pub cell2: VirtualKey = VirtualKey::new(b'L'), advanced: true;
-            pub cell3: VirtualKey = VirtualKey::new(b'L'), advanced: true;
-            pub cell4: VirtualKey = VirtualKey::new(b'L'), advanced: true;
-            pub cell5: VirtualKey = VirtualKey::new(b'K'), advanced: true;
-            pub cell6: VirtualKey = VirtualKey::new(b'K'), advanced: true;
-            pub cell7: VirtualKey = VirtualKey::new(b'K'), advanced: true;
-            pub cell8: VirtualKey = VirtualKey::new(b'K'), advanced: true;
-            pub cell9: VirtualKey = VirtualKey::new(b'J'), advanced: true;
-            pub cell10: VirtualKey = VirtualKey::new(b'J'), advanced: true;
-            pub cell11: VirtualKey = VirtualKey::new(b'J'), advanced: true;
-            pub cell12: VirtualKey = VirtualKey::new(b'J'), advanced: true;
-            pub cell13: VirtualKey = VirtualKey::new(b'H'), advanced: true;
-            pub cell14: VirtualKey = VirtualKey::new(b'H'), advanced: true;
-            pub cell15: VirtualKey = VirtualKey::new(b'H'), advanced: true;
-            pub cell16: VirtualKey = VirtualKey::new(b'H'), advanced: true;
-            pub cell17: VirtualKey = VirtualKey::new(b'G'), advanced: true;
-            pub cell18: VirtualKey = VirtualKey::new(b'G'), advanced: true;
-            pub cell19: VirtualKey = VirtualKey::new(b'G'), advanced: true;
-            pub cell20: VirtualKey = VirtualKey::new(b'G'), advanced: true;
-            pub cell21: VirtualKey = VirtualKey::new(b'F'), advanced: true;
-            pub cell22: VirtualKey = VirtualKey::new(b'F'), advanced: true;
-            pub cell23: VirtualKey = VirtualKey::new(b'F'), advanced: true;
-            pub cell24: VirtualKey = VirtualKey::new(b'F'), advanced: true;
-            pub cell25: VirtualKey = VirtualKey::new(b'D'), advanced: true;
-            pub cell26: VirtualKey = VirtualKey::new(b'D'), advanced: true;
-            pub cell27: VirtualKey = VirtualKey::new(b'D'), advanced: true;
-            pub cell28: VirtualKey = VirtualKey::new(b'D'), advanced: true;
-            pub cell29: VirtualKey = VirtualKey::new(b'S'), advanced: true;
-            pub cell30: VirtualKey = VirtualKey::new(b'S'), advanced: true;
-            pub cell31: VirtualKey = VirtualKey::new(b'S'), advanced: true;
-            pub cell32: VirtualKey = VirtualKey::new(b'S'), advanced: true;
-        }
-    }
-}
 
 pub const BUTTON_TEST: u16 = 1 << 9;
 pub const BUTTON_SERVICE: u16 = 1 << 6;
@@ -253,8 +180,7 @@ impl<O: Io4Ops> Io4Device<O> {
     }
 }
 
-#[applechu_macros::config_section(stage = Device, order = 20)]
-pub fn init(api: &Api, root: &Config, config: &Io4Config) -> Result<(), String> {
+pub fn init(api: &Api, root: &Config) -> Result<(), String> {
     api.log_info("IO4 backend starting");
     if let Err(status) = crate::chuniio::jvs_init(root) {
         api.log_error(&format!("IO4 backend failed to start: {status:#010x}"));
@@ -274,7 +200,7 @@ pub fn init(api: &Api, root: &Config, config: &Io4Config) -> Result<(), String> 
         if let Ok(mut device) = IO4_DEVICE.lock() {
             *device = Some(Arc::new(Io4Device::new(
                 chusan_io4::ChusanIo4Ops,
-                config.foreground,
+                root.advanced.hardware.io4_foreground,
             )));
         }
         // 将焦点与按键采样放到独立线程，避免切分辨率锁住 win32k 时拖垮 HID 读包

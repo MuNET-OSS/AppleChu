@@ -7,7 +7,6 @@ use std::sync::Mutex;
 use once_cell::sync::{Lazy, OnceCell};
 use windows_sys::Win32::System::Registry::{RegCloseKey, RegOpenKeyExA, RegOpenKeyExW, HKEY};
 
-use crate::config::Config;
 use crate::iohook::hook_table::{hook_table_apply, null_module, HookSymbol};
 use crate::iohook::proc_addr;
 use crate::platform::winapi::{self, RegQueryValueExAFn, RegQueryValueExWFn};
@@ -171,8 +170,7 @@ impl RegValue {
     }
 }
 
-#[applechu_macros::config_section(stage = PlatformCore, order = 20)]
-pub fn init(api: &Api, _config: &Config) {
+pub fn init(api: &Api) {
     let _ = API.set(*api);
     install_hooks(api);
 }

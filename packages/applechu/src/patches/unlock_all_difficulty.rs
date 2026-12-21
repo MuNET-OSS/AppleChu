@@ -14,24 +14,8 @@ const LEGACY_SIGNATURE: &str = concat!(
     "6A 01 8D 44 24 14 50 8B CF E8"
 );
 
-crate::config_section! {
-    pub(crate) struct UnlockAllDifficultyConfig => UNLOCK_ALL_DIFFICULTY_CONFIG_SECTION {
-        section: "UnlockAllDifficulty",
-        order: 185,
-        default_on: false,
-        always_enabled: false,
-        hidden: false,
-        group: "gameplay",
-        comment: "直接解锁全部难度",
-        fields: {}
-    }
-}
-
 pub(crate) fn apply_early<M: PatchMemory>(api: &M, config: &Config) {
-    if !config
-        .section::<UnlockAllDifficultyConfig>()
-        .is_some_and(|config| config.enabled)
-    {
+    if !config.gameplay.unlock_all_difficulty {
         return;
     }
 

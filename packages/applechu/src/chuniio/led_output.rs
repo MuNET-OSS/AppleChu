@@ -26,48 +26,10 @@ const PIPE_NAME: &str = "\\\\.\\pipe\\chuni_led";
 const PIPE_ACCESS_OUTBOUND: u32 = 0x0000_0002;
 const GENERIC_WRITE: u32 = 0x4000_0000;
 
-crate::config_section! {
-    pub(crate) struct LedOutputConfig => LED_OUTPUT_CONFIG_SECTION {
-        section: "Led",
-        order: 90,
-        default_on: true,
-        always_enabled: false,
-        hidden: false,
-        group: "io",
-        comment: "灯光输出",
-        fields: {
-            pub cab_pipe: bool = true,
-            key: "cabLedOutputPipe",
-            advanced: true,
-            comment: "通过命名管道输出机台灯光";
-            pub cab_serial: bool = false,
-            key: "cabLedOutputSerial",
-            advanced: true,
-            comment: "通过串口输出机台灯光";
-            pub controller_pipe: bool = true,
-            key: "controllerLedOutputPipe",
-            advanced: true,
-            comment: "通过命名管道输出控制器灯光";
-            pub controller_serial: bool = false,
-            key: "controllerLedOutputSerial",
-            advanced: true,
-            comment: "通过串口输出控制器灯光";
-            pub controller_openithm: bool = false,
-            key: "controllerLedOutputOpeNITHM",
-            advanced: true,
-            comment: "使用 OpeNITHM 控制器灯光格式";
-            pub serial_port: String = String::from("COM5"),
-            advanced: true,
-            comment: "灯光输出串口";
-            pub serial_baud: u32 = 921_600,
-            advanced: true,
-            comment: "灯光输出串口波特率";
-        }
-    }
-}
+use applechu_config::AdvancedHardwareConfig;
 
 struct LedOutputState {
-    config: LedOutputConfig,
+    config: AdvancedHardwareConfig,
     pipe_updates: [Option<Vec<u8>>; BOARD_COUNT],
     serial_handle: HANDLE,
 }
@@ -77,11 +39,11 @@ unsafe impl Send for LedOutputState {}
 static STATE: Lazy<Mutex<Option<LedOutputState>>> = Lazy::new(|| Mutex::new(None));
 static PIPE_STARTED: AtomicBool = AtomicBool::new(false);
 
-pub fn init(config: LedOutputConfig) {
-    let any_pipe = config.cab_pipe || config.controller_pipe;
-    let any_serial = config.cab_serial || config.controller_serial;
+pub fn init(config: AdvancedHardwareConfig) {
+    let any_pipe = config.led_cab_pipe || config.led_controller_pipe;
+    let any_serial = config.led_cab_serial || config.led_controller_serial;
     let serial_handle = if any_serial {
-        open_serial(&config.serial_port, config.serial_baud)
+        open_serial(&config.led_serial_port, config.led_serial_baud)
     } else {
         INVALID_HANDLE_VALUE
     };
@@ -124,14 +86,16 @@ pub fn update(board: u8, rgb: &[u8]) {
             return;
         };
 
-        if (board < 2 && state.config.cab_pipe) || (board == 2 && state.config.controller_pipe) {
+        if (board < 2 && state.config.led_cab_pipe)
+            || (board == 2 && state.config.led_controller_pipe)
+        {
             state.pipe_updates[board] = Some(escaped.clone());
         }
 
-        if board < 2 && state.config.cab_serial {
+        if board < 2 && state.config.led_cab_serial {
             write_serial(state.serial_handle, &escaped);
-        } else if board == 2 && state.config.controller_serial {
-            if state.config.controller_openithm {
+        } else if board == 2 && state.config.led_controller_serial {
+            if state.config.led_controller_openithm {
                 if let Some(frame) = openithm.as_ref() {
                     write_serial(state.serial_handle, frame);
                 }

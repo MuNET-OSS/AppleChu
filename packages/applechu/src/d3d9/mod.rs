@@ -35,42 +35,8 @@ impl D3dPresentParameters {
     }
 }
 
-crate::config_section! {
-    pub(crate) struct FpsDisplayConfig => FPS_DISPLAY_CONFIG_SECTION {
-        section: "FpsDisplay",
-        order: 320,
-        default_on: false,
-        always_enabled: false,
-        hidden: false,
-        group: "display",
-        comment: "FPS 显示",
-        fields: {}
-    }
-}
-
-crate::config_section! {
-    pub(crate) struct FrameLockConfig => FRAME_LOCK_CONFIG_SECTION {
-        section: "FrameLock",
-        order: 330,
-        default_on: false,
-        always_enabled: false,
-        hidden: false,
-        group: "display",
-        comment: "帧率锁定",
-        fields: {
-            pub fps: u32 = 60,
-            min: 1,
-            max: 240,
-            comment: "目标帧率";
-        }
-    }
-}
-
-#[applechu_macros::config_section(stage = Late, order = 40)]
 pub fn init_all(api: &Api, config: &Config) {
-    let fps_enabled = config
-        .section::<FpsDisplayConfig>()
-        .is_some_and(|config| config.enabled);
+    let fps_enabled = config.display.show_fps;
     FPS_ENABLED.store(fps_enabled, Ordering::Relaxed);
     osd::set_fps_visible(fps_enabled);
     if fps_enabled || crate::autoplay::is_config_enabled(config) {
@@ -78,20 +44,6 @@ pub fn init_all(api: &Api, config: &Config) {
             api.log_info("In-game overlay attached to the D3D9 frame callback");
         } else {
             api.log_warn("In-game overlay could not attach to the D3D9 frame callback");
-        }
-    }
-
-    if let Some(config) = config
-        .section::<FrameLockConfig>()
-        .filter(|config| config.enabled)
-    {
-        let fps = config.fps;
-        if fps > 0 {
-            if api.set_frame_lock(fps) {
-                api.log_info(&format!("Frame limit set to {fps} FPS"));
-            } else {
-                api.log_warn("Frame limit unavailable because the D3D9 interface is missing");
-            }
         }
     }
 }

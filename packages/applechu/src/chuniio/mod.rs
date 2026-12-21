@@ -10,32 +10,11 @@ use std::time::Duration;
 
 use once_cell::sync::Lazy;
 
-use crate::config::Config;
+use crate::config::{Config, ControllerMode};
 use crate::util::api::Api;
 
 use self::config::ChuniIoConfig;
 use self::external::ExternalChuniIo;
-use self::led_output::LedOutputConfig;
-
-crate::config_section! {
-    pub(crate) struct ExternalChuniIoConfig => CHUNI_IO_CONFIG_SECTION {
-        section: "ChuniIo",
-        order: 80,
-        default_on: true,
-        always_enabled: false,
-        hidden: false,
-        group: "io",
-        comment: "外部 ChuniIO DLL",
-        fields: {
-            pub path: String = String::new(),
-            comment: "所有架构共用的 DLL 路径";
-            pub path32: String = String::new(),
-            comment: "32 位 DLL 路径";
-            pub path64: String = String::new(),
-            comment: "64 位 DLL 路径";
-        }
-    }
-}
 
 type SliderCallback = Arc<dyn Fn([u8; 32]) + Send + Sync + 'static>;
 
@@ -59,14 +38,9 @@ struct ChuniIoBackend {
 
 static BACKEND: Lazy<Mutex<Option<ChuniIoBackend>>> = Lazy::new(|| Mutex::new(None));
 
-#[applechu_macros::config_section(stage = Device, order = 10)]
-pub fn init(api: &Api, config: &Config, _section: &ExternalChuniIoConfig) {
-    let led_config = config
-        .section::<LedOutputConfig>()
-        .filter(|config| config.enabled)
-        .map(|value| (*value).clone());
-    if let Some(led_config) = led_config {
-        led_output::init(led_config);
+pub fn init(api: &Api, config: &Config) {
+    if config.effective_led_output() {
+        led_output::init(config.advanced.hardware.clone());
     }
     let (path, single_dll) = chuniio_path(config);
     if !path.is_empty() {
@@ -387,19 +361,18 @@ pub fn led_set_colors(board: u8, rgb: &mut [u8]) {
 
 /// 返回外部 ChuniIO 路径以及是否需要 chu2to3 单 DLL 桥接
 fn chuniio_path(config: &Config) -> (String, bool) {
-    let config = config
-        .section::<ExternalChuniIoConfig>()
-        .map_or_else(ExternalChuniIoConfig::default, |value| (*value).clone());
-    let path = config.path;
-    if !path.is_empty() {
-        return (path, true);
+    match &config.cabinet.controller {
+        ControllerMode::Dll(path) => (path.clone(), true),
+        ControllerMode::Split => {
+            let split = if cfg!(target_pointer_width = "64") {
+                config.cabinet.chuniio64.as_deref()
+            } else {
+                config.cabinet.chuniio32.as_deref()
+            };
+            (split.unwrap_or("").to_owned(), false)
+        }
+        ControllerMode::Keyboard | ControllerMode::Native => (String::new(), false),
     }
-    let split = if cfg!(target_pointer_width = "64") {
-        config.path64
-    } else {
-        config.path32
-    };
-    (split, false)
 }
 
 fn hresult(status: i32) -> Result<(), i32> {

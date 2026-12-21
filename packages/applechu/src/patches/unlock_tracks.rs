@@ -9,33 +9,12 @@ const CLAMP_247_OFFSET: u32 = 0x6F8F92;
 const CLAMP_250_OFFSET: u32 = 0x3DF06D;
 const CLAMP_255_OFFSET: u32 = 0x3E30CD;
 
-crate::config_section! {
-    pub(crate) struct UnlockTracksConfig => UNLOCK_TRACKS_CONFIG_SECTION {
-        section: "UnlockTracks",
-        order: 180,
-        default_on: false,
-        always_enabled: false,
-        hidden: false,
-        group: "gameplay",
-        comment: "解锁曲数上限",
-        fields: {
-            pub max: i32 = 3,
-            min: 1,
-            max: 99,
-            comment: "每局最大曲数";
-        }
-    }
-}
-
 pub(crate) fn apply_early<M: PatchMemory>(api: &M, config: &Config) {
-    let Some(config) = config
-        .section::<UnlockTracksConfig>()
-        .filter(|config| config.enabled)
-    else {
+    let Some(max_tracks) = config.gameplay.max_tracks else {
         return;
     };
     apply_unlock_limit(api);
-    apply_max_tracks(api, config.max);
+    apply_max_tracks(api, max_tracks);
 }
 
 fn apply_unlock_limit<M: PatchMemory>(api: &M) {

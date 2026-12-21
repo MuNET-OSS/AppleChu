@@ -1,7 +1,6 @@
 use std::ffi::{c_char, CStr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use applechu::amdaemon::OpenSslConfig;
 use applechu::iohook::hook_table::{hook_table_apply, null_module, HookSymbol};
 use applechu::iohook::proc_addr;
 use applechu::util::api::Api;
@@ -12,9 +11,8 @@ static ORIG_GETENV: AtomicUsize = AtomicUsize::new(0);
 static mut ORIG_GETENV_PTR: *const () = std::ptr::null();
 static OPENSSL_IA32CAP: [u8; 12] = *b"~0x20000000\0";
 
-#[applechu_macros::config_section(stage = Platform, order = 110)]
-pub fn init(api: &Api, config: &OpenSslConfig) {
-    if !config.force_legacy_sha && !has_intel_sha_extensions() {
+pub fn init(api: &Api, force_legacy_sha: bool) {
+    if !force_legacy_sha && !has_intel_sha_extensions() {
         return;
     }
     unsafe {

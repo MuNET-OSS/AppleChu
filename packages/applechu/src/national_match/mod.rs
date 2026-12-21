@@ -54,20 +54,7 @@ static STATE: OnceCell<State> = OnceCell::new();
 static ORIG_SENDTO: OnceCell<WsaSendToFn> = OnceCell::new();
 static ORIG_RECVFROM: OnceCell<WsaRecvFromFn> = OnceCell::new();
 
-crate::config_section! {
-    pub(crate) struct NationalMatchConfig => NATIONAL_MATCH_CONFIG_SECTION {
-        section: "NationalMatch",
-        order: 185,
-        default_on: false,
-        always_enabled: false,
-        hidden: true,
-        comment: "全国对战 TCP 中继",
-        fields: {}
-    }
-}
-
-#[applechu_macros::config_section(stage = Late, order = 10)]
-pub fn init(api: &Api, _config: &NationalMatchConfig) {
+pub fn init(api: &Api) {
     const ENABLED: bool = false;
     if !ENABLED {
         return;

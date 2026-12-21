@@ -29,30 +29,16 @@ struct VfsConfig {
     allow_amfs_downloads: bool,
 }
 
-crate::config_section! {
-    pub(crate) struct VfsSectionConfig => VFS_CONFIG_SECTION {
-        section: "VFS",
-        order: 360,
-        default_on: true,
-        always_enabled: false,
-        hidden: false,
-        comment: "文件路径映射",
-        fields: {
-            pub amfs: String = String::from("amfs");
-            pub appdata: String = String::from("appdata");
-            pub option: String = String::from("../option");
-            pub allow_amfs_downloads: bool = false,
-            advanced: true,
-            comment: "允许写入 AMFS 下载内容";
-        }
-    }
-}
-
-#[applechu_macros::config_section(stage = Platform, order = 90)]
-pub(crate) fn init(api: &Api, config: &Config, section: &VfsSectionConfig) {
-    let amfs = winapi::fixup_path(&winapi::absolutize(config.base_dir(), &section.amfs));
-    let appdata = winapi::fixup_path(&winapi::absolutize(config.base_dir(), &section.appdata));
-    let configured_option = winapi::absolutize(config.base_dir(), &section.option);
+pub fn init(api: &Api, config: &Config) {
+    let amfs = winapi::fixup_path(&winapi::absolutize(
+        config.base_dir(),
+        &config.advanced.amfs,
+    ));
+    let appdata = winapi::fixup_path(&winapi::absolutize(
+        config.base_dir(),
+        &config.advanced.appdata,
+    ));
+    let configured_option = winapi::absolutize(config.base_dir(), &config.advanced.option);
     let option = winapi::fixup_path(&select_option_path(config.base_dir(), &configured_option));
     let nthome = winapi::fixup_path(std::path::Path::new(&winapi::userprofile()));
 
@@ -65,7 +51,7 @@ pub(crate) fn init(api: &Api, config: &Config, section: &VfsSectionConfig) {
         option,
         appdata,
         nthome,
-        allow_amfs_downloads: section.allow_amfs_downloads,
+        allow_amfs_downloads: config.advanced.platform.allow_amfs_downloads,
     });
     path_hook::push(vfs_path_transform);
     push_registry_key();

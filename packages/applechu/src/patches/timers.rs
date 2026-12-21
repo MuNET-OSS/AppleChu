@@ -10,44 +10,6 @@ const DISABLE_TIMER_PATTERN: &str = concat!(
 );
 const DISABLE_TIMER_PATTERN_OFFSET: isize = 46;
 
-crate::config_section! {
-    pub(crate) struct DisableTimerConfig => DISABLE_TIMER_CONFIG_SECTION {
-        section: "DisableTimer",
-        order: 160,
-        default_on: false,
-        always_enabled: false,
-        hidden: false,
-        comment: "禁用选歌计时器",
-        fields: {}
-    }
-}
-
-crate::config_section! {
-    pub(crate) struct CustomTimersConfig => CUSTOM_TIMERS_CONFIG_SECTION {
-        section: "CustomTimers",
-        order: 170,
-        default_on: false,
-        always_enabled: false,
-        hidden: false,
-        group: "gameplay",
-        comment: "自定义计时器",
-        fields: {
-            pub map_select: i8 = 60,
-            min: -128,
-            max: 127,
-            comment: "地图选择计时";
-            pub ticket_select: i8 = 60,
-            min: -128,
-            max: 127,
-            comment: "票券选择计时";
-            pub course_select: i8 = 60,
-            min: -128,
-            max: 127,
-            comment: "课程选择计时";
-        }
-    }
-}
-
 struct TimerSite {
     name: &'static str,
     pattern: &'static str,
@@ -60,10 +22,7 @@ pub(crate) fn apply_early<M: PatchMemory>(api: &M, config: &Config) {
 }
 
 fn apply_disable_timer<M: PatchMemory>(api: &M, config: &Config) {
-    if !config
-        .section::<DisableTimerConfig>()
-        .is_some_and(|config| config.enabled)
-    {
+    if !config.gameplay.disable_song_timer {
         return;
     }
     apply_patch(
@@ -82,40 +41,39 @@ fn apply_disable_timer<M: PatchMemory>(api: &M, config: &Config) {
 }
 
 fn apply_custom_timers<M: PatchMemory>(api: &M, config: &Config) {
-    let Some(config) = config
-        .section::<CustomTimersConfig>()
-        .filter(|config| config.enabled)
-    else {
-        return;
-    };
-
-    apply_timer(
-        api,
-        config.map_select,
-        &TimerSite {
-            name: "map select timer",
-            pattern: "6A 01 8B CF E8 ?? ?? ?? ?? 68 84 03 00 00 6A 0A 6A ?? 8B CF E8",
-            pattern_offset: 17,
-        },
-    );
-    apply_timer(
-        api,
-        config.ticket_select,
-        &TimerSite {
-            name: "ticket select timer",
-            pattern: "6A 01 8B CE E8 ?? ?? ?? ?? 68 84 03 00 00 6A 0A 6A ?? 8B CE E8",
-            pattern_offset: 17,
-        },
-    );
-    apply_timer(
-        api,
-        config.course_select,
-        &TimerSite {
-            name: "course select timer",
-            pattern: "E8 ?? ?? ?? ?? 6A ?? E8 ?? ?? ?? ?? 83 C4 04 8D 4E 08 05 84 03 00 00",
-            pattern_offset: 6,
-        },
-    );
+    if let Some(value) = config.advanced.map_select_timer {
+        apply_timer(
+            api,
+            value,
+            &TimerSite {
+                name: "map select timer",
+                pattern: "6A 01 8B CF E8 ?? ?? ?? ?? 68 84 03 00 00 6A 0A 6A ?? 8B CF E8",
+                pattern_offset: 17,
+            },
+        );
+    }
+    if let Some(value) = config.advanced.ticket_select_timer {
+        apply_timer(
+            api,
+            value,
+            &TimerSite {
+                name: "ticket select timer",
+                pattern: "6A 01 8B CE E8 ?? ?? ?? ?? 68 84 03 00 00 6A 0A 6A ?? 8B CE E8",
+                pattern_offset: 17,
+            },
+        );
+    }
+    if let Some(value) = config.advanced.course_select_timer {
+        apply_timer(
+            api,
+            value,
+            &TimerSite {
+                name: "course select timer",
+                pattern: "E8 ?? ?? ?? ?? 6A ?? E8 ?? ?? ?? ?? 83 C4 04 8D 4E 08 05 84 03 00 00",
+                pattern_offset: 6,
+            },
+        );
+    }
 }
 
 fn apply_timer<M: PatchMemory>(api: &M, value: i8, site: &TimerSite) {

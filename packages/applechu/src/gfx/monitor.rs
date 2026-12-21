@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicI32, Ordering};
 
-use crate::gfx::WindowConfig;
 use crate::util::api::Api;
+use applechu_config::DisplayConfig;
 
 static MONITOR_INDEX: AtomicI32 = AtomicI32::new(0);
 
@@ -20,8 +20,7 @@ pub(crate) fn select_adapter(adapter_count: u32) -> u32 {
     }
 }
 
-#[applechu_macros::config_section(stage = Graphics, order = 20)]
-pub fn init(api: &Api, config: &WindowConfig) {
+pub fn init(api: &Api, config: &DisplayConfig) {
     let monitor = config.monitor.max(0);
     MONITOR_INDEX.store(monitor, Ordering::SeqCst);
     if monitor > 0 {

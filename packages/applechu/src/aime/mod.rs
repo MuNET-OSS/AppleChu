@@ -1,15 +1,14 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::ptr;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use once_cell::sync::Lazy;
 
 #[cfg(target_arch = "x86_64")]
-use crate::config::Config;
-use crate::config::VirtualKey;
+use crate::config::{AimeMode, Config};
 use crate::iohook::uart;
 use crate::iohook::{self, Irp, IrpOp};
 #[cfg(target_arch = "x86_64")]
@@ -42,56 +41,8 @@ static AIME_FD: AtomicUsize = AtomicUsize::new(0);
 // 外部 Aime IO 只初始化一次，串口句柄可反复开关
 static AIME_START_STATUS: Mutex<Option<i32>> = Mutex::new(None);
 static EXTERNAL: Lazy<Mutex<Option<ExternalAimeIo>>> = Lazy::new(|| Mutex::new(None));
-
-crate::config_section! {
-    pub(crate) struct AimeSectionConfig => AIME_CONFIG_SECTION {
-        section: "Aime",
-        order: 50,
-        default_on: true,
-        always_enabled: false,
-        hidden: false,
-        group: "io",
-        comment: "Aime 读卡器模拟。如果要使用原生串口的读卡器，请禁用此选项",
-        fields: {
-            // 两种机台默认使用 COM4，同时保留分模式覆盖项
-            pub cvt_port: u32 = 4,
-            advanced: true,
-            comment: "CVT 模式串口号";
-            pub sp_port: u32 = 4,
-            advanced: true,
-            comment: "SP 模式串口号";
-            pub high_baudrate: bool = true,
-            key: "highBaud",
-            advanced: true,
-            comment: "使用 115200 波特率";
-            pub aime_path: String = String::from("DEVICE\\aime.txt"),
-            comment: "Aime 卡号文件";
-            pub felica_path: String = String::from("DEVICE\\felica.txt"),
-            advanced: true,
-            comment: "FeliCa 卡号文件";
-            pub authdata_path: String = String::from("DEVICE\\authdata.bin"),
-            advanced: true;
-            pub aime_gen: bool = true,
-            advanced: true,
-            comment: "缺少 aime.txt 卡号时自动生成";
-            pub felica_gen: bool = false,
-            advanced: true,
-            comment: "缺少 felica.txt 卡号时自动生成";
-            pub scan: VirtualKey = VirtualKey::new(0x0D),
-            advanced: true,
-            comment: "读卡按键";
-            // 0 表示按机台模式选择：CVT=Gen2，SP=Gen3
-            pub gen: u8 = 0,
-            advanced: true,
-            comment: "读卡器代数";
-            pub proxy_flag: u8 = 2,
-            advanced: true,
-            comment: "读卡代理标志";
-            pub iodll: String = String::new(),
-            comment: "外部 AimeIO DLL 路径。如果要使用 AimeIO，需要开启读卡器模拟";
-        }
-    }
-}
+static REDIRECT_SOURCE_PORT: AtomicU32 = AtomicU32::new(0);
+static REDIRECT_TARGET_WIDE: OnceLock<Vec<u16>> = OnceLock::new();
 
 #[derive(Clone)]
 pub struct AimeConfig {
@@ -232,29 +183,56 @@ impl AimeReader {
 }
 
 #[cfg(target_arch = "x86_64")]
-#[applechu_macros::config_section(stage = Device, order = 60)]
-pub fn init(api: &Api, config: &Config, section: &AimeSectionConfig) {
-    let cfg = load_config(section, config.base_dir());
+pub fn init(api: &Api, config: &Config) {
+    let hw = &config.advanced.hardware;
     let is_sp = crate::system_config::is_sp_mode(config);
-    let port = if is_sp { cfg.sp_port } else { cfg.cvt_port };
+    let port = if is_sp {
+        hw.aime_sp_port
+    } else {
+        hw.aime_cvt_port
+    };
+
+    let dll_path = match &config.cabinet.aime {
+        AimeMode::Com => {
+            api.log_info("Aime reader passthrough enabled (native COM)");
+            return;
+        }
+        AimeMode::ComRedirect(target_port) => {
+            if *target_port == port {
+                api.log_info(&format!("Aime reader passthrough enabled on COM{port}"));
+                return;
+            }
+            let target = format!("\\\\.\\COM{target_port}\0")
+                .encode_utf16()
+                .collect::<Vec<_>>();
+            let _ = REDIRECT_TARGET_WIDE.set(target);
+            REDIRECT_SOURCE_PORT.store(port, Ordering::Release);
+            unsafe {
+                iohook::push_handler(aime_redirect_irp_handler);
+            }
+            api.log_info(&format!(
+                "Aime reader COM port redirected: COM{port} -> COM{target_port}"
+            ));
+            return;
+        }
+        AimeMode::File(_) => String::new(),
+        AimeMode::Dll(path) => resolve_path(config.base_dir(), path)
+            .to_string_lossy()
+            .into_owned(),
+    };
+
+    let cfg = load_config(config);
     let gen = reader_generation(cfg.gen, is_sp);
 
-    let path = if section.iodll.is_empty() {
-        String::new()
-    } else {
-        resolve_path(config.base_dir(), &section.iodll)
-            .to_string_lossy()
-            .into_owned()
-    };
-    if !path.is_empty() {
-        match unsafe { ExternalAimeIo::load(&path) } {
+    if !dll_path.is_empty() {
+        match unsafe { ExternalAimeIo::load(&dll_path) } {
             Ok(external) => {
                 let version = external.api_version;
                 if let Ok(mut guard) = EXTERNAL.lock() {
                     *guard = Some(external);
                 }
                 api.log_info(&format!(
-                    "External Aime IO loaded: {path}, API {version:#06x}"
+                    "External Aime IO loaded: {dll_path}, API {version:#06x}"
                 ));
             }
             Err(err) => {
@@ -287,6 +265,20 @@ pub fn init(api: &Api, config: &Config, section: &AimeSectionConfig) {
     api.log_info(&format!(
         "Aime reader emulation enabled on COM{port}, generation {gen}"
     ));
+}
+
+#[cfg(target_arch = "x86_64")]
+unsafe fn aime_redirect_irp_handler(irp: &mut Irp) -> i32 {
+    if irp.op == IrpOp::Open {
+        let source_port = REDIRECT_SOURCE_PORT.load(Ordering::Acquire);
+        if source_port != 0 && matches_com_port(irp, source_port) {
+            if let Some(target) = REDIRECT_TARGET_WIDE.get() {
+                irp.open_filename_w = target.as_ptr();
+                irp.open_filename_a = ptr::null();
+            }
+        }
+    }
+    iohook::invoke_next(irp)
 }
 
 unsafe fn aime_irp_handler(irp: &mut Irp) -> i32 {
@@ -429,19 +421,22 @@ fn aime_port() -> u32 {
     AIME_PORT.lock().map_or(4, |p| *p)
 }
 
-fn load_config(config: &AimeSectionConfig, base_dir: impl AsRef<Path>) -> AimeConfig {
+#[cfg(target_arch = "x86_64")]
+fn load_config(config: &Config) -> AimeConfig {
+    let hw = &config.advanced.hardware;
+    let base_dir = config.base_dir();
     AimeConfig {
-        cvt_port: config.cvt_port,
-        sp_port: config.sp_port,
-        high_baudrate: config.high_baudrate,
-        aime_path: resolve_path(base_dir.as_ref(), &config.aime_path),
-        felica_path: resolve_path(base_dir.as_ref(), &config.felica_path),
-        authdata_path: resolve_path(base_dir.as_ref(), &config.authdata_path),
-        aime_gen: config.aime_gen,
-        felica_gen: config.felica_gen,
-        scan_key: config.scan.code(),
-        gen: config.gen,
-        proxy_flag: config.proxy_flag,
+        cvt_port: hw.aime_cvt_port,
+        sp_port: hw.aime_sp_port,
+        high_baudrate: hw.aime_high_baud,
+        aime_path: resolve_path(base_dir, config.effective_aime_path()),
+        felica_path: resolve_path(base_dir, &hw.felica_path),
+        authdata_path: resolve_path(base_dir, &hw.authdata_path),
+        aime_gen: hw.aime_gen,
+        felica_gen: hw.felica_gen,
+        scan_key: hw.aime_scan_key.code(),
+        gen: hw.aime_gen_version,
+        proxy_flag: hw.aime_proxy_flag,
     }
 }
 
@@ -556,13 +551,13 @@ fn is_scan_key_down(_vk: i32) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{reader_generation, AimeSectionConfig};
+    use super::reader_generation;
 
     #[test]
     fn default_card_files_use_device_directory() {
-        let config = AimeSectionConfig::default();
-        assert_eq!(config.aime_path, r"DEVICE\aime.txt");
-        assert_eq!(config.felica_path, r"DEVICE\felica.txt");
+        let config = applechu_config::Config::default();
+        assert_eq!(config.advanced.hardware.aime_path, r"DEVICE\aime.txt");
+        assert_eq!(config.advanced.hardware.felica_path, r"DEVICE\felica.txt");
     }
 
     #[test]

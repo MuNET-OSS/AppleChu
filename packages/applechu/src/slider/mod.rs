@@ -4,20 +4,6 @@ use std::sync::{Arc, Mutex};
 use crate::chuniio;
 use crate::iohook::uart;
 use crate::iohook::{self, Irp, IrpOp};
-use crate::util::api::Api;
-
-crate::config_section! {
-    pub(crate) struct SliderDeviceConfig => SLIDER_DEVICE_CONFIG_SECTION {
-        section: "SliderDevice",
-        order: 70,
-        default_on: true,
-        always_enabled: false,
-        hidden: false,
-        group: "io",
-        comment: "触摸板设备模拟",
-        fields: {}
-    }
-}
 
 const SYNC: u8 = 0xFF;
 const ESC: u8 = 0xFD;
@@ -103,8 +89,7 @@ impl SliderDevice {
     }
 }
 
-#[applechu_macros::config_section(stage = Device, order = 30)]
-pub fn init(_api: &Api, _config: &SliderDeviceConfig) {
+pub fn init() {
     if let Ok(mut slider) = SLIDER.lock() {
         *slider = Some(SliderDevice::new());
     }

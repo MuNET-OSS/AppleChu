@@ -18,7 +18,6 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::System::IO::OVERLAPPED;
 
-use crate::config::Config;
 use crate::util::api::Api;
 
 use self::hook_table::{hook_table_apply, null_module, HookSymbol};
@@ -212,14 +211,11 @@ static mut ORIGINAL_SET_FILE_POINTER: *const () = ptr::null();
 static mut ORIGINAL_SET_FILE_POINTER_EX: *const () = ptr::null();
 static mut ORIGINAL_FLUSH_FILE_BUFFERS: *const () = ptr::null();
 
-#[applechu_macros::config_section(stage = IoHook, order = 10)]
-pub fn init_all(api: &Api, config: &Config) {
+pub fn init_all(api: &Api) {
     setupapi::init(api);
-    uart::init_all(api, config);
 }
 
-#[applechu_macros::config_section(stage = PlatformCore, order = 25)]
-pub fn init_core(api: &Api, _config: &Config) {
+pub fn init_core(api: &Api) {
     unsafe {
         let patched = install();
         api.log_info(&format!(

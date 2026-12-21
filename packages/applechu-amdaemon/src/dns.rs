@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use once_cell::sync::OnceCell;
 use windows_sys::Win32::Foundation::{HANDLE, HMODULE};
 
-use applechu::amdaemon::DnsConfig;
+use applechu::config::Config;
 use applechu::iohook::hook_table::{
     hook_table_apply, hook_table_apply_ordinals, null_module, HookSymbol, OrdinalHookSymbol,
 };
@@ -76,7 +76,19 @@ struct SockAddrIn {
     zero: [u8; 8],
 }
 
-static CONFIG: OnceCell<DnsConfig> = OnceCell::new();
+#[derive(Clone, Debug, Default)]
+struct ResolvedDns {
+    router: String,
+    startup: String,
+    billing: String,
+    aimedb: String,
+    title: String,
+    startup_port: u16,
+    billing_port: u16,
+    aimedb_port: u16,
+}
+
+static CONFIG: OnceCell<ResolvedDns> = OnceCell::new();
 static ORIG_DNS_QUERY_A: AtomicUsize = AtomicUsize::new(0);
 static ORIG_DNS_QUERY_W: AtomicUsize = AtomicUsize::new(0);
 static ORIG_DNS_QUERY_EX: AtomicUsize = AtomicUsize::new(0);
@@ -98,8 +110,7 @@ static mut ORIG_WINHTTP_CONNECT_PTR: *const () = std::ptr::null();
 static mut ORIG_WINHTTP_CRACK_URL_PTR: *const () = std::ptr::null();
 static mut ORIG_CONNECT_PTR: *const () = std::ptr::null();
 
-#[applechu_macros::config_section(stage = Platform, order = 30)]
-pub fn init(api: &Api, config: &DnsConfig) {
+pub fn init(api: &Api, config: &Config) {
     let resolved = resolve_config(config);
     let _ = CONFIG.set(resolved.clone());
     unsafe {
@@ -137,19 +148,26 @@ pub fn init(api: &Api, config: &DnsConfig) {
     }
 }
 
-fn resolve_config(config: &DnsConfig) -> DnsConfig {
-    let mut resolved = config.clone();
-    for target in [
-        &mut resolved.router,
-        &mut resolved.startup,
-        &mut resolved.billing,
-        &mut resolved.aimedb,
-    ] {
-        if target.is_empty() {
-            target.clone_from(&resolved.default);
+fn resolve_config(config: &Config) -> ResolvedDns {
+    let default = &config.server.default;
+    let d = &config.advanced.dns;
+    let pick = |override_host: &str| {
+        if override_host.trim().is_empty() {
+            default.clone()
+        } else {
+            override_host.to_owned()
         }
+    };
+    ResolvedDns {
+        router: pick(&d.router),
+        startup: pick(&d.startup),
+        billing: pick(&d.billing),
+        aimedb: config.effective_aimedb().to_owned(),
+        title: d.title.clone(),
+        startup_port: d.startup_port,
+        billing_port: d.billing_port,
+        aimedb_port: d.aimedb_port,
     }
-    resolved
 }
 
 /// 为平台 Hook 阶段之后加载的 DLL 应用 DNS 重定向
@@ -662,11 +680,11 @@ mod tests {
 
     #[test]
     fn default_host_fills_unspecified_service_hosts() {
-        let config = DnsConfig {
-            default: "play.example.com".to_owned(),
-            aimedb: "aime.example.com".to_owned(),
-            ..DnsConfig::default()
-        };
+        let config = Config::parse(
+            ".",
+            "ConfigVersion = 2\n[Server]\nDefault = \"play.example.com\"\nAimedb = \"aime.example.com\"\n",
+        )
+        .expect("测试配置必须有效");
 
         let resolved = resolve_config(&config);
 
@@ -677,13 +695,19 @@ mod tests {
     }
 
     #[test]
-    fn builtin_defaults_fill_unspecified_service_hosts() {
-        let resolved = resolve_config(&DnsConfig::default());
+    fn missing_aimedb_falls_back_to_default_host() {
+        let config = Config::parse(
+            ".",
+            "ConfigVersion = 2\n[Server]\nDefault = \"play.example.com\"\n",
+        )
+        .expect("测试配置必须有效");
 
-        assert_eq!(resolved.router, "play.mumur.net");
-        assert_eq!(resolved.startup, "play.mumur.net");
-        assert_eq!(resolved.billing, "play.mumur.net");
-        assert_eq!(resolved.aimedb, "aime.mumur.net");
+        let resolved = resolve_config(&config);
+
+        assert_eq!(resolved.router, "play.example.com");
+        assert_eq!(resolved.startup, "play.example.com");
+        assert_eq!(resolved.billing, "play.example.com");
+        assert_eq!(resolved.aimedb, "play.example.com");
     }
 
     #[test]

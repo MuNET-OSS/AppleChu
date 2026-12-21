@@ -2,42 +2,13 @@ use crate::config::Config;
 use crate::patch_engine::{apply_patch, PatchVariant, VersionedPatch};
 use crate::util::memory::PatchMemory;
 
-crate::config_section! {
-    pub(crate) struct ForceSharedAudioConfig => FORCE_SHARED_AUDIO_CONFIG_SECTION {
-        section: "ForceSharedAudio",
-        order: 210,
-        default_on: false,
-        always_enabled: false,
-        hidden: false,
-        group: "audio",
-        comment: "强制共享音频，系统采样率必须为 48000Hz，可能增加延迟",
-        fields: {}
-    }
-}
-
-crate::config_section! {
-    pub(crate) struct Force2chAudioConfig => FORCE_2CH_AUDIO_CONFIG_SECTION {
-        section: "Force2chAudio",
-        order: 220,
-        default_on: false,
-        always_enabled: false,
-        hidden: false,
-        group: "audio",
-        comment: "强制双声道",
-        fields: {}
-    }
-}
-
 pub(crate) fn apply_early<M: PatchMemory>(api: &M, config: &Config) {
     apply_shared_audio(api, config);
     apply_force_2ch(api, config);
 }
 
 fn apply_shared_audio<M: PatchMemory>(api: &M, config: &Config) {
-    if !config
-        .section::<ForceSharedAudioConfig>()
-        .is_some_and(|config| config.enabled)
-    {
+    if !config.display.force_shared_audio {
         return;
     }
     apply_patch(
@@ -58,10 +29,7 @@ fn apply_shared_audio<M: PatchMemory>(api: &M, config: &Config) {
 }
 
 fn apply_force_2ch<M: PatchMemory>(api: &M, config: &Config) {
-    if !config
-        .section::<Force2chAudioConfig>()
-        .is_some_and(|config| config.enabled)
-    {
+    if !config.display.force_2ch_audio {
         return;
     }
     apply_patch(
