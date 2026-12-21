@@ -250,13 +250,13 @@ impl ConfigApp {
             )
             .show(ui, |ui| {
                 ui.allocate_ui_with_layout(
-                    Vec2::new(ui.available_width(), 28.0),
+                    Vec2::new(ui.available_width(), theme::CONTROL_HEIGHT),
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         let dir_text = self.state.dir.to_string_lossy().to_string();
                         ui.add(
                             egui::Label::new(
-                                RichText::new(&dir_text).small().color(theme::TEXT_MUTED),
+                                RichText::new(&dir_text).size(12.5).color(theme::TEXT_MUTED),
                             )
                             .truncate(),
                         )
@@ -376,20 +376,17 @@ impl ConfigApp {
                 .show(ui, |ui| {
                     ui.label("服务器地址");
                     changed |= ui
-                        .add(
-                            egui::TextEdit::singleline(
-                                &mut self.state.loaded.config.server.default,
-                            )
-                            .desired_width(320.0),
-                        )
+                        .add(text_input(
+                            &mut self.state.loaded.config.server.default,
+                            320.0,
+                        ))
                         .changed();
                     ui.end_row();
 
                     ui.label("AimeDB 地址");
                     if ui
                         .add(
-                            egui::TextEdit::singleline(&mut self.state.aimedb_input)
-                                .desired_width(320.0)
+                            text_input(&mut self.state.aimedb_input, 320.0)
                                 .hint_text("留空则跟随服务器地址"),
                         )
                         .changed()
@@ -403,23 +400,19 @@ impl ConfigApp {
 
                     ui.label("狗号");
                     changed |= ui
-                        .add(
-                            egui::TextEdit::singleline(
-                                &mut self.state.loaded.config.server.keychip,
-                            )
-                            .desired_width(320.0),
-                        )
+                        .add(text_input(
+                            &mut self.state.loaded.config.server.keychip,
+                            320.0,
+                        ))
                         .changed();
                     ui.end_row();
 
                     ui.label("游戏代号");
                     changed |= ui
-                        .add(
-                            egui::TextEdit::singleline(
-                                &mut self.state.loaded.config.server.game_id,
-                            )
-                            .desired_width(140.0),
-                        )
+                        .add(text_input(
+                            &mut self.state.loaded.config.server.game_id,
+                            140.0,
+                        ))
                         .changed();
                     ui.end_row();
                 });
@@ -603,10 +596,7 @@ impl ConfigApp {
                             }
                         });
                         if ui
-                            .add(
-                                egui::TextEdit::singleline(&mut self.state.com_redirect_input)
-                                    .desired_width(60.0),
-                            )
+                            .add(text_input(&mut self.state.com_redirect_input, 60.0))
                             .changed()
                         {
                             if let Ok(port) = self.state.com_redirect_input.trim().parse::<u32>() {
@@ -626,8 +616,7 @@ impl ConfigApp {
                     if aime_kind == AimeKind::CustomFile {
                         let resp = ui.horizontal(|ui| {
                             let edit = ui.add(
-                                egui::TextEdit::singleline(&mut self.state.aime_custom_path)
-                                    .desired_width(280.0)
+                                text_input(&mut self.state.aime_custom_path, 280.0)
                                     .hint_text("拖入 .txt 或 .dll 文件"),
                             );
                             if edit.changed() {
@@ -657,9 +646,7 @@ impl ConfigApp {
                     let card_resp = ui.horizontal(|ui| {
                         ui.label("虚拟卡号");
                         let edit = ui.add(
-                            egui::TextEdit::singleline(&mut self.state.aime_card)
-                                .desired_width(220.0)
-                                .hint_text("20 位数字"),
+                            text_input(&mut self.state.aime_card, 220.0).hint_text("20 位数字"),
                         );
                         if edit.changed() {
                             self.state.aime_card.retain(|ch| ch.is_ascii_digit());
@@ -680,8 +667,7 @@ impl ConfigApp {
                 AimeKind::Dll => {
                     let resp = ui.horizontal(|ui| {
                         let edit = ui.add(
-                            egui::TextEdit::singleline(&mut self.state.aime_custom_path)
-                                .desired_width(260.0)
+                            text_input(&mut self.state.aime_custom_path, 260.0)
                                 .hint_text("拖入 .dll 或 .txt 文件"),
                         );
                         if edit.changed() {
@@ -783,8 +769,7 @@ impl ConfigApp {
                 ControllerKind::Dll => {
                     let resp = ui.horizontal(|ui| {
                         let edit = ui.add(
-                            egui::TextEdit::singleline(&mut self.state.controller_dll_input)
-                                .desired_width(260.0)
+                            text_input(&mut self.state.controller_dll_input, 260.0)
                                 .hint_text("拖入 .dll 文件"),
                         );
                         if edit.changed() {
@@ -826,8 +811,7 @@ impl ConfigApp {
                         ui.label("32 位 DLL");
                         if ui
                             .add(
-                                egui::TextEdit::singleline(&mut self.state.chuniio32_input)
-                                    .desired_width(220.0)
+                                text_input(&mut self.state.chuniio32_input, 220.0)
                                     .hint_text("拖入 32 位 .dll"),
                             )
                             .changed()
@@ -865,8 +849,7 @@ impl ConfigApp {
                         ui.label("64 位 DLL");
                         if ui
                             .add(
-                                egui::TextEdit::singleline(&mut self.state.chuniio64_input)
-                                    .desired_width(220.0)
+                                text_input(&mut self.state.chuniio64_input, 220.0)
                                     .hint_text("拖入 64 位 .dll"),
                             )
                             .changed()
@@ -936,9 +919,11 @@ impl ConfigApp {
         ui.label(label);
         ui.horizontal(|ui| {
             let edit = ui.add(
-                egui::TextEdit::singleline(&mut self.state.key_inputs[idx])
-                    .desired_width(110.0)
-                    .hint_text(if clearable { "留空关闭" } else { "如 F1" }),
+                text_input(&mut self.state.key_inputs[idx], 110.0).hint_text(if clearable {
+                    "留空关闭"
+                } else {
+                    "如 F1"
+                }),
             );
             if edit.lost_focus() && !self.state.apply_key_text(slot) {
                 self.state.set_status("无法识别的键名或键码", true);
@@ -1048,8 +1033,7 @@ impl ConfigApp {
                     ui.label("免费游玩文本");
                     if ui
                         .add(
-                            egui::TextEdit::singleline(&mut self.state.free_play_text_input)
-                                .desired_width(220.0)
+                            text_input(&mut self.state.free_play_text_input, 220.0)
                                 .hint_text("留空关闭"),
                         )
                         .changed()
@@ -1077,8 +1061,7 @@ impl ConfigApp {
                     ui.label("自定义版本号");
                     if ui
                         .add(
-                            egui::TextEdit::singleline(&mut self.state.custom_version_input)
-                                .desired_width(220.0)
+                            text_input(&mut self.state.custom_version_input, 220.0)
                                 .hint_text("留空关闭"),
                         )
                         .changed()
@@ -1190,24 +1173,16 @@ impl ConfigApp {
                 .spacing([16.0, 8.0])
                 .show(ui, |ui| {
                     ui.label("AMFS 路径");
-                    changed |= ui
-                        .add(egui::TextEdit::singleline(&mut a.amfs).desired_width(240.0))
-                        .changed();
+                    changed |= ui.add(text_input(&mut a.amfs, 240.0)).changed();
                     ui.end_row();
                     ui.label("AppData 路径");
-                    changed |= ui
-                        .add(egui::TextEdit::singleline(&mut a.appdata).desired_width(240.0))
-                        .changed();
+                    changed |= ui.add(text_input(&mut a.appdata, 240.0)).changed();
                     ui.end_row();
                     ui.label("Option 路径");
-                    changed |= ui
-                        .add(egui::TextEdit::singleline(&mut a.option).desired_width(240.0))
-                        .changed();
+                    changed |= ui.add(text_input(&mut a.option, 240.0)).changed();
                     ui.end_row();
                     ui.label("PCBID 序列号");
-                    changed |= ui
-                        .add(egui::TextEdit::singleline(&mut a.pcbid_serial).desired_width(240.0))
-                        .changed();
+                    changed |= ui.add(text_input(&mut a.pcbid_serial, 240.0)).changed();
                     ui.end_row();
                 });
         });
@@ -1361,6 +1336,14 @@ fn primary_button(ui: &mut egui::Ui, text: &str) -> bool {
         .clicked()
     })
     .inner
+}
+
+fn text_input(text: &mut String, width: f32) -> egui::TextEdit<'_> {
+    egui::TextEdit::singleline(text)
+        .desired_width(width)
+        .margin(egui::Margin::symmetric(8, 4))
+        .vertical_align(egui::Align::Center)
+        .min_size(Vec2::new(width, theme::CONTROL_HEIGHT))
 }
 
 fn combo_box(id: &str, selected_text: impl Into<egui::WidgetText>) -> egui::ComboBox {

@@ -27,6 +27,9 @@ pub const BTN_ACTIVE: Color32 = Color32::from_rgb(0xE7, 0xDD, 0xC8);
 pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(0x30, 0x31, 0x33);
 pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x6E, 0x68, 0x5E);
 
+/// 统一单行输入框、按钮、下拉框与行容器高度。
+pub const CONTROL_HEIGHT: f32 = 28.0;
+
 pub fn apply(ctx: &egui::Context) {
     let mut visuals = egui::Visuals::light();
     visuals.panel_fill = PAGE_BG;
@@ -82,13 +85,15 @@ pub fn apply(ctx: &egui::Context) {
     style.visuals = visuals;
     style.interaction.selectable_labels = false;
     style.spacing.item_spacing = egui::vec2(8.0, 7.0);
-    style.spacing.button_padding = egui::vec2(10.0, 5.0);
+    style.spacing.interact_size = egui::vec2(40.0, CONTROL_HEIGHT);
+    style.spacing.button_padding = egui::vec2(10.0, 4.0);
     ctx.set_style_of(egui::Theme::Light, style);
 }
 
 /// 下拉菜单内统一去掉选项描边，确保未选中、悬停、按下与选中四种状态高度一致，避免出现滚动条。
 pub fn combo_popup_style() -> egui::style::StyleModifier {
     egui::style::StyleModifier::new(|style: &mut egui::Style| {
+        style.spacing.interact_size.y = 24.0;
         style.spacing.button_padding = egui::vec2(8.0, 4.0);
         style.visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
         style.visuals.widgets.inactive.bg_stroke = Stroke::NONE;
