@@ -9,6 +9,37 @@ pub struct MonitorInfo {
     pub label: String,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ComPortInfo {
+    pub port: u32,
+    pub name: Option<String>,
+}
+
+impl ComPortInfo {
+    pub fn display_label(&self) -> String {
+        let Some(raw) = self.name.as_deref() else {
+            return format!("COM{}", self.port);
+        };
+        let cleaned = strip_com_suffix(raw.trim(), self.port);
+        if cleaned.is_empty() {
+            format!("COM{}", self.port)
+        } else {
+            format!("COM{} - {cleaned}", self.port)
+        }
+    }
+}
+
+fn strip_com_suffix(name: &str, port: u32) -> &str {
+    let suffix = format!("(COM{port})");
+    if name.len() >= suffix.len() {
+        let split = name.len() - suffix.len();
+        if name.is_char_boundary(split) && name[split..].eq_ignore_ascii_case(&suffix) {
+            return name[..split].trim();
+        }
+    }
+    name
+}
+
 /// 扫描目录下可用作 ChuniIO / AimeIO 的 DLL，排除代理本体与系统运行库。
 pub fn scan_local_dlls(dir: &Path) -> Vec<String> {
     let Ok(entries) = fs::read_dir(dir) else {
@@ -145,7 +176,7 @@ pub use fallback::*;
 mod fallback {
     use super::*;
 
-    pub fn enumerate_com_ports() -> Vec<u32> {
+    pub fn enumerate_com_ports() -> Vec<ComPortInfo> {
         Vec::new()
     }
 
@@ -172,6 +203,8 @@ mod fallback {
 #[cfg(windows)]
 mod windows_impl {
     use super::*;
+    use std::collections::BTreeMap;
+    use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
     use std::ptr;
 
@@ -180,7 +213,8 @@ mod windows_impl {
         EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
     };
     use windows_sys::Win32::System::Registry::{
-        RegCloseKey, RegEnumValueW, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ, REG_SZ,
+        RegCloseKey, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE,
+        KEY_READ, REG_SZ,
     };
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -188,16 +222,312 @@ mod windows_impl {
     };
 
     const MONITORINFOF_PRIMARY: u32 = 1;
+    const DIGCF_PRESENT: u32 = 0x02;
+    const DIGCF_DEVICEINTERFACE: u32 = 0x10;
+    const DICS_FLAG_GLOBAL: u32 = 0x0000_0001;
+    const DIREG_DEV: u32 = 0x0000_0001;
+    const SPDRP_FRIENDLYNAME: u32 = 0x0000_000C;
+    const DEVPROP_TYPE_STRING: u32 = 0x0000_0012;
+    const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+    const ERROR_MORE_DATA: u32 = 234;
+    const INVALID_HANDLE_VALUE: *mut c_void = -1isize as *mut c_void;
 
-    pub fn enumerate_com_ports() -> Vec<u32> {
-        let mut ports = Vec::new();
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Guid {
+        data1: u32,
+        data2: u16,
+        data3: u16,
+        data4: [u8; 8],
+    }
+
+    #[repr(C)]
+    struct SpDevInfoData {
+        cb_size: u32,
+        class_guid: Guid,
+        dev_inst: u32,
+        reserved: usize,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct DevPropKey {
+        fmtid: Guid,
+        pid: u32,
+    }
+
+    const GUID_DEVINTERFACE_COMPORT: Guid = Guid {
+        data1: 0x86E0_D1E0,
+        data2: 0x8089,
+        data3: 0x11D0,
+        data4: [0x9C, 0xE4, 0x08, 0x00, 0x3E, 0x30, 0x1F, 0x73],
+    };
+
+    // DEVPKEY_Device_BusReportedDeviceDesc：USB 描述符上报的设备/接口名称（优先于 FriendlyName）
+    const DEVPKEY_BUS_REPORTED_DEVICE_DESC: DevPropKey = DevPropKey {
+        fmtid: Guid {
+            data1: 0x540B_947E,
+            data2: 0x8B40,
+            data3: 0x45BC,
+            data4: [0xA8, 0xA2, 0x6A, 0x0B, 0x89, 0x4C, 0xBD, 0xA2],
+        },
+        pid: 4,
+    };
+
+    #[link(name = "setupapi")]
+    extern "system" {
+        fn SetupDiGetClassDevsW(
+            class_guid: *const Guid,
+            enumerator: *const u16,
+            hwnd_parent: *mut c_void,
+            flags: u32,
+        ) -> *mut c_void;
+        fn SetupDiEnumDeviceInfo(
+            device_info_set: *mut c_void,
+            member_index: u32,
+            device_info_data: *mut SpDevInfoData,
+        ) -> BOOL;
+        fn SetupDiGetDeviceRegistryPropertyW(
+            device_info_set: *mut c_void,
+            device_info_data: *const SpDevInfoData,
+            property: u32,
+            property_reg_data_type: *mut u32,
+            property_buffer: *mut u8,
+            property_buffer_size: u32,
+            required_size: *mut u32,
+        ) -> BOOL;
+        fn SetupDiGetDevicePropertyW(
+            device_info_set: *mut c_void,
+            device_info_data: *const SpDevInfoData,
+            property_key: *const DevPropKey,
+            property_type: *mut u32,
+            property_buffer: *mut u8,
+            property_buffer_size: u32,
+            required_size: *mut u32,
+            flags: u32,
+        ) -> BOOL;
+        fn SetupDiOpenDevRegKey(
+            device_info_set: *mut c_void,
+            device_info_data: *const SpDevInfoData,
+            scope: u32,
+            hw_profile: u32,
+            key_type: u32,
+            sam_desired: u32,
+        ) -> HKEY;
+        fn SetupDiDestroyDeviceInfoList(device_info_set: *mut c_void) -> BOOL;
+        fn GetLastError() -> u32;
+    }
+
+    pub fn enumerate_com_ports() -> Vec<ComPortInfo> {
+        let mut by_port: BTreeMap<u32, Option<String>> = BTreeMap::new();
+        enumerate_com_ports_setupapi(&mut by_port);
+        enumerate_com_ports_registry(&mut by_port);
+        by_port
+            .into_iter()
+            .map(|(port, name)| ComPortInfo { port, name })
+            .collect()
+    }
+
+    fn parse_com_port_number(raw: &str) -> Option<u32> {
+        let trimmed = raw.trim_end_matches('\0').trim();
+        let num_str = trimmed
+            .strip_prefix("COM")
+            .or_else(|| trimmed.strip_prefix("com"))?;
+        let port = num_str.parse::<u32>().ok()?;
+        (1..=255).contains(&port).then_some(port)
+    }
+
+    fn utf16_bytes_to_string(bytes: &[u8]) -> String {
+        let wide: Vec<u16> = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u16::from_le_bytes(*pair))
+            .collect();
+        String::from_utf16_lossy(&wide)
+            .trim_end_matches('\0')
+            .trim()
+            .to_owned()
+    }
+
+    fn enumerate_com_ports_setupapi(by_port: &mut BTreeMap<u32, Option<String>>) {
+        // SAFETY: GUID 常量与空指针参数均符合 SetupDiGetClassDevsW 约定
+        let set = unsafe {
+            SetupDiGetClassDevsW(
+                &GUID_DEVINTERFACE_COMPORT,
+                ptr::null(),
+                ptr::null_mut(),
+                DIGCF_PRESENT | DIGCF_DEVICEINTERFACE,
+            )
+        };
+        if set.is_null() || set == INVALID_HANDLE_VALUE {
+            return;
+        }
+
+        let mut index = 0u32;
+        loop {
+            let mut info = SpDevInfoData {
+                cb_size: std::mem::size_of::<SpDevInfoData>() as u32,
+                class_guid: Guid {
+                    data1: 0,
+                    data2: 0,
+                    data3: 0,
+                    data4: [0; 8],
+                },
+                dev_inst: 0,
+                reserved: 0,
+            };
+            // SAFETY: set 有效且 info.cb_size 已正确设置
+            if unsafe { SetupDiEnumDeviceInfo(set, index, &mut info) } == 0 {
+                break;
+            }
+            index += 1;
+
+            let Some(port) = read_dev_port_number(set, &info) else {
+                continue;
+            };
+            let bus_desc =
+                read_device_property_string(set, &info, &DEVPKEY_BUS_REPORTED_DEVICE_DESC);
+            let friendly = read_registry_property_string(set, &info, SPDRP_FRIENDLYNAME);
+            let chosen = bus_desc.or(friendly);
+            by_port.insert(port, chosen);
+        }
+
+        // SAFETY: set 由 SetupDiGetClassDevsW 成功创建
+        unsafe {
+            SetupDiDestroyDeviceInfoList(set);
+        }
+    }
+
+    fn read_dev_port_number(set: *mut c_void, info: &SpDevInfoData) -> Option<u32> {
+        // SAFETY: set 与 info 有效
+        let hkey =
+            unsafe { SetupDiOpenDevRegKey(set, info, DICS_FLAG_GLOBAL, 0, DIREG_DEV, KEY_READ) };
+        if hkey.is_null() || ptr::eq(hkey, INVALID_HANDLE_VALUE) {
+            return None;
+        }
+        let value_name: Vec<u16> = "PortName\0".encode_utf16().collect();
+        let mut buf = vec![0u8; 256];
+        let mut size = buf.len() as u32;
+        let mut value_type = 0u32;
+        // SAFETY: 缓冲区及输出指针均有效
+        let mut rc = unsafe {
+            RegQueryValueExW(
+                hkey,
+                value_name.as_ptr(),
+                ptr::null_mut(),
+                &mut value_type,
+                buf.as_mut_ptr(),
+                &mut size,
+            )
+        };
+        if rc == ERROR_MORE_DATA && size > buf.len() as u32 {
+            buf.resize(size as usize, 0);
+            rc = unsafe {
+                RegQueryValueExW(
+                    hkey,
+                    value_name.as_ptr(),
+                    ptr::null_mut(),
+                    &mut value_type,
+                    buf.as_mut_ptr(),
+                    &mut size,
+                )
+            };
+        }
+        // SAFETY: hkey 由 SetupDiOpenDevRegKey 成功打开
+        unsafe { RegCloseKey(hkey) };
+        if rc != 0 || value_type != REG_SZ || size < 2 {
+            return None;
+        }
+        let text = utf16_bytes_to_string(&buf[..size as usize]);
+        parse_com_port_number(&text)
+    }
+
+    fn read_device_property_string(
+        set: *mut c_void,
+        info: &SpDevInfoData,
+        key: &DevPropKey,
+    ) -> Option<String> {
+        let mut buf = vec![0u8; 1024];
+        for _ in 0..2 {
+            let mut prop_type = 0u32;
+            let mut required = 0u32;
+            // SAFETY: set、info、key 与缓冲区在调用期间有效
+            let ok = unsafe {
+                SetupDiGetDevicePropertyW(
+                    set,
+                    info,
+                    key,
+                    &mut prop_type,
+                    buf.as_mut_ptr(),
+                    buf.len() as u32,
+                    &mut required,
+                    0,
+                )
+            };
+            if ok != 0 {
+                if prop_type != DEVPROP_TYPE_STRING || required < 2 {
+                    return None;
+                }
+                let text = utf16_bytes_to_string(&buf[..(required as usize).min(buf.len())]);
+                return (!text.is_empty()).then_some(text);
+            }
+            if unsafe { GetLastError() } != ERROR_INSUFFICIENT_BUFFER
+                || required as usize <= buf.len()
+            {
+                return None;
+            }
+            buf.resize(required as usize, 0);
+        }
+        None
+    }
+
+    fn read_registry_property_string(
+        set: *mut c_void,
+        info: &SpDevInfoData,
+        property: u32,
+    ) -> Option<String> {
+        let mut buf = vec![0u8; 1024];
+        for _ in 0..2 {
+            let mut reg_type = 0u32;
+            let mut required = 0u32;
+            // SAFETY: set、info 与缓冲区在调用期间有效
+            let ok = unsafe {
+                SetupDiGetDeviceRegistryPropertyW(
+                    set,
+                    info,
+                    property,
+                    &mut reg_type,
+                    buf.as_mut_ptr(),
+                    buf.len() as u32,
+                    &mut required,
+                )
+            };
+            if ok != 0 {
+                if reg_type != REG_SZ || required < 2 {
+                    return None;
+                }
+                let text = utf16_bytes_to_string(&buf[..(required as usize).min(buf.len())]);
+                return (!text.is_empty()).then_some(text);
+            }
+            if unsafe { GetLastError() } != ERROR_INSUFFICIENT_BUFFER
+                || required as usize <= buf.len()
+            {
+                return None;
+            }
+            buf.resize(required as usize, 0);
+        }
+        None
+    }
+
+    fn enumerate_com_ports_registry(by_port: &mut BTreeMap<u32, Option<String>>) {
         let subkey: Vec<u16> = "HARDWARE\\DEVICEMAP\\SERIALCOMM\0".encode_utf16().collect();
         let mut hkey: HKEY = ptr::null_mut();
         // SAFETY: subkey 以 NUL 结尾且 hkey 为栈上输出指针
         let status =
             unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, subkey.as_ptr(), 0, KEY_READ, &mut hkey) };
         if status != 0 || hkey.is_null() {
-            return ports;
+            return;
         }
 
         let mut index = 0u32;
@@ -227,31 +557,13 @@ mod windows_impl {
             if value_type != REG_SZ || data_len < 2 {
                 continue;
             }
-            let u16_len = (data_len as usize) / 2;
-            let wide: Vec<u16> = data_buf[..u16_len * 2]
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|pair| u16::from_le_bytes(*pair))
-                .collect();
-            let text = String::from_utf16_lossy(&wide);
-            let trimmed = text.trim_end_matches('\0').trim();
-            if let Some(num_str) = trimmed
-                .strip_prefix("COM")
-                .or_else(|| trimmed.strip_prefix("com"))
-            {
-                if let Ok(port) = num_str.parse::<u32>() {
-                    if (1..=255).contains(&port) {
-                        ports.push(port);
-                    }
-                }
+            let text = utf16_bytes_to_string(&data_buf[..data_len as usize]);
+            if let Some(port) = parse_com_port_number(&text) {
+                by_port.entry(port).or_insert(None);
             }
         }
         // SAFETY: hkey 由 RegOpenKeyExW 成功打开
         unsafe { RegCloseKey(hkey) };
-        ports.sort_unstable();
-        ports.dedup();
-        ports
     }
 
     pub fn enumerate_monitors() -> Vec<MonitorInfo> {
@@ -371,5 +683,41 @@ mod tests {
             "/some/external/path.dll"
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn com_port_display_label_formats_and_strips_suffix() {
+        assert_eq!(
+            ComPortInfo {
+                port: 3,
+                name: Some("USB-Serial CH340 (COM3)".to_owned()),
+            }
+            .display_label(),
+            "COM3 - USB-Serial CH340"
+        );
+        assert_eq!(
+            ComPortInfo {
+                port: 4,
+                name: Some("SEGA Aime Reader".to_owned()),
+            }
+            .display_label(),
+            "COM4 - SEGA Aime Reader"
+        );
+        assert_eq!(
+            ComPortInfo {
+                port: 5,
+                name: None,
+            }
+            .display_label(),
+            "COM5"
+        );
+        assert_eq!(
+            ComPortInfo {
+                port: 6,
+                name: Some("(com6)".to_owned()),
+            }
+            .display_label(),
+            "COM6"
+        );
     }
 }

@@ -571,30 +571,37 @@ impl ConfigApp {
                 AimeKind::ComRedirect => {
                     ui.horizontal(|ui| {
                         ui.label("COM 端口");
-                        combo_box(
-                            "com_port_pick",
-                            format!("COM{}", self.state.com_redirect_input),
-                        )
-                        .width(100.0)
-                        .show_ui(ui, |ui| {
-                            if self.state.com_ports.is_empty() {
-                                ui.label("未检测到串口");
-                            }
-                            for port in self.state.com_ports.clone() {
-                                if ui
-                                    .selectable_label(
-                                        self.state.com_redirect_input == port.to_string(),
-                                        format!("COM{port}"),
-                                    )
-                                    .clicked()
-                                {
-                                    self.state.com_redirect_input = port.to_string();
-                                    self.state.loaded.config.cabinet.aime =
-                                        AimeMode::ComRedirect(port);
-                                    changed = true;
+                        let current_port = self.state.com_redirect_input.trim().parse::<u32>().ok();
+                        let selected_label = current_port
+                            .and_then(|port| {
+                                self.state
+                                    .com_ports
+                                    .iter()
+                                    .find(|info| info.port == port)
+                                    .map(|info| info.display_label())
+                            })
+                            .unwrap_or_else(|| format!("COM{}", self.state.com_redirect_input));
+                        combo_box("com_port_pick", selected_label)
+                            .width(220.0)
+                            .show_ui(ui, |ui| {
+                                if self.state.com_ports.is_empty() {
+                                    ui.label("未检测到串口");
                                 }
-                            }
-                        });
+                                for info in self.state.com_ports.clone() {
+                                    if ui
+                                        .selectable_label(
+                                            current_port == Some(info.port),
+                                            info.display_label(),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.state.com_redirect_input = info.port.to_string();
+                                        self.state.loaded.config.cabinet.aime =
+                                            AimeMode::ComRedirect(info.port);
+                                        changed = true;
+                                    }
+                                }
+                            });
                         if ui
                             .add(text_input(&mut self.state.com_redirect_input, 60.0))
                             .changed()

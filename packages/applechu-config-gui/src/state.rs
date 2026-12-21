@@ -7,7 +7,7 @@ use applechu_config::{
     DllConsistencyReport, LoadedConfig, VirtualKey, CONFIG_FILENAME,
 };
 
-use crate::platform::{self, MonitorInfo};
+use crate::platform::{self, ComPortInfo, MonitorInfo};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Page {
@@ -104,7 +104,7 @@ pub struct AppState {
     pub dir: PathBuf,
     pub loaded: LoadedConfig,
     pub dll_report: DllConsistencyReport,
-    pub com_ports: Vec<u32>,
+    pub com_ports: Vec<ComPortInfo>,
     pub monitors: Vec<MonitorInfo>,
     pub local_dlls: Vec<String>,
     pub aime_card: String,
@@ -137,7 +137,7 @@ impl AppState {
 
         let com_redirect_input = match loaded.cabinet.aime {
             AimeMode::ComRedirect(port) => port.to_string(),
-            _ => com_ports.first().copied().unwrap_or(4).to_string(),
+            _ => com_ports.first().map(|p| p.port).unwrap_or(4).to_string(),
         };
         let aime_custom_path = match &loaded.cabinet.aime {
             AimeMode::File(Some(path)) | AimeMode::Dll(path) => path.clone(),
