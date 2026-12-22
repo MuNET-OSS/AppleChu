@@ -304,8 +304,8 @@ if ($shouldWriteFeed) {
     Write-Host "已更新清单：$ConfigFile ($Channel -> $Version)"
 }
 
-# 4. 仅在 CI 渠道发布时清理旧 CI 包（严格限定正则，永不删除正式版 exe）
-if ($Channel -eq 'ci' -and $KeepCiCount -gt 0) {
+# 4. 仅在 CI 渠道实际更新清单时清理旧 CI 包（严格限定正则，永不删除正式版 exe）
+if ($shouldWriteFeed -and $Channel -eq 'ci' -and $KeepCiCount -gt 0) {
     try {
         $listPrefix = $ResourcePrefix.TrimStart('/') + '/'
         $query = @{

@@ -589,6 +589,7 @@ mod fallback_http {
             });
         }
 
+        let mut dst = File::create(target).map_err(|err| format!("创建临时下载文件失败：{err}"))?;
         let mut child = Command::new("/usr/bin/curl")
             .args([
                 "-X",
@@ -604,11 +605,11 @@ mod fallback_http {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|err| format!("下载更新包失败：{err}"))?;
-        let mut stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| "无法读取 curl 下载流".to_owned())?;
-        let mut dst = File::create(target).map_err(|err| format!("创建临时下载文件失败：{err}"))?;
+        let Some(mut stdout) = child.stdout.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("无法读取 curl 下载流".to_owned());
+        };
         let mut hasher = Sha256::new();
         let mut buf = vec![0u8; 32 * 1024];
         let mut done = 0u64;
@@ -651,6 +652,7 @@ mod fallback_http {
         }
         dst.flush()
             .map_err(|err| format!("刷新下载文件失败：{err}"))?;
+        on_progress(done, Some(done));
         Ok(DownloadResult {
             bytes_written: done,
             sha256: hex_lower(&hasher.finalize()),
