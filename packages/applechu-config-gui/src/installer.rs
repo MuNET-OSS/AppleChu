@@ -124,11 +124,31 @@ pub fn write_embedded_dlls(
         )
     });
 
+    let winhttp_path = target_dir.join("winhttp.dll");
+    let winmm_path = target_dir.join("winmm.dll");
+
+    // 同时替换两份 DLL 时先暂存旧 winhttp.dll 内容，防止 winmm.dll 写入失败留下混搭双代理
+    let prev_winhttp = if write_http && write_mm {
+        fs::read(&winhttp_path).ok()
+    } else {
+        None
+    };
+    let winhttp_existed = write_http && write_mm && winhttp_path.exists();
+
     if write_http {
-        platform::write_binary_replacing(&target_dir.join("winhttp.dll"), winhttp)?;
+        platform::write_binary_replacing(&winhttp_path, winhttp)?;
     }
     if write_mm {
-        platform::write_binary_replacing(&target_dir.join("winmm.dll"), winmm)?;
+        if let Err(err) = platform::write_binary_replacing(&winmm_path, winmm) {
+            if write_http {
+                if let Some(old_bytes) = prev_winhttp {
+                    let _ = platform::write_binary_replacing(&winhttp_path, &old_bytes);
+                } else if !winhttp_existed {
+                    let _ = fs::remove_file(&winhttp_path);
+                }
+            }
+            return Err(err);
+        }
     }
     Ok(())
 }
@@ -512,5 +532,27 @@ mod tests {
         assert!(dir.join("winmm.dll").exists());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_embedded_dlls_rolls_back_winhttp_when_winmm_fails() {
+        let dir = make_temp_dir("rollback-existing");
+        let winhttp_path = dir.join("winhttp.dll");
+        let winmm_path = dir.join("winmm.dll");
+        fs::write(&winhttp_path, b"OLD-WINHTTP").unwrap();
+        // 用同名目录制造 winmm.dll 写入失败
+        fs::create_dir(&winmm_path).unwrap();
+
+        let err = write_embedded_dlls(&dir, FAKE_DLLS, None);
+        assert!(err.is_err());
+        assert_eq!(fs::read(&winhttp_path).unwrap(), b"OLD-WINHTTP");
+        let _ = fs::remove_dir_all(&dir);
+
+        let dir_new = make_temp_dir("rollback-new");
+        fs::create_dir(dir_new.join("winmm.dll")).unwrap();
+        let err_new = write_embedded_dlls(&dir_new, FAKE_DLLS, None);
+        assert!(err_new.is_err());
+        assert!(!dir_new.join("winhttp.dll").exists());
+        let _ = fs::remove_dir_all(&dir_new);
     }
 }

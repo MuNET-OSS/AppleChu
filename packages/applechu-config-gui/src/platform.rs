@@ -132,7 +132,10 @@ pub fn write_binary_replacing(target: &Path, bytes: &[u8]) -> Result<(), String>
         .and_then(|n| n.to_str())
         .unwrap_or("文件");
     let temp = target.with_extension(format!("dll.{}.tmp", std::process::id()));
-    fs::write(&temp, bytes).map_err(|err| format_write_error(name, &err))?;
+    if let Err(err) = fs::write(&temp, bytes) {
+        let _ = fs::remove_file(&temp);
+        return Err(format_write_error(name, &err));
+    }
     if let Err(err) = move_file_replacing(&temp, target) {
         let _ = fs::remove_file(&temp);
         return Err(format_write_error(name, &err));

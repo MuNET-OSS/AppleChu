@@ -54,10 +54,7 @@ fn resolve_build_timestamp(manifest_dir: &Path) -> u64 {
         }
     }
 
-    let git_head = manifest_dir.join("../../.git/HEAD");
-    if git_head.exists() {
-        println!("cargo:rerun-if-changed={}", git_head.display());
-    }
+    watch_git_head_refs(manifest_dir);
 
     if let Ok(output) = Command::new("git")
         .args(["log", "-1", "--format=%ct"])
@@ -74,6 +71,46 @@ fn resolve_build_timestamp(manifest_dir: &Path) -> u64 {
     }
 
     0
+}
+
+fn watch_git_head_refs(manifest_dir: &Path) {
+    let dot_git = manifest_dir.join("../../.git");
+    let git_dir = if dot_git.is_dir() {
+        dot_git
+    } else if dot_git.is_file() {
+        let Ok(content) = fs::read_to_string(&dot_git) else {
+            return;
+        };
+        let Some(rel) = content.trim().strip_prefix("gitdir:") else {
+            return;
+        };
+        let raw = Path::new(rel.trim());
+        if raw.is_absolute() {
+            raw.to_path_buf()
+        } else {
+            dot_git.parent().unwrap_or(manifest_dir).join(raw)
+        }
+    } else {
+        return;
+    };
+
+    let head = git_dir.join("HEAD");
+    if head.is_file() {
+        println!("cargo:rerun-if-changed={}", head.display());
+        if let Ok(content) = fs::read_to_string(&head) {
+            if let Some(ref_rel) = content.trim().strip_prefix("ref:") {
+                let ref_path = git_dir.join(ref_rel.trim());
+                if ref_path.is_file() {
+                    println!("cargo:rerun-if-changed={}", ref_path.display());
+                }
+            }
+        }
+    }
+
+    let packed_refs = git_dir.join("packed-refs");
+    if packed_refs.is_file() {
+        println!("cargo:rerun-if-changed={}", packed_refs.display());
+    }
 }
 
 fn fnv1a_update(mut hash: u64, bytes: &[u8]) -> u64 {

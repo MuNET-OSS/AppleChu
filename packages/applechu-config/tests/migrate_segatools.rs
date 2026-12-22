@@ -319,3 +319,24 @@ fn migrates_missing_keychip_can_write_rendered_atomic() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn disabled_vfs_ignores_com_redirect() {
+    let ini = r#"
+[vfs]
+enable=0
+redirection0from=\\.\COM4
+redirection0to=\\.\COM7
+
+[aime]
+enable=0
+
+[keychip]
+id=A69E-01A88888888
+"#;
+
+    let cfg = LoadedConfig::from_segatools_ini(".", ini);
+    assert!(cfg.is_valid(), "诊断: {:?}", cfg.diagnostics());
+    assert!(!cfg.advanced.vfs);
+    assert_eq!(cfg.cabinet.aime, AimeMode::Com);
+}

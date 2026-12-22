@@ -363,7 +363,11 @@ pub fn migrate_segatools_ini(
     // ------------------------------------------------------------------
     let aime_port_no = ini.get_u32("aime", "portNo").unwrap_or(0);
     let expected_aime_port = if aime_port_no != 0 { aime_port_no } else { 4 };
-    let aime_com_redirect = find_com_redirect(&ini, expected_aime_port);
+    let aime_com_redirect = if ini.section_enabled("vfs", true) {
+        find_com_redirect(&ini, expected_aime_port)
+    } else {
+        None
+    };
 
     // ------------------------------------------------------------------
     // [aime] + [aimeio]

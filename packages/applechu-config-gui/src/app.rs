@@ -47,6 +47,7 @@ enum PendingAction {
 enum ReplaceConfirmKind {
     Downgrade,
     Unknown,
+    Different,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -225,9 +226,9 @@ impl EditorState {
         self.editor.mark_saved();
 
         if self.migrated_from_segatools {
-            self.migrated_from_segatools = false;
             match installer::backup_segatools_files(&self.dir) {
                 Ok(backup_name) => {
+                    self.migrated_from_segatools = false;
                     self.set_status(format!("已保存并备份旧文件至 {backup_name} 目录"), false);
                     self.launch_notice = Some(LaunchNotice::SegatoolsMigrated {
                         backup_dir_name: backup_name,
@@ -468,6 +469,14 @@ impl EditorState {
             ReplaceConfirmKind::Unknown => (
                 "确认替换组件",
                 format!("当前目录中的 {affected} 未识别为 AppleChu 文件，确认要覆盖替换吗？"),
+                "确认替换",
+                "已替换组件",
+            ),
+            ReplaceConfirmKind::Different => (
+                "确认替换组件",
+                format!(
+                    "当前目录中的 {affected} 与此配置器版本号相同但内容不一致，确认要覆盖替换吗？"
+                ),
                 "确认替换",
                 "已替换组件",
             ),
@@ -737,7 +746,8 @@ impl EditorState {
                                 &format!("当前目录的 {names} 与此配置器版本不一致"),
                                 can_replace.then_some(("替换", false)),
                             ) {
-                                action_to_run = Some(BannerAction::UpdateNow("已替换组件"));
+                                action_to_run =
+                                    Some(BannerAction::Confirm(ReplaceConfirmKind::Different));
                             }
                         }
                     }
