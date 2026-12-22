@@ -49,6 +49,12 @@ enum ReplaceConfirmKind {
     Unknown,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum LaunchNotice {
+    InstallComplete(InstallOutcome),
+    SegatoolsMigrated { backup_dir_name: String },
+}
+
 struct InstallerState {
     exe_path: Option<PathBuf>,
     exe_dir: PathBuf,
@@ -89,7 +95,7 @@ struct EditorState {
     pending_action: Option<PendingAction>,
     confirm_error: Option<String>,
     pending_replace: Option<ReplaceConfirmKind>,
-    install_complete: Option<InstallOutcome>,
+    launch_notice: Option<LaunchNotice>,
     migrated_from_segatools: bool,
     allow_close: bool,
 }
@@ -127,7 +133,7 @@ impl EditorState {
             pending_action: None,
             confirm_error: None,
             pending_replace: None,
-            install_complete: None,
+            launch_notice: None,
             migrated_from_segatools,
             allow_close: false,
         }
@@ -223,6 +229,9 @@ impl EditorState {
             match installer::backup_segatools_files(&self.dir) {
                 Ok(backup_name) => {
                     self.set_status(format!("已保存并备份旧文件至 {backup_name} 目录"), false);
+                    self.launch_notice = Some(LaunchNotice::SegatoolsMigrated {
+                        backup_dir_name: backup_name,
+                    });
                 }
                 Err(err) => {
                     return Err(format!("已保存 AppleChu.toml，但备份旧文件失败：{err}"));
@@ -499,14 +508,31 @@ impl EditorState {
         }
     }
 
-    fn draw_install_complete_dialog(&mut self, ctx: &egui::Context) {
-        let Some(outcome) = self.install_complete.clone() else {
+    fn draw_launch_notice_dialog(&mut self, ctx: &egui::Context) {
+        let Some(notice) = self.launch_notice.clone() else {
             return;
         };
-        draw_modal_backdrop(ctx, "install_complete_backdrop");
+        draw_modal_backdrop(ctx, "launch_notice_backdrop");
+
+        let (title, detail, button_label) = match &notice {
+            LaunchNotice::InstallComplete(outcome) => {
+                let detail = outcome.migrated_segatools.then(|| {
+                    let backup_name = outcome.backup_dir_name.as_deref().unwrap_or("backup");
+                    format!("已从 segatools.ini 迁移配置，旧文件已备份至 {backup_name} 目录。")
+                });
+                ("安装完成", detail, "开始配置")
+            }
+            LaunchNotice::SegatoolsMigrated { backup_dir_name } => (
+                "迁移完成",
+                Some(format!(
+                    "已保存 AppleChu.toml，旧文件已备份至 {backup_dir_name} 目录。"
+                )),
+                "知道了",
+            ),
+        };
 
         let mut close = false;
-        egui::Window::new("安装完成")
+        egui::Window::new(title)
             .order(egui::Order::Foreground)
             .collapsible(false)
             .resizable(false)
@@ -517,21 +543,14 @@ impl EditorState {
                 ui.set_max_width(380.0);
                 ui.add_space(4.0);
                 ui.label("以后直接双击 chusanApp.exe 即可启动游戏。");
-                if outcome.migrated_segatools {
-                    let backup_name = outcome.backup_dir_name.as_deref().unwrap_or("backup");
+                if let Some(detail) = detail {
                     ui.add_space(6.0);
-                    ui.label(
-                        RichText::new(format!(
-                            "已从 segatools.ini 迁移配置，旧文件已备份至 {backup_name} 目录。"
-                        ))
-                        .color(theme::TEXT_MUTED)
-                        .size(12.5),
-                    );
+                    ui.label(RichText::new(detail).color(theme::TEXT_MUTED).size(12.5));
                 }
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if primary_button(ui, "开始配置") {
+                        if primary_button(ui, button_label) {
                             close = true;
                         }
                     });
@@ -539,7 +558,7 @@ impl EditorState {
             });
 
         if close {
-            self.install_complete = None;
+            self.launch_notice = None;
         }
     }
 
@@ -894,7 +913,7 @@ impl EditorState {
         }
         self.draw_confirm_dialog(&ctx, embedded);
         self.draw_replace_confirm_dialog(&ctx, embedded);
-        self.draw_install_complete_dialog(&ctx);
+        self.draw_launch_notice_dialog(&ctx);
     }
 }
 
@@ -1109,7 +1128,7 @@ impl ConfigApp {
 
         if let Some(outcome) = finished {
             let mut editor_state = EditorState::new(outcome.target_dir.clone(), embedded);
-            editor_state.install_complete = Some(outcome);
+            editor_state.launch_notice = Some(LaunchNotice::InstallComplete(outcome));
             self.mode = AppMode::Editor(Box::new(editor_state));
         } else if let Some(dir) = open_local_dir {
             self.mode = AppMode::Editor(Box::new(EditorState::new(dir, embedded)));
@@ -1342,7 +1361,8 @@ mod tests {
         assert!(state.migrated_from_segatools);
         assert!(state.is_dirty());
         assert_eq!(state.editor.config().server.default, "play.example.com");
-        // 保存前不应改动磁盘旧文件
+        // 保存前不应改动磁盘旧文件，也不弹出完成提示
+        assert!(state.launch_notice.is_none());
         assert!(bin.join("segatools.ini").exists());
         assert!(!bin.join("AppleChu.toml").exists());
         assert!(!bin.join("backup").exists());
@@ -1350,6 +1370,12 @@ mod tests {
         state.save().unwrap();
         assert!(!state.migrated_from_segatools);
         assert!(!state.is_dirty());
+        assert_eq!(
+            state.launch_notice,
+            Some(LaunchNotice::SegatoolsMigrated {
+                backup_dir_name: "backup".to_owned(),
+            })
+        );
         let saved = std::fs::read_to_string(bin.join("AppleChu.toml")).unwrap();
         assert!(saved.contains("Default = \"play.example.com\""));
         assert!(!bin.join("segatools.ini").exists());
