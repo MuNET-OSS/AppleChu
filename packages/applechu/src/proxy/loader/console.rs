@@ -64,7 +64,7 @@ unsafe fn console_ansi_enabled(
 }
 
 fn print_banner(state: &mut LoaderState) {
-    let version = env!("CARGO_PKG_VERSION");
+    let version = applechu_config::VERSION;
     let sep = "------------------------------------------------------------";
 
     let hash_code = pe::get_self_path()
@@ -78,7 +78,7 @@ fn print_banner(state: &mut LoaderState) {
     };
 
     write_banner_line(state, ANSI_CYAN, sep);
-    write_banner_line(state, ANSI_CYAN, &format!("AppleChu v{version} Nya~ "));
+    write_banner_line(state, ANSI_CYAN, &format!("AppleChu {version} Nya~ "));
     write_banner_line(state, ANSI_GRAY, &format!("OS: {}", os_version()));
     write_banner_line(state, ANSI_GRAY, &format!("Hash Code: {hash_code}"));
     write_banner_line(state, ANSI_CYAN, sep);

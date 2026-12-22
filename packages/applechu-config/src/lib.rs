@@ -6,6 +6,7 @@ mod render;
 mod schema;
 mod segatools;
 mod types;
+mod version;
 
 use std::fmt;
 use std::fs;
@@ -16,6 +17,11 @@ pub use build_id::{
     verify_dll_consistency_with_embedded, DllConsistencyReport, DllStatus, DllVersionRelation,
     ParsedBuildId, BUILD_ID, BUILD_MARKER_ARRAY, BUILD_MARKER_BYTES, BUILD_MARKER_LEN,
     BUILD_MARKER_PREFIX,
+};
+pub use version::{
+    build_timestamp, current_channel, git_commits, is_remote_newer, parse_version, ParsedVersion,
+    ReleaseChannel, BUILD_TIMESTAMP_STR, CHANNEL_STR, GIT_COMMITS_STR, GIT_HASH, SEMVER,
+    SEMVER_CSTR, VERSION,
 };
 
 pub use migrate::migrate_v1_to_v2;

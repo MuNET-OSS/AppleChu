@@ -13,6 +13,8 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
+    // 强制 PE 加载器仅从 System32 解析默认依赖 DLL，防止命中游戏 bin 目录里的代理 DLL
+    println!("cargo:rustc-link-arg=/DEPENDENTLOADFLAG:0x800");
     println!("cargo:rerun-if-changed=app.rc");
     println!("cargo:rerun-if-changed=assets/icon.ico");
     // 资源编译失败时中止构建，避免静默产出没有图标的 exe。

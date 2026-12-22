@@ -53,8 +53,6 @@ use crate::util::api::{ChuModAPI, ChuModInfo};
 #[cfg(target_arch = "x86")]
 const NAME: &[u8] = b"AppleChu\0";
 #[cfg(target_arch = "x86")]
-const VERSION: &[u8] = b"2.1.0\0";
-#[cfg(target_arch = "x86")]
 const MIN_LOADER_VERSION: &[u8] = b"1.0.0\0";
 
 #[cfg(target_arch = "x86")]
@@ -79,7 +77,7 @@ pub extern "C" fn chumod_name() -> *const c_char {
 #[cfg(target_arch = "x86")]
 #[no_mangle]
 pub extern "C" fn chumod_version() -> *const c_char {
-    VERSION.as_ptr().cast()
+    applechu_config::SEMVER_CSTR.as_ptr().cast()
 }
 
 #[cfg(target_arch = "x86")]

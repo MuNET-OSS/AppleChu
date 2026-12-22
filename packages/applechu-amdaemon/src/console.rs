@@ -150,7 +150,7 @@ fn console_ansi_enabled(handle: HANDLE, configure: bool) -> bool {
 }
 
 fn print_banner() {
-    let version = env!("CARGO_PKG_VERSION");
+    let version = applechu::config::VERSION;
     let separator = "------------------------------------------------------------";
     let hash_code = win32::module_path(print_banner as *const ())
         .and_then(hash::sha256_file)
@@ -159,7 +159,7 @@ fn print_banner() {
     write_with_body(LogLevel::Info, separator, Some(ANSI_CYAN));
     write_with_body(
         LogLevel::Info,
-        &format!("AppleChu v{version} Nya~ "),
+        &format!("AppleChu {version} Nya~ "),
         Some(ANSI_CYAN),
     );
     write_with_body(
