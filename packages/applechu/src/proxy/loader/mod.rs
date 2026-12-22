@@ -77,7 +77,7 @@ pub unsafe fn load_mods() {
     } else {
         std::ptr::null()
     };
-    let loader_ver = concat!(env!("CARGO_PKG_VERSION"), "\0").as_ptr().cast();
+    let loader_ver = applechu_config::SEMVER_CSTR.as_ptr().cast();
     let info = ChuModInfo {
         api_version: CHUMOD_API_VERSION,
         loader_version: loader_ver,

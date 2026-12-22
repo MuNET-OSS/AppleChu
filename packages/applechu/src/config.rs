@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 pub use applechu_config::{
-    AimeMode, CabinetMode, ConfigDiagnostic, ConfigError, ControllerMode, DiagnosticLevel,
-    LoadedConfig, UnlockerConfig, VirtualKey, BUILD_MARKER_ARRAY, BUILD_MARKER_LEN,
+    current_channel, AimeMode, CabinetMode, ConfigDiagnostic, ConfigError, ControllerMode,
+    DiagnosticLevel, LoadedConfig, ReleaseChannel, UnlockerConfig, VirtualKey, BUILD_MARKER_ARRAY,
+    BUILD_MARKER_LEN, SEMVER, SEMVER_CSTR, VERSION,
 };
 
 static GLOBAL_CONFIG: OnceLock<Config> = OnceLock::new();

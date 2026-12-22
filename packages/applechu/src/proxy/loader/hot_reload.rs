@@ -186,7 +186,7 @@ unsafe fn call_reloaded_init(
     } else {
         (0, 0, 0, 0, 0)
     };
-    let loader_ver = concat!(env!("CARGO_PKG_VERSION"), "\0").as_ptr() as *const c_char;
+    let loader_ver = applechu_config::SEMVER_CSTR.as_ptr() as *const c_char;
     let info = ChuModInfo {
         api_version: CHUMOD_API_VERSION,
         loader_version: loader_ver,
