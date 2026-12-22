@@ -1,7 +1,9 @@
 use applechu_config::{
-    extract_build_id_from_bytes, is_valid_keychip, render_example_toml, render_full_toml,
-    render_initial_toml, verify_dll_consistency, AimeMode, CabinetMode, ControllerMode,
-    DiagnosticLevel, DllStatus, LoadedConfig, VirtualKey, BUILD_ID, BUILD_MARKER_BYTES,
+    compare_build_ids, extract_build_id_from_bytes, is_valid_keychip, parse_build_id,
+    render_example_toml, render_full_toml, render_initial_toml, verify_dll_consistency,
+    verify_dll_consistency_with_embedded, AimeMode, CabinetMode, ControllerMode, DiagnosticLevel,
+    DllStatus, DllVersionRelation, LoadedConfig, ParsedBuildId, VirtualKey, BUILD_ID,
+    BUILD_MARKER_BYTES,
 };
 
 const TEST_KEYCHIP: &str = "A69E-01A88888888";
@@ -403,6 +405,96 @@ fn build_id_marker_extraction_and_dll_consistency_report() {
         err_report.read_errors(),
         vec![("winhttp.dll", "permission denied")]
     );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn build_id_parsing_comparison_and_embedded_byte_verification() {
+    let parsed_new = parse_build_id("2.1.0+1766400000+0123456789abcdef").unwrap();
+    assert_eq!(
+        parsed_new,
+        ParsedBuildId {
+            semver: (2, 1, 0),
+            timestamp: Some(1_766_400_000),
+            hash: "0123456789abcdef".to_owned(),
+        }
+    );
+    let parsed_old = parse_build_id("2.1.0+deadbeef").unwrap();
+    assert_eq!(parsed_old.timestamp, None);
+    assert_eq!(parsed_old.semver, (2, 1, 0));
+    assert!(parse_build_id("invalid").is_none());
+
+    let embedded = "2.1.0+1766400000+aaaaaaaaaaaaaaaa";
+    // 无标记视为 Unknown
+    assert_eq!(
+        compare_build_ids(embedded, None),
+        DllVersionRelation::Unknown
+    );
+    assert_eq!(
+        compare_build_ids(embedded, Some("not-a-build-id")),
+        DllVersionRelation::Unknown
+    );
+    // 没带时间戳的旧版 AppleChu 提示更新（Older）
+    assert_eq!(
+        compare_build_ids(embedded, Some("2.1.0+deadbeef")),
+        DllVersionRelation::Older
+    );
+    // 更小 / 更大 semver
+    assert_eq!(
+        compare_build_ids(embedded, Some("2.0.9+9999999999+bbbbbbbb")),
+        DllVersionRelation::Older
+    );
+    assert_eq!(
+        compare_build_ids(embedded, Some("2.2.0+1000+bbbbbbbb")),
+        DllVersionRelation::Newer
+    );
+    // 同 semver 比较时间戳
+    assert_eq!(
+        compare_build_ids(embedded, Some("2.1.0+1766399999+bbbbbbbb")),
+        DllVersionRelation::Older
+    );
+    assert_eq!(
+        compare_build_ids(embedded, Some("2.1.0+1766400001+bbbbbbbb")),
+        DllVersionRelation::Newer
+    );
+    assert_eq!(
+        compare_build_ids(embedded, Some("2.1.0+1766400000+bbbbbbbb")),
+        DllVersionRelation::Different
+    );
+
+    let dir = std::env::temp_dir().join(format!("applechu-embed-cmp-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let emb_http = b"MZ-APPLECHU_BUILD_ID=2.1.0+1766400000+1111\0-v1".to_vec();
+    let emb_mm = b"MZ-APPLECHU_BUILD_ID=2.1.0+1766400000+1111\0-mm1".to_vec();
+
+    let report_missing =
+        verify_dll_consistency_with_embedded(&dir, Some(&emb_http), Some(&emb_mm));
+    assert!(report_missing.both_missing());
+    assert_eq!(
+        report_missing.missing_names(),
+        vec!["winhttp.dll", "winmm.dll"]
+    );
+
+    // 相同指纹但字节不同也应识别为 Mismatch(Different)
+    let mut disk_http = emb_http.clone();
+    disk_http.push(b'!');
+    std::fs::write(dir.join("winhttp.dll"), &disk_http).unwrap();
+    std::fs::write(dir.join("winmm.dll"), &emb_mm).unwrap();
+    let report_diff = verify_dll_consistency_with_embedded(&dir, Some(&emb_http), Some(&emb_mm));
+    assert!(!report_diff.is_ok());
+    assert_eq!(
+        report_diff.overall_mismatch_relation(),
+        Some(DllVersionRelation::Different)
+    );
+    assert_eq!(report_diff.affected_names(), vec!["winhttp.dll"]);
+
+    // 字节完全一致视为 Matched
+    std::fs::write(dir.join("winhttp.dll"), &emb_http).unwrap();
+    let report_ok = verify_dll_consistency_with_embedded(&dir, Some(&emb_http), Some(&emb_mm));
+    assert!(report_ok.is_ok());
 
     let _ = std::fs::remove_dir_all(&dir);
 }

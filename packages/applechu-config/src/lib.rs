@@ -11,8 +11,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub use build_id::{
-    extract_build_id_from_bytes, verify_dll_consistency, DllConsistencyReport, DllStatus, BUILD_ID,
-    BUILD_MARKER_ARRAY, BUILD_MARKER_BYTES, BUILD_MARKER_LEN, BUILD_MARKER_PREFIX,
+    compare_build_ids, extract_build_id_from_bytes, parse_build_id, verify_dll_consistency,
+    verify_dll_consistency_with_embedded, DllConsistencyReport, DllStatus, DllVersionRelation,
+    ParsedBuildId, BUILD_ID, BUILD_MARKER_ARRAY, BUILD_MARKER_BYTES, BUILD_MARKER_LEN,
+    BUILD_MARKER_PREFIX,
 };
 
 pub use migrate::migrate_v1_to_v2;
