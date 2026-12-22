@@ -11,6 +11,7 @@ const INPUT_FILES: &[&str] = &[
     "src/types.rs",
     "src/render.rs",
     "src/migrate.rs",
+    "src/segatools.rs",
     "src/build_id.rs",
 ];
 

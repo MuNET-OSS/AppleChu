@@ -4,6 +4,7 @@ mod build_id;
 mod migrate;
 mod render;
 mod schema;
+mod segatools;
 mod types;
 
 use std::fmt;
@@ -19,6 +20,7 @@ pub use build_id::{
 
 pub use migrate::migrate_v1_to_v2;
 pub use render::{render_example_toml, render_full_toml, render_initial_toml, render_user_toml};
+pub use segatools::{migrate_segatools_ini, SEGATOOLS_FILENAME};
 pub use schema::{
     is_valid_keychip, AdvancedAmdaemonConfig, AdvancedConfig, AdvancedDnsConfig,
     AdvancedHardwareConfig, AdvancedKeychipConfig, AdvancedKeysConfig, AdvancedPlatformConfig,
@@ -150,6 +152,49 @@ impl LoadedConfig {
         }
         write_atomic(&target, &self.to_toml())?;
         Ok(true)
+    }
+
+    /// 从 `segatools.ini` 文本差量迁移构造 `LoadedConfig`（不立即写盘）。
+    pub fn from_segatools_ini(base_dir: impl AsRef<Path>, source: &str) -> Self {
+        let (config, explicit, unknown, mut diagnostics) =
+            segatools::migrate_segatools_ini(source);
+        let parse_errors: Vec<ConfigDiagnostic> = diagnostics
+            .iter()
+            .filter(|d| d.level == DiagnosticLevel::Error)
+            .cloned()
+            .collect();
+        schema::validate(&config, &mut diagnostics);
+        let valid = !diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.level == DiagnosticLevel::Error);
+        Self {
+            base_dir: base_dir.as_ref().to_owned(),
+            config,
+            explicit,
+            unknown,
+            diagnostics,
+            parse_errors,
+            valid,
+            migrated_from_v1: false,
+            created_new: false,
+            original_text: None,
+        }
+    }
+
+    /// 从目录中的 `segatools.ini` 读取并迁移配置；非 UTF-8 字节按有损替换读取。
+    pub fn load_segatools_from_dir(base_dir: impl AsRef<Path>) -> Result<Self, std::io::Error> {
+        let base_dir = base_dir.as_ref();
+        let bytes = fs::read(base_dir.join(SEGATOOLS_FILENAME))?;
+        let text = match String::from_utf8(bytes) {
+            Ok(s) => s,
+            Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
+        };
+        Ok(Self::from_segatools_ini(base_dir, &text))
+    }
+
+    /// 无视校验结果直接将当前配置渲染并原子写入 `AppleChu.toml`（供 segatools 迁移备份前落盘使用）。
+    pub fn write_rendered_atomic(&self) -> Result<(), std::io::Error> {
+        write_atomic(&self.config_path(), &self.to_toml())
     }
 
     fn invalid(base_dir: &Path, message: String) -> Self {
