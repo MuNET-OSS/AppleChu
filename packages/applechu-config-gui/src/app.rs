@@ -88,12 +88,21 @@ struct EditorState {
     confirm_error: Option<String>,
     pending_replace: Option<ReplaceConfirmKind>,
     install_complete: Option<InstallOutcome>,
+    migrated_from_segatools: bool,
     allow_close: bool,
 }
 
 impl EditorState {
     fn new(dir: PathBuf, embedded: EmbeddedDlls) -> Self {
-        let loaded = LoadedConfig::load_from_dir(&dir);
+        let mut status = None;
+        let (loaded, migrated_from_segatools) = match installer::load_segatools_if_no_config(&dir) {
+            Some(Ok(loaded)) => (loaded, true),
+            Some(Err(err)) => {
+                status = Some((err, true));
+                (LoadedConfig::load_from_dir(&dir), false)
+            }
+            None => (LoadedConfig::load_from_dir(&dir), false),
+        };
         let dll_report =
             verify_dll_consistency_with_embedded(&dir, embedded.winhttp, embedded.winmm);
         let env = EnvironmentOptions {
@@ -111,14 +120,19 @@ impl EditorState {
             editor,
             dll_report,
             aime_card_path,
-            status: None,
+            status,
             drop_rects: Vec::new(),
             pending_action: None,
             confirm_error: None,
             pending_replace: None,
             install_complete: None,
+            migrated_from_segatools,
             allow_close: false,
         }
+    }
+
+    fn is_dirty(&self) -> bool {
+        self.editor.is_dirty() || self.migrated_from_segatools
     }
 
     fn reload_dir(&mut self, dir: PathBuf, embedded: EmbeddedDlls, status: &str) {
@@ -202,7 +216,17 @@ impl EditorState {
 
         self.editor.mark_saved();
 
-        if let Some(backup_path) = backup {
+        if self.migrated_from_segatools {
+            self.migrated_from_segatools = false;
+            match installer::backup_segatools_files(&self.dir) {
+                Ok(backup_name) => {
+                    self.set_status(format!("已保存并备份旧文件至 {backup_name} 目录"), false);
+                }
+                Err(err) => {
+                    return Err(format!("已保存 AppleChu.toml，但备份旧文件失败：{err}"));
+                }
+            }
+        } else if let Some(backup_path) = backup {
             let name = backup_path
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -272,7 +296,7 @@ impl EditorState {
     }
 
     fn request_action(&mut self, action: PendingAction, embedded: EmbeddedDlls) {
-        if self.editor.is_dirty() {
+        if self.is_dirty() {
             self.confirm_error = None;
             self.pending_action = Some(action);
         } else {
@@ -307,7 +331,7 @@ impl EditorState {
         let Some(action) = self.pending_action.clone() else {
             return;
         };
-        if !self.editor.is_dirty() {
+        if !self.is_dirty() {
             self.pending_action = None;
             self.confirm_error = None;
             return;
@@ -604,13 +628,14 @@ impl EditorState {
     fn draw_top_banners(&mut self, ui: &mut egui::Ui, embedded: EmbeddedDlls) {
         let has_dll_banner = !self.dll_report.is_ok();
         let has_migration = self.editor.migrated_from_v1();
+        let has_segatools_migration = self.migrated_from_segatools;
         let errors: Vec<String> = self
             .editor
             .errors()
             .into_iter()
             .map(|d| d.message.clone())
             .collect();
-        if !has_dll_banner && !has_migration && errors.is_empty() {
+        if !has_dll_banner && !has_migration && !has_segatools_migration && errors.is_empty() {
             return;
         }
 
@@ -717,6 +742,15 @@ impl EditorState {
                     );
                 }
 
+                if has_segatools_migration {
+                    banner_box(
+                        ui,
+                        BANNER_INFO_BG,
+                        BANNER_INFO_TEXT,
+                        "已从 segatools.ini 载入配置，点击保存将生成 AppleChu.toml 并将旧文件移至 backup 目录",
+                    );
+                }
+
                 if !errors.is_empty() {
                     let text = if errors.len() == 1 {
                         errors[0].clone()
@@ -774,7 +808,7 @@ impl EditorState {
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let can_save = self.editor.can_save();
-                            let needs_save = self.editor.is_dirty();
+                            let needs_save = self.is_dirty();
                             let save_label = if needs_save { "保存 *" } else { "保存" };
                             let save_clicked = if needs_save && can_save {
                                 primary_button(ui, save_label)
@@ -851,10 +885,7 @@ impl EditorState {
         self.draw_drag_overlays(&ctx);
         self.handle_dropped_files(&ctx, embedded);
 
-        if ctx.input(|i| i.viewport().close_requested())
-            && !self.allow_close
-            && self.editor.is_dirty()
-        {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && self.is_dirty() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.confirm_error = None;
             self.pending_action = Some(PendingAction::Close);
@@ -1201,5 +1232,66 @@ mod tests {
         assert!(matches!(app2.mode, AppMode::Editor(_)));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn editor_auto_loads_segatools_and_backs_up_on_save() {
+        let root = std::env::temp_dir().join(format!(
+            "applechu-gui-segatools-editor-{}",
+            std::process::id()
+        ));
+        let bin = root.join("bin");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&bin).unwrap();
+
+        // 已存在 DLL，确保进入编辑模式而非安装器
+        std::fs::write(bin.join("winhttp.dll"), b"").unwrap();
+        std::fs::write(bin.join("winmm.dll"), b"").unwrap();
+        std::fs::write(
+            bin.join("segatools.ini"),
+            "[dns]\ndefault=play.example.com\n[keychip]\nid=A69E-01A88888888\n",
+        )
+        .unwrap();
+        std::fs::write(bin.join("chusanamhook.dll"), b"").unwrap();
+        std::fs::write(bin.join("chusanhook_x64.dll"), b"").unwrap();
+        std::fs::write(root.join("启动.bat"), b"@echo outer").unwrap();
+
+        let mut app = ConfigApp::new_with_embedded(
+            LaunchTarget {
+                cli_dir: None,
+                exe_path: None,
+                exe_dir: bin.clone(),
+            },
+            EmbeddedDlls {
+                winhttp: None,
+                winmm: None,
+            },
+        );
+        let AppMode::Editor(state) = &mut app.mode else {
+            panic!("期望进入编辑模式");
+        };
+        assert!(state.migrated_from_segatools);
+        assert!(state.is_dirty());
+        assert_eq!(state.editor.config().server.default, "play.example.com");
+        // 保存前不应改动磁盘旧文件
+        assert!(bin.join("segatools.ini").exists());
+        assert!(!bin.join("AppleChu.toml").exists());
+        assert!(!bin.join("backup").exists());
+
+        state.save().unwrap();
+        assert!(!state.migrated_from_segatools);
+        assert!(!state.is_dirty());
+        let saved = std::fs::read_to_string(bin.join("AppleChu.toml")).unwrap();
+        assert!(saved.contains("Default = \"play.example.com\""));
+        assert!(!bin.join("segatools.ini").exists());
+        assert!(!bin.join("chusanamhook.dll").exists());
+        assert!(!bin.join("chusanhook_x64.dll").exists());
+        assert!(!root.join("启动.bat").exists());
+        assert!(bin.join("backup").join("segatools.ini").exists());
+        assert!(bin.join("backup").join("chusanamhook.dll").exists());
+        assert!(bin.join("backup").join("chusanhook_x64.dll").exists());
+        assert!(bin.join("backup").join("启动.bat").exists());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

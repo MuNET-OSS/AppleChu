@@ -140,20 +140,11 @@ pub fn perform_install(
     // 先写 DLL，若游戏仍在运行导致文件占用可提前中止，避免破坏原有目录状态
     write_embedded_dlls(target_dir, embedded, None)?;
 
-    let inspection = inspect_target_dir(target_dir);
     let mut migrated_segatools = false;
     let mut backup_dir_name = None;
 
-    if inspection.will_migrate_segatools {
-        let segatools_path = find_child_ci(target_dir, SEGATOOLS_FILENAME)
-            .ok_or_else(|| "未找到 segatools.ini".to_owned())?;
-        let bytes =
-            fs::read(&segatools_path).map_err(|err| format!("读取 segatools.ini 失败：{err}"))?;
-        let text = match String::from_utf8(bytes) {
-            Ok(s) => s,
-            Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
-        };
-        let loaded = LoadedConfig::from_segatools_ini(target_dir, &text);
+    if let Some(result) = load_segatools_if_no_config(target_dir) {
+        let loaded = result?;
         // 即使缺少有效 Keychip 也要先安全落盘，避免随后移走 segatools.ini 导致配置丢失
         loaded
             .write_rendered_atomic()
@@ -194,7 +185,24 @@ fn relocate_self(src_exe: &Path, target_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn backup_segatools_files(target_dir: &Path) -> Result<String, String> {
+/// 若目录内无 `AppleChu.toml` 但存在 `segatools.ini`，读取并返回差量迁移后的配置。
+pub(crate) fn load_segatools_if_no_config(dir: &Path) -> Option<Result<LoadedConfig, String>> {
+    if find_child_ci(dir, CONFIG_FILENAME).is_some_and(|p| p.is_file()) {
+        return None;
+    }
+    let segatools_path = find_child_ci(dir, SEGATOOLS_FILENAME).filter(|p| p.is_file())?;
+    let bytes = match fs::read(&segatools_path) {
+        Ok(b) => b,
+        Err(err) => return Some(Err(format!("读取 segatools.ini 失败：{err}"))),
+    };
+    let text = match String::from_utf8(bytes) {
+        Ok(s) => s,
+        Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
+    };
+    Some(Ok(LoadedConfig::from_segatools_ini(dir, &text)))
+}
+
+pub(crate) fn backup_segatools_files(target_dir: &Path) -> Result<String, String> {
     let (backup_dir, backup_name) = create_unique_backup_dir(target_dir)?;
 
     move_matching_files(target_dir, &backup_dir, is_segatools_legacy_file, false)?;
