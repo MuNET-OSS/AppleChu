@@ -1,8 +1,6 @@
 use std::fs;
 
 use crate::config::Config;
-use crate::patches::free_play::FreePlayConfig;
-use crate::system_config::SystemConfig;
 use crate::util::api::Api;
 
 const SYSFILE_NAME: &str = "sysfile.dat";
@@ -15,8 +13,7 @@ const DIP_MIRROR: usize = 0x5800;
 const CREDIT_FREEPLAY_OFFSET: usize = 10;
 const DIP_SWITCH_OFFSET: usize = 8;
 
-#[applechu_macros::config_section(stage = Platform, order = 100)]
-pub(crate) fn init(api: &Api, config: &Config, system: &SystemConfig) {
+pub fn init(api: &Api, config: &Config) {
     let Some(mut path) = crate::platform::vfs::resolve_path(&format!("E:\\{SYSFILE_NAME}")) else {
         return;
     };
@@ -33,10 +30,8 @@ pub(crate) fn init(api: &Api, config: &Config, system: &SystemConfig) {
             .log_warn("sysfile.dat has an unexpected size; system settings were not written");
     }
 
-    let freeplay = config
-        .section::<FreePlayConfig>()
-        .is_some_and(|config| config.enabled);
-    let dipsw = system.dipsw();
+    let freeplay = config.gameplay.free_play;
+    let dipsw = crate::system_config::dipsw(config);
     let dip_switches = dipsw_bits(dipsw);
     api.log_info(&format!(
         "System: Delivery Server: {}",

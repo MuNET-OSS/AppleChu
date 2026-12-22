@@ -166,19 +166,14 @@ try {
     }
 
     $hostTriple = Get-RustHostTriple
-    $exampleSource = [System.IO.Path]::Combine($target, 'i686-pc-windows-msvc', 'release', $exampleName)
-    & cargo run --package applechu-schema --bin verify_pe --target $hostTriple -- `
-        (Join-Path $target 'winhttp.dll') $exampleSource
+    & cargo run --package applechu-config --bin applechu-config-gen --target $hostTriple -- $target
     if ($LASTEXITCODE -ne 0) {
         throw "示例配置生成失败，退出代码：$LASTEXITCODE"
     }
     $exampleDestination = Join-Path $target $exampleName
-    Copy-Item -LiteralPath $exampleSource -Destination $exampleDestination -Force
-    Write-Host "已复制到 $exampleDestination"
-    $fullSource = [System.IO.Path]::Combine($target, 'i686-pc-windows-msvc', 'release', $fullName)
     $fullDestination = Join-Path $target $fullName
-    Copy-Item -LiteralPath $fullSource -Destination $fullDestination -Force
-    Write-Host "已复制到 $fullDestination"
+    Write-Host "已生成 $exampleDestination"
+    Write-Host "已生成 $fullDestination"
 
     if ($Deploy) {
         $deployDirectory = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Deploy)

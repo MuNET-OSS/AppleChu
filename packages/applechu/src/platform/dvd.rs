@@ -7,20 +7,7 @@ type QueryDosDeviceWFn = unsafe extern "system" fn(*const u16, *mut u16, u32) ->
 
 static mut ORIG_QUERY_DOS_DEVICE_W: *const () = ptr::null();
 
-crate::config_section! {
-    pub(crate) struct DvdConfig => DVD_CONFIG_SECTION {
-        section: "DVD",
-        order: 930,
-        default_on: true,
-        always_enabled: false,
-        hidden: true,
-        comment: "DVD 路径模拟",
-        fields: {}
-    }
-}
-
-#[applechu_macros::config_section(stage = PlatformCore, order = 5)]
-pub(crate) fn init(api: &Api, _config: &DvdConfig) {
+pub fn init(api: &Api) {
     unsafe {
         let symbols = [HookSymbol {
             name: "QueryDosDeviceW",

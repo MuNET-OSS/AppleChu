@@ -103,7 +103,6 @@ struct SerialQueueSize {
     out_size: u32,
 }
 
-#[applechu_macros::config_section(stage = PlatformCore, order = 30)]
 pub fn init(api: &Api) {
     unsafe {
         let symbols = serial_symbols();

@@ -21,6 +21,7 @@ use std::sync::{Mutex, OnceLock};
 
 use once_cell::sync::Lazy;
 
+use crate::config::UnlockerConfig;
 use crate::iohook::{self, Irp, IrpOp};
 use crate::platform::winapi;
 use crate::util::api::Api;
@@ -49,48 +50,6 @@ const FILE_CURRENT: u32 = 1;
 const FILE_END: u32 = 2;
 
 // ---------------------------------------------------------------------------
-// 配置
-// ---------------------------------------------------------------------------
-
-crate::config_section! {
-    pub(crate) struct UnlockerConfig => UNLOCKER_CONFIG_SECTION {
-        section: "Unlocker",
-        order: 200,
-        default_on: false,
-        always_enabled: false,
-        hidden: false,
-        group: "gameplay",
-        community: true,
-        comment: "解锁游戏内容",
-        fields: {
-            pub unlock_chara: bool = true,
-            comment: "解锁角色";
-
-            pub unlock_music: bool = true,
-            comment: "解锁乐曲";
-
-            pub unlock_nameplate: bool = true,
-            key: "unlockNamePlate",
-            comment: "解锁姓名框";
-
-            pub unlock_systemvoice: bool = true,
-            key: "unlockSystemVoice",
-            comment: "解锁系统语音";
-
-            pub unlock_event: bool = false,
-            comment: "解锁 Event";
-
-            pub unlock_mapicon: bool = true,
-            key: "unlockMapIcon",
-            comment: "解锁跑图小人";
-
-            pub unlock_trophy: bool = true,
-            comment: "解锁称号";
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
 // 解锁规则
 // ---------------------------------------------------------------------------
 
@@ -114,49 +73,49 @@ const RULES: &[UnlockRule] = &[
         label: "character",
         tag: "defaultHave",
         value: "true",
-        enabled: |config| config.unlock_chara,
+        enabled: |config| config.chara,
     },
     UnlockRule {
         filename: "Music.xml",
         label: "music",
         tag: "firstLock",
         value: "false",
-        enabled: |config| config.unlock_music,
+        enabled: |config| config.music,
     },
     UnlockRule {
         filename: "NamePlate.xml",
         label: "nameplate",
         tag: "defaultHave",
         value: "true",
-        enabled: |config| config.unlock_nameplate,
+        enabled: |config| config.nameplate,
     },
     UnlockRule {
         filename: "SystemVoice.xml",
         label: "system voice",
         tag: "defaultHave",
         value: "true",
-        enabled: |config| config.unlock_systemvoice,
+        enabled: |config| config.system_voice,
     },
     UnlockRule {
         filename: "Event.xml",
         label: "event",
         tag: "alwaysOpen",
         value: "true",
-        enabled: |config| config.unlock_event,
+        enabled: |config| config.event,
     },
     UnlockRule {
         filename: "MapIcon.xml",
         label: "map icon",
         tag: "defaultHave",
         value: "true",
-        enabled: |config| config.unlock_mapicon,
+        enabled: |config| config.map_icon,
     },
     UnlockRule {
         filename: "Trophy.xml",
         label: "trophy",
         tag: "defaultHave",
         value: "true",
-        enabled: |config| config.unlock_trophy,
+        enabled: |config| config.trophy,
     },
 ];
 
@@ -321,10 +280,6 @@ unsafe extern "system" fn hooked_get_file_size_ex(handle: usize, size: *mut i64)
 // 初始化
 // ---------------------------------------------------------------------------
 
-// stage = IoHook：本模块依赖 iohook 的 CreateFile/ReadFile 责任链，
-// 与设备仿真无关。order 必须大于 iohook::init_all（order = 10），
-// 否则 push_handler 会在钩子安装前执行。
-#[applechu_macros::config_section(stage = IoHook, order = 20)]
 pub fn init(api: &Api, config: &UnlockerConfig) {
     let enabled: Vec<&str> = RULES
         .iter()
@@ -905,7 +860,7 @@ mod tests {
     #[test]
     fn respects_disabled_rule() {
         let config = UnlockerConfig {
-            unlock_chara: false,
+            chara: false,
             ..UnlockerConfig::default()
         };
         assert_eq!(find_rule(&config, "Chara.xml"), None);

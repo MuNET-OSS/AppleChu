@@ -2,10 +2,11 @@ use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
+use applechu_config::AdvancedHardwareConfig;
+
 use crate::config::Config;
 use crate::iohook::uart;
 use crate::iohook::{self, Irp, IrpOp};
-use crate::util::api::Api;
 
 const SYNC: u8 = 0xE0;
 const ESC: u8 = 0xD0;
@@ -38,45 +39,6 @@ const CMD_FW_UPDATE: u8 = 0xFE;
 // 所有架构都使用共享、重叠串口句柄
 const EMULATED_OPEN_SHARE: u32 = 3; // FILE_SHARE_READ | FILE_SHARE_WRITE
 const EMULATED_OPEN_FLAGS: u32 = 0x4000_0000; // FILE_FLAG_OVERLAPPED
-
-crate::config_section! {
-    pub(crate) struct Led15093SectionConfig => LED_15093_CONFIG_SECTION {
-        section: "Led15093",
-        order: 100,
-        default_on: true,
-        always_enabled: false,
-        hidden: false,
-        group: "io",
-        comment: "15093 LED 控制板模拟",
-        fields: {
-            pub port0: u32 = 0,
-            advanced: true,
-            comment: "第一块控制板串口号；0 表示按机台模式选择";
-            pub port1: u32 = 0,
-            advanced: true,
-            comment: "第二块控制板串口号；0 表示按机台模式选择";
-            pub board_number: String = String::from("15093-06"),
-            advanced: true,
-            comment: "控制板型号";
-            pub chip_number: String = String::from("6710 "),
-            advanced: true,
-            comment: "应用固件芯片型号";
-            pub boot_chip_number: String = String::from("6709 "),
-            advanced: true,
-            comment: "引导固件芯片型号";
-            pub fw_ver: u8 = 0x90,
-            advanced: true,
-            comment: "固件版本";
-            pub fw_sum: u16 = 0xADF7,
-            advanced: true,
-            comment: "固件校验和";
-            pub high_baudrate: bool = false,
-            key: "highBaud",
-            advanced: true,
-            comment: "使用高波特率";
-        }
-    }
-}
 
 #[derive(Clone)]
 struct Led15093Config {
@@ -342,20 +304,20 @@ impl Led15093Device {
     }
 }
 
-#[applechu_macros::config_section(stage = Device, order = 50)]
-pub fn init(_api: &Api, config: &Config, section: &Led15093SectionConfig) {
+pub fn init(config: &Config) {
+    let section = &config.advanced.hardware;
     let is_sp = crate::system_config::is_sp_mode(config);
     let defaults = if is_sp { [20, 21] } else { [2, 3] };
     let ports = [
-        if section.port0 == 0 {
+        if section.led_port0 == 0 {
             defaults[0]
         } else {
-            section.port0
+            section.led_port0
         },
-        if section.port1 == 0 {
+        if section.led_port1 == 0 {
             defaults[1]
         } else {
-            section.port1
+            section.led_port1
         },
     ];
 
@@ -523,14 +485,14 @@ unsafe fn open_board_index(irp: &Irp) -> Option<usize> {
 }
 
 impl Led15093Config {
-    fn from_section(config: &Led15093SectionConfig) -> Self {
+    fn from_section(config: &AdvancedHardwareConfig) -> Self {
         Self {
-            board_number: fixed_ascii(&config.board_number),
-            chip_number: fixed_ascii(&config.chip_number),
-            boot_chip_number: fixed_ascii(&config.boot_chip_number),
-            fw_ver: config.fw_ver,
-            fw_sum: config.fw_sum,
-            high_baudrate: config.high_baudrate,
+            board_number: fixed_ascii(&config.led_board_number),
+            chip_number: fixed_ascii(&config.led_chip_number),
+            boot_chip_number: fixed_ascii(&config.led_boot_chip_number),
+            fw_ver: config.led_fw_ver,
+            fw_sum: config.led_fw_sum,
+            high_baudrate: config.led_high_baud,
         }
     }
 }

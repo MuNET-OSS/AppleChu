@@ -25,7 +25,6 @@ use windows_sys::Win32::Networking::WinSock::{
 use windows_sys::Win32::System::Threading::SetEvent;
 
 use crate::nusec::{parse_ipv4, subnet_from_config};
-use applechu::amdaemon::{KeychipConfig, NetEnvConfig};
 use applechu::config::Config;
 use applechu::iohook::hook_table::{
     hook_table_apply, hook_table_apply_ordinals, null_module, HookSymbol, OrdinalHookSymbol,
@@ -84,18 +83,15 @@ static mut ORIG_GET_IF_TABLE_PTR: *const () = ptr::null();
 static mut ORIG_ICMP_SEND_ECHO_2_PTR: *const () = ptr::null();
 static mut ORIG_SEND_TO_PTR: *const () = ptr::null();
 
-#[applechu_macros::config_section(stage = Platform, order = 60)]
-pub fn init(api: &Api, config: &Config, section: &NetEnvConfig) {
-    let Some(keychip) = config.section::<KeychipConfig>() else {
-        return;
-    };
-    let subnet = subnet_from_config(&keychip);
+pub fn init(api: &Api, config: &Config) {
+    let subnet = subnet_from_config(config);
+    let p = &config.advanced.platform;
     let network = Network {
         subnet,
-        broadcast: parse_ipv4(&section.broadcast).unwrap_or(0xFFFF_FFFF),
-        interface: subnet | (section.addr_suffix & 0xFF),
-        router: subnet | (section.router_suffix & 0xFF),
-        mac: parse_mac(&section.mac_addr).unwrap_or([1, 2, 3, 4, 5, 6]),
+        broadcast: parse_ipv4(&p.net_env_broadcast).unwrap_or(0xFFFF_FFFF),
+        interface: subnet | (p.net_env_addr_suffix & 0xFF),
+        router: subnet | (p.net_env_router_suffix & 0xFF),
+        mac: parse_mac(&p.net_env_mac_addr).unwrap_or([1, 2, 3, 4, 5, 6]),
     };
     let _ = NETWORK.set(network.clone());
 

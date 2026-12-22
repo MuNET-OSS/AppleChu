@@ -4,7 +4,7 @@ use std::io::Read;
 use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::Mutex;
 
-use applechu::amdaemon::KeychipConfig;
+use applechu::config::Config;
 use applechu::iohook::{self, Irp, IrpOp};
 use applechu::platform::reg_hook::{self, RegValue, HKEY_LOCAL_MACHINE};
 use applechu::util::api::Api;
@@ -60,18 +60,18 @@ struct NusecState {
     billing_pub: String,
 }
 
-#[applechu_macros::config_section(stage = Platform, order = 70)]
-pub fn init(api: &Api, config: &KeychipConfig) {
-    let keychip = fixed_ascii::<16>(&config.keychip_id);
-    let game_id = fixed_ascii::<4>(if config.game_id.is_empty() {
+pub fn init(api: &Api, config: &Config) {
+    let kc = &config.advanced.keychip;
+    let keychip = fixed_ascii::<16>(&config.server.keychip);
+    let game_id = fixed_ascii::<4>(if config.server.game_id.is_empty() {
         "SDHD"
     } else {
-        &config.game_id
+        &config.server.game_id
     });
-    let platform_id = fixed_ascii::<4>(if config.platform_id.is_empty() {
+    let platform_id = fixed_ascii::<4>(if kc.platform_id.is_empty() {
         "ACA1"
     } else {
-        &config.platform_id
+        &kc.platform_id
     });
     reg_hook::push_key(
         HKEY_LOCAL_MACHINE,
@@ -87,22 +87,22 @@ pub fn init(api: &Api, config: &KeychipConfig) {
                     .map_or(0, u32::from),
             ),
             RegValue::binary("platformId", platform_id[..3].to_vec()),
-            RegValue::dword("region", config.region),
-            RegValue::binary("serverIpIpv4", subnet_bytes(&config.subnet)),
+            RegValue::dword("region", kc.region),
+            RegValue::binary("serverIpIpv4", subnet_bytes(&kc.subnet)),
             RegValue::binary("serverIpIpv6", [0; 16]),
-            RegValue::dword("systemFlag", config.system_flag),
+            RegValue::dword("systemFlag", kc.system_flag),
         ],
     );
 
     if let Ok(mut state) = STATE.lock() {
-        state.nearfull = (config.billing_type << 16) + 512;
+        state.nearfull = (kc.billing_type << 16) + 512;
         state.play_count = 0;
         state.play_limit = 1024;
         state.trace_head = 0;
         state.trace_tail = 0;
         state.trace_log = vec![[0; TRACE_LOG_RECORD_SIZE]; TRACE_LOG_CAPACITY as usize];
-        state.billing_ca = config.billing_ca.clone();
-        state.billing_pub = config.billing_pub.clone();
+        state.billing_ca = kc.billing_ca.clone();
+        state.billing_pub = kc.billing_pub.clone();
     }
     unsafe {
         let Some(fd) = iohook::open_nul_fd() else {
@@ -116,8 +116,8 @@ pub fn init(api: &Api, config: &KeychipConfig) {
     api.log_info("Keychip emulator ready");
 }
 
-pub(crate) fn subnet_from_config(config: &KeychipConfig) -> u32 {
-    parse_ipv4(&config.subnet).unwrap_or(0xC0A8_6400) & 0xFFFF_FF00
+pub(crate) fn subnet_from_config(config: &Config) -> u32 {
+    parse_ipv4(&config.advanced.keychip.subnet).unwrap_or(0xC0A8_6400) & 0xFFFF_FF00
 }
 
 fn subnet_bytes(value: &str) -> [u8; 4] {

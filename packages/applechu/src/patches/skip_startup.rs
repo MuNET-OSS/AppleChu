@@ -2,23 +2,8 @@ use crate::config::Config;
 use crate::patch_engine::{apply_patch, PatchVariant, VersionedPatch};
 use crate::util::memory::PatchMemory;
 
-crate::config_section! {
-    pub(crate) struct SkipStartupConfig => SKIP_STARTUP_CONFIG_SECTION {
-        section: "SkipStartup",
-        order: 150,
-        default_on: false,
-        always_enabled: false,
-        hidden: false,
-        comment: "跳过启动画面",
-        fields: {}
-    }
-}
-
 pub(crate) fn apply_early<M: PatchMemory>(api: &M, config: &Config) {
-    if !config
-        .section::<SkipStartupConfig>()
-        .is_some_and(|config| config.enabled)
-    {
+    if !config.gameplay.skip_startup {
         return;
     }
     apply_patch(

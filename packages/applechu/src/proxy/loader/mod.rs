@@ -47,10 +47,7 @@ pub unsafe fn load_mods() {
         None => return,
     };
     let config = Config::global(&base_dir);
-    let enable_console = config
-        .section::<crate::system_config::SystemConfig>()
-        .filter(|config| config.enabled)
-        .is_none_or(|config| config.enable_console);
+    let enable_console = config.advanced.enable_console;
     console::init(&mut state, enable_console);
 
     state.base_dir = base_dir.clone();

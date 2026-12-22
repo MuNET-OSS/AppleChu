@@ -1,5 +1,4 @@
 use crate::config::Config;
-use crate::patches::free_play::FreePlayConfig;
 use crate::util::memory::PatchMemory;
 use crate::util::memory::{patch_bytes, PatchResult};
 use crate::util::pattern;
@@ -8,14 +7,12 @@ const FREE_PLAY_TEXT_EXPECTED: &[u8] = b"FREE PLAY";
 const MAX_CUSTOM_TEXT_LEN: usize = u8::MAX as usize;
 
 pub(crate) fn apply_early<M: PatchMemory>(api: &M, config: &Config) {
-    let Some(config) = config
-        .section::<FreePlayConfig>()
-        .filter(|config| config.enabled)
-    else {
+    if !config.gameplay.free_play {
+        return;
+    }
+    let Some(custom_text) = config.gameplay.free_play_text.as_deref() else {
         return;
     };
-
-    let custom_text = &config.custom_text;
     if custom_text.is_empty() {
         return;
     }

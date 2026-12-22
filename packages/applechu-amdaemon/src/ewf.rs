@@ -57,7 +57,6 @@ struct Stat64I32 {
     bytes: [u8; 32],
 }
 
-#[applechu_macros::config_section(stage = Platform, order = 120)]
 pub fn init(api: &Api) {
     unsafe {
         iohook::push_handler(handle_irp);

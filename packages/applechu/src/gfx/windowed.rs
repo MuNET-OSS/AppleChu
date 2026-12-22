@@ -1,11 +1,11 @@
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use crate::gfx::WindowConfig;
 #[cfg(target_arch = "x86")]
 use crate::proxy::set_windowed_mode;
 use crate::util::api::Api;
 use crate::util::iat_hook::hook_iat_all_modules;
+use applechu_config::DisplayConfig;
 
 const WS_BORDER: u32 = 0x0080_0000;
 const WS_CAPTION: u32 = 0x00C0_0000;
@@ -50,8 +50,7 @@ extern "system" {
     fn AdjustWindowRect(rect: *mut Rect, style: u32, menu: i32) -> i32;
 }
 
-#[applechu_macros::config_section(stage = Graphics, order = 10)]
-pub fn init(api: &Api, config: &WindowConfig) {
+pub fn init(api: &Api, config: &DisplayConfig) {
     #[cfg(target_arch = "x86")]
     set_windowed_mode(config.windowed);
     if !config.windowed {

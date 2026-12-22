@@ -170,11 +170,65 @@ fn initialize_hooks() -> Result<(), String> {
     pin_dll("D3DCompiler_43.dll");
     pin_dll("dbghelp.dll");
     crate::command_line::prepare(&base_dir);
-    winhttp::amdaemon::initialize(
-        &base_dir,
-        crate::console::standalone_logger,
-        AMDAEMON_MODULE_ORDER,
-    )?;
+    let (api, config) =
+        winhttp::amdaemon::initialize(&base_dir, crate::console::standalone_logger)?;
+    let p = &config.advanced.platform;
+
+    // PlatformCore
+    winhttp::module_registry::init_amdaemon_common_platform_core(api, config);
+
+    // Platform
+    if p.hook_platform && p.hook_platform_modules {
+        if config.advanced.amvideo {
+            winhttp::platform::amvideo::init(api);
+        }
+        if config.advanced.clock {
+            winhttp::platform::clock::init(api, p);
+        }
+        if config.advanced.dns.enable {
+            crate::dns::init(api, config);
+        }
+        crate::hwmon::init(api);
+        crate::hwreset::init(api);
+        if config.advanced.misc {
+            winhttp::platform::misc::init(api, p);
+        }
+        if config.advanced.net_env {
+            crate::netenv::init(api, config);
+        }
+        if config.advanced.keychip.enable {
+            crate::nusec::init(api, config);
+        }
+        if config.advanced.pcbid {
+            winhttp::platform::pcbid::init(api, &config.advanced.pcbid_serial)?;
+        }
+        if config.advanced.vfs {
+            winhttp::platform::vfs::init(api, config);
+        }
+        if config.advanced.epay {
+            crate::epay::init(api, p.epay_hook);
+        }
+        winhttp::platform::system::init(api, config);
+        crate::openssl::init(api, p.openssl_force_legacy_sha);
+        crate::ewf::init(api);
+    }
+
+    // IoHook
+    if p.hook_platform && p.hook_iohook {
+        winhttp::iohook::init_all(api);
+    }
+
+    // Devices
+    winhttp::module_registry::init_amdaemon_common_devices(api, config)?;
+
+    winhttp::module_registry::log_disabled_diagnostics(
+        api,
+        p.hook_platform,
+        p.hook_platform_modules,
+        p.hook_iohook,
+        p.hook_devices,
+    );
+
     crate::amvideo_loader::install();
     if winhttp::amdaemon::crash_handler_enabled(&base_dir) {
         unsafe { crate::exit_trace::install() };
@@ -182,35 +236,6 @@ fn initialize_hooks() -> Result<(), String> {
     crate::console::info("AM Daemon compatibility initialization completed");
     Ok(())
 }
-
-// 模块顺序必须满足平台、网络和硬件模拟之间的初始化依赖
-const AMDAEMON_MODULE_ORDER: &[&str] = &[
-    "platform::dvd::init",
-    "iohook::proc_addr::init",
-    "platform::reg_hook::init",
-    "iohook::init_core",
-    "iohook::serial::init",
-    "platform::amvideo::init",
-    "platform::clock::init",
-    "::dns::init",
-    "::hwmon::init",
-    "platform::misc::init",
-    "::netenv::init",
-    "::nusec::init",
-    "platform::pcbid::init",
-    "platform::vfs::init",
-    "::epay::init",
-    "platform::system::init",
-    "::openssl::init",
-    "::ewf::init",
-    "iohook::init_all",
-    "chuniio::init",
-    "io4::init",
-    "slider::init",
-    "vfd::init",
-    "led::init",
-    "aime::init",
-];
 
 fn pin_dll(name: &str) {
     let mut wide = name.encode_utf16().collect::<Vec<_>>();

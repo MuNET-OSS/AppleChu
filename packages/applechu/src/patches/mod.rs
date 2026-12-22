@@ -9,7 +9,6 @@ pub mod release_tag;
 pub mod skip_map_anim;
 pub mod skip_startup;
 pub mod timers;
-pub mod unlock_120fps;
 pub mod unlock_all_difficulty;
 pub mod unlock_tracks;
 
@@ -27,7 +26,6 @@ pub fn apply_pre_tls<M: PatchMemory>(memory: &M, config: &Config) {
     skip_map_anim::apply_early(memory, config);
     unlock_tracks::apply_early(memory, config);
     unlock_all_difficulty::apply_early(memory, config);
-    unlock_120fps::apply_early(memory, config);
     bypass::apply_early(memory, config);
     audio::apply_early(memory, config);
     custom_freeplay::apply_early(memory, config);

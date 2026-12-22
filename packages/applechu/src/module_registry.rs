@@ -1,113 +1,116 @@
-use std::fmt::Display;
-use std::sync::Mutex;
-
-use linkme::distributed_slice;
+//! 显式模块初始化调度，保证初始化顺序清晰可控。
 
 use crate::config::Config;
-use crate::system_config::HookModeConfig;
 use crate::util::api::Api;
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub enum InitStage {
-    Graphics,
-    PlatformCore,
-    Platform,
-    IoHook,
-    Device,
-    Late,
-}
+#[cfg(target_arch = "x86")]
+pub fn init_game(api: &Api, config: &Config) {
+    let p = &config.advanced.platform;
+    let platform = p.hook_platform;
+    let platform_modules = p.hook_platform_modules;
+    let iohook_enabled = p.hook_iohook;
+    let devices = p.hook_devices;
 
-pub struct ModuleDescriptor {
-    pub name: &'static str,
-    pub stage: InitStage,
-    pub order: u16,
-    pub enabled: fn(&Config) -> bool,
-    pub init: fn(&Api, &Config) -> Result<(), String>,
-    pub shutdown: Option<fn()>,
-}
+    // Graphics
+    crate::gfx::windowed::init(api, &config.display);
+    crate::gfx::monitor::init(api, &config.display);
 
-#[distributed_slice]
-pub static MODULES: [ModuleDescriptor];
-
-static INITIALIZED: Mutex<Vec<&'static ModuleDescriptor>> = Mutex::new(Vec::new());
-
-// 初始化顺序必须满足平台基础设施、设备通信和硬件模拟之间的依赖
-// proc_addr、reg_hook 和 iohook 是 Rust 公共实现拆出的基础设施，不属于额外功能
-pub trait ModuleInitResult {
-    fn into_module_result(self) -> Result<(), String>;
-}
-
-impl ModuleInitResult for () {
-    fn into_module_result(self) -> Result<(), String> {
-        Ok(())
-    }
-}
-
-impl<E: Display> ModuleInitResult for Result<(), E> {
-    fn into_module_result(self) -> Result<(), String> {
-        self.map_err(|error| error.to_string())
-    }
-}
-
-pub fn normalize_init_result<T: ModuleInitResult>(value: T) -> Result<(), String> {
-    value.into_module_result()
-}
-
-pub fn registered_modules() -> Vec<&'static ModuleDescriptor> {
-    let mut modules = MODULES.iter().collect::<Vec<_>>();
-    modules.sort_by_key(|module| (module.stage, module.order, module.name));
-    modules
-}
-
-pub fn init_all(api: &Api, config: &Config) {
-    init_matching(api, config, |_| true, false);
-}
-
-/// 按 AM Daemon 对应的固定顺序初始化调用方提供的模块
-pub fn init_ordered(api: &Api, config: &Config, order: &[&str]) {
-    let modules = registered_modules();
-    for suffix in order {
-        let Some(module) = modules
-            .iter()
-            .copied()
-            .find(|module| module.name.ends_with(suffix))
-        else {
-            api.log_error(&format!("Required AM Daemon module is missing: {suffix}"));
-            unsafe { windows_sys::Win32::System::Threading::ExitProcess(1) };
-        };
-        if !(module.enabled)(config) {
-            continue;
+    // PlatformCore
+    if platform {
+        if config.advanced.dvd {
+            crate::platform::dvd::init(api);
         }
-        init_module(api, config, module, true);
+        crate::iohook::proc_addr::init(api);
+        crate::platform::reg_hook::init(api);
+        crate::iohook::init_core(api);
+        crate::iohook::serial::init(api);
     }
+
+    // Platform
+    if platform && platform_modules {
+        if config.advanced.amvideo {
+            crate::platform::amvideo::init(api);
+        }
+        if config.advanced.clock {
+            crate::platform::clock::init(api, &config.advanced.platform);
+        }
+        if config.advanced.misc {
+            crate::platform::misc::init(api, &config.advanced.platform);
+        }
+        if config.advanced.pcbid {
+            if let Err(error) = crate::platform::pcbid::init(api, &config.advanced.pcbid_serial) {
+                api.log_error(&format!("Module platform::pcbid::init failed: {error}"));
+            }
+        }
+        if config.advanced.vfs {
+            crate::platform::vfs::init(api, config);
+        }
+        crate::platform::system::init(api, config);
+    }
+
+    // IoHook
+    if platform && iohook_enabled {
+        crate::iohook::init_all(api);
+        if config.unlocker.enable {
+            crate::unlocker::init(api, &config.unlocker);
+        }
+    }
+
+    // Device
+    if devices {
+        crate::chuniio::init(api, config);
+        if config.effective_io4() {
+            if let Err(error) = crate::io4::init(api, config) {
+                api.log_error(&format!("Module io4::init failed: {error}"));
+            }
+        }
+        if config.effective_slider() {
+            crate::slider::init();
+        }
+        if config.effective_vfd() {
+            crate::vfd::init(api, config);
+        }
+        if config.effective_led15093() {
+            crate::led::init(config);
+        }
+    }
+
+    // Late
+    crate::national_match::init(api);
+    if let Some(hotkey) = config.gameplay.autoplay_key {
+        crate::autoplay::init_all(api, hotkey);
+    }
+    if config.display.dpi_aware {
+        crate::ux::dpi_aware::init(api);
+    }
+    crate::d3d9::init_all(api, config);
+    if let Err(error) = crate::gameplay::init(api, config) {
+        api.log_error(&format!("Module gameplay::init failed: {error}"));
+    }
+
+    log_disabled_diagnostics(api, platform, platform_modules, iohook_enabled, devices);
 }
 
-fn init_matching(api: &Api, config: &Config, include_stage: fn(InitStage) -> bool, fatal: bool) {
-    let hook_mode = config.section::<HookModeConfig>();
-    let platform = hook_mode.as_ref().is_none_or(|config| config.platform);
-    let platform_modules = hook_mode
-        .as_ref()
-        .is_none_or(|config| config.platform_modules);
-    let iohook = hook_mode.as_ref().is_none_or(|config| config.iohook);
-    let devices = hook_mode.as_ref().is_none_or(|config| config.devices);
+pub fn shutdown_all() {
+    #[cfg(target_arch = "x86")]
+    crate::gameplay::shutdown_all();
+    crate::autoplay::shutdown_all();
+}
 
-    for module in registered_modules() {
-        if !include_stage(module.stage)
-            || !stage_enabled(module.stage, platform, platform_modules, iohook, devices)
-            || !(module.enabled)(config)
-        {
-            continue;
-        }
-        init_module(api, config, module, fatal);
-    }
-
+pub fn log_disabled_diagnostics(
+    api: &Api,
+    platform: bool,
+    platform_modules: bool,
+    iohook_enabled: bool,
+    devices: bool,
+) {
     if !platform {
         api.log_info("Platform compatibility disabled by diagnostics config");
     } else {
         if !platform_modules {
             api.log_info("Platform modules disabled by diagnostics config");
         }
-        if !iohook {
+        if !iohook_enabled {
             api.log_info("Device I/O compatibility disabled by diagnostics config");
         }
     }
@@ -116,50 +119,107 @@ fn init_matching(api: &Api, config: &Config, include_stage: fn(InitStage) -> boo
     }
 }
 
-fn init_module(api: &Api, config: &Config, module: &'static ModuleDescriptor, fatal: bool) {
-    if let Err(error) = (module.init)(api, config) {
-        api.log_error(&format!(
-            "Module {} failed to initialize: {error}",
-            module.name
-        ));
-        if fatal {
-            unsafe { windows_sys::Win32::System::Threading::ExitProcess(1) };
-        }
+/// 供 AM Daemon 侧显式调用公共初始化模块（失败返回错误供 AM Daemon 终止进程）。
+pub fn init_amdaemon_common_platform_core(api: &Api, config: &Config) {
+    if !config.advanced.platform.hook_platform {
         return;
     }
-    if module.shutdown.is_some() {
-        if let Ok(mut initialized) = INITIALIZED.lock() {
-            initialized.push(module);
-        }
+    if config.advanced.dvd {
+        crate::platform::dvd::init(api);
     }
+    crate::iohook::proc_addr::init(api);
+    crate::platform::reg_hook::init(api);
+    crate::iohook::init_core(api);
+    crate::iohook::serial::init(api);
 }
 
-pub(crate) fn shutdown_all() {
-    let modules = match INITIALIZED.lock() {
-        Ok(mut modules) => std::mem::take(&mut *modules),
-        Err(_) => return,
-    };
-    for module in modules.into_iter().rev() {
-        if let Some(shutdown) = module.shutdown {
-            shutdown();
-        }
+pub fn init_amdaemon_common_devices(api: &Api, config: &Config) -> Result<(), String> {
+    if !config.advanced.platform.hook_devices {
+        return Ok(());
     }
+    crate::chuniio::init(api, config);
+    if config.effective_io4() {
+        crate::io4::init(api, config)?;
+    }
+    if config.effective_slider() {
+        crate::slider::init();
+    }
+    if config.effective_vfd() {
+        crate::vfd::init(api, config);
+    }
+    if config.effective_led15093() {
+        crate::led::init(config);
+    }
+    #[cfg(target_arch = "x86_64")]
+    crate::aime::init(api, config);
+    Ok(())
 }
 
-fn stage_enabled(
-    stage: InitStage,
-    platform: bool,
-    platform_modules: bool,
-    iohook: bool,
-    devices: bool,
-) -> bool {
-    match stage {
-        InitStage::Graphics | InitStage::Late => true,
-        InitStage::PlatformCore => platform,
-        InitStage::Platform => platform && platform_modules,
-        InitStage::IoHook => platform && iohook,
-        InitStage::Device => devices,
+/// 生成显式初始化计划摘要，便于验证模块顺序与硬件自动推导门控。
+#[cfg(test)]
+pub(crate) fn planned_steps(config: &Config) -> Vec<&'static str> {
+    let p = &config.advanced.platform;
+    let mut steps = vec!["gfx::windowed", "gfx::monitor"];
+    if p.hook_platform {
+        if config.advanced.dvd {
+            steps.push("platform::dvd");
+        }
+        steps.extend([
+            "iohook::proc_addr",
+            "platform::reg_hook",
+            "iohook::init_core",
+            "iohook::serial",
+        ]);
     }
+    if p.hook_platform && p.hook_platform_modules {
+        if config.advanced.amvideo {
+            steps.push("platform::amvideo");
+        }
+        if config.advanced.clock {
+            steps.push("platform::clock");
+        }
+        if config.advanced.misc {
+            steps.push("platform::misc");
+        }
+        if config.advanced.pcbid {
+            steps.push("platform::pcbid");
+        }
+        if config.advanced.vfs {
+            steps.push("platform::vfs");
+        }
+        steps.push("platform::system");
+    }
+    if p.hook_platform && p.hook_iohook {
+        steps.push("iohook::init_all");
+        if config.unlocker.enable {
+            steps.push("unlocker");
+        }
+    }
+    if p.hook_devices {
+        steps.push("chuniio");
+        if config.effective_io4() {
+            steps.push("io4");
+        }
+        if config.effective_slider() {
+            steps.push("slider");
+        }
+        if config.effective_vfd() {
+            steps.push("vfd");
+        }
+        if config.effective_led15093() {
+            steps.push("led15093");
+        }
+    }
+    steps.push("national_match");
+    if config.gameplay.autoplay_key.is_some() {
+        steps.push("autoplay");
+    }
+    if config.display.dpi_aware {
+        steps.push("ux::dpi_aware");
+    }
+    steps.push("d3d9");
+    steps.push("gameplay");
+    steps
 }
 
 #[cfg(test)]

@@ -12,44 +12,14 @@ const STANDARD_CONFIG_ORDER: [&str; 6] = [
 
 pub const INHERIT_CONSOLE_ENV: &str = "APPLECHU_AMDAEMON_INHERIT_CONSOLE";
 
-crate::config_section! {
-    pub(crate) struct AmdaemonConfig => AMDAEMON_CONFIG_SECTION {
-        section: "Amdaemon",
-        order: 20,
-        default_on: true,
-        always_enabled: false,
-        hidden: false,
-        comment: "AM Daemon 自动启动及命令行管理",
-        fields: {
-            pub auto_start: bool = true,
-            comment: "游戏自动拉起 AM Daemon";
-            pub executable: String = String::from("amdaemon.exe"),
-            advanced: true,
-            comment: "AM Daemon 可执行文件名";
-            pub hide_window: bool = false,
-            comment: "手动启动 AM Daemon 时隐藏控制台窗口";
-            pub terminate_on_exit: bool = true,
-            advanced: true,
-            comment: "ChusanApp 退出时终止 AM Daemon";
-            pub append_config_args: bool = true,
-            advanced: true,
-            comment: "无完整 -c 参数时补充 JSON 配置";
-            pub config_files: Vec<String> = vec![CONFIG_FILE_PATTERN.to_owned()],
-            advanced: true,
-            schema_default: ["config_*.json"],
-            comment: "JSON 配置文件列表";
-        }
-    }
-}
-
 pub fn config_files(base_dir: &str) -> Vec<String> {
     let config = crate::config::Config::global(base_dir);
-    let configured = config
-        .section::<AmdaemonConfig>()
-        .filter(|section| section.enabled)
-        .map(|section| section.config_files.clone())
-        .unwrap_or_default();
-    resolve_config_files(std::path::Path::new(base_dir), &configured)
+    let configured = if config.advanced.amdaemon.enable {
+        config.advanced.amdaemon.config_files.as_slice()
+    } else {
+        &[]
+    };
+    resolve_config_files(std::path::Path::new(base_dir), configured)
 }
 
 fn resolve_config_files(base_dir: &std::path::Path, configured: &[String]) -> Vec<String> {
@@ -108,15 +78,13 @@ fn config_file_rank(name: &str) -> usize {
 }
 
 pub fn append_config_args(base_dir: &str) -> bool {
-    crate::config::Config::global(base_dir)
-        .section::<AmdaemonConfig>()
-        .is_some_and(|section| section.enabled && section.append_config_args)
+    let config = crate::config::Config::global(base_dir);
+    config.advanced.amdaemon.enable && config.advanced.amdaemon.append_config_args
 }
 
 pub fn hide_window(base_dir: &str) -> bool {
-    crate::config::Config::global(base_dir)
-        .section::<AmdaemonConfig>()
-        .is_some_and(|section| section.enabled && section.hide_window)
+    let config = crate::config::Config::global(base_dir);
+    config.advanced.amdaemon.enable && config.advanced.hide_amdaemon_window
 }
 
 pub unsafe fn install_command_line_hooks(

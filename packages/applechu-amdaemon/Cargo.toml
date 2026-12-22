@@ -10,8 +10,6 @@ crate-type = ["cdylib"]
 
 [dependencies]
 applechu = { path = "../applechu" }
-applechu-macros.workspace = true
-linkme.workspace = true
 once_cell.workspace = true
 windows-sys.workspace = true
 

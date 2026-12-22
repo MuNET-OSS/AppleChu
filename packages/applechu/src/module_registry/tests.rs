@@ -1,89 +1,81 @@
-use std::sync::atomic::{AtomicBool, Ordering};
-
 use crate::config::Config;
-use crate::util::api::Api;
 
-use super::{registered_modules, InitStage};
-
-static CALLED: AtomicBool = AtomicBool::new(false);
-
-crate::config_section! {
-    struct RegistryTestConfig => REGISTRY_TEST_CONFIG_SECTION {
-        section: "RegistryTest",
-        order: 999,
-        default_on: false,
-        always_enabled: false,
-        hidden: true,
-        comment: "模块注册测试",
-        fields: {}
-    }
-}
-
-#[applechu_macros::config_section(stage = Late, order = 999)]
-fn init(_api: &Api, _config: &RegistryTestConfig) {
-    CALLED.store(true, Ordering::Relaxed);
-}
+use super::planned_steps;
 
 #[test]
-fn config_section_attribute_registers_internal_module() {
-    // Given: init 只通过属性声明，配置默认关闭。
-    let config = Config::parse(".", "config_version = 1\n").expect("测试配置必须有效");
+fn default_keyboard_config_initializes_all_modules_in_order() {
+    let config = Config::parse(".", "ConfigVersion = 2\n").expect("默认 v2 配置必须有效");
+    let steps = planned_steps(&config);
 
-    // When: 中央模块注册表枚举链接期声明。
-    let module = registered_modules()
-        .into_iter()
-        .find(|module| module.name.ends_with("module_registry::tests::init"))
-        .expect("属性声明必须进入注册表");
-
-    // Then: 阶段、顺序和配置门控均由生成代码提供。
-    assert_eq!(module.stage, InitStage::Late);
-    assert_eq!(module.order, 999);
-    assert!(!(module.enabled)(&config));
-    assert!(!CALLED.load(Ordering::Relaxed));
-}
-
-#[test]
-fn built_in_modules_are_discovered_in_stage_order() {
-    let modules = registered_modules();
-    let expected = [
-        ("gfx::windowed::init", InitStage::Graphics, 10),
-        ("gfx::monitor::init", InitStage::Graphics, 20),
-        ("platform::dvd::init", InitStage::PlatformCore, 5),
-        ("iohook::proc_addr::init", InitStage::PlatformCore, 10),
-        ("platform::reg_hook::init", InitStage::PlatformCore, 20),
-        ("iohook::init_core", InitStage::PlatformCore, 25),
-        ("iohook::serial::init", InitStage::PlatformCore, 30),
-        ("platform::amvideo::init", InitStage::Platform, 10),
-        ("platform::clock::init", InitStage::Platform, 20),
-        ("platform::misc::init", InitStage::Platform, 50),
-        ("platform::pcbid::init", InitStage::Platform, 80),
-        ("platform::vfs::init", InitStage::Platform, 90),
-        ("platform::system::init", InitStage::Platform, 100),
-        ("iohook::init_all", InitStage::IoHook, 10),
-        ("chuniio::init", InitStage::Device, 10),
-        ("io4::init", InitStage::Device, 20),
-        ("slider::init", InitStage::Device, 30),
-        ("vfd::init", InitStage::Device, 40),
-        ("led::init", InitStage::Device, 50),
-        ("aime::init", InitStage::Device, 60),
-        ("national_match::init", InitStage::Late, 10),
-        ("autoplay::init_all", InitStage::Late, 20),
-        ("ux::dpi_aware::init", InitStage::Late, 30),
-        ("d3d9::init_all", InitStage::Late, 40),
+    let ordered = [
+        "gfx::windowed",
+        "gfx::monitor",
+        "platform::dvd",
+        "iohook::proc_addr",
+        "platform::reg_hook",
+        "iohook::init_core",
+        "iohook::serial",
+        "platform::amvideo",
+        "platform::clock",
+        "platform::misc",
+        "platform::pcbid",
+        "platform::vfs",
+        "platform::system",
+        "iohook::init_all",
+        "chuniio",
+        "io4",
+        "slider",
+        "vfd",
+        "led15093",
+        "national_match",
+        "d3d9",
+        "gameplay",
     ];
+    assert_eq!(steps, ordered);
+}
 
-    for (name, stage, order) in expected {
-        let module = modules
-            .iter()
-            .find(|module| module.name.ends_with(name))
-            .unwrap_or_else(|| panic!("模块未自动注册: {name}"));
-        assert_eq!(module.stage, stage, "模块阶段错误: {name}");
-        assert_eq!(module.order, order, "模块顺序错误: {name}");
-    }
+#[test]
+fn native_controller_skips_emulated_devices_and_respects_overrides() {
+    let config = Config::parse(
+        ".",
+        r#"
+ConfigVersion = 2
+[Cabinet]
+Controller = "native"
+[Advanced]
+Led15093 = true
+"#,
+    )
+    .expect("配置必须有效");
+    let steps = planned_steps(&config);
 
-    assert!(modules.windows(2).all(|modules| {
-        let left = modules[0];
-        let right = modules[1];
-        (left.stage, left.order, left.name) <= (right.stage, right.order, right.name)
-    }));
+    assert!(!steps.contains(&"io4"));
+    assert!(!steps.contains(&"slider"));
+    assert!(!steps.contains(&"vfd"));
+    assert!(steps.contains(&"led15093"));
+}
+
+#[test]
+fn optional_gameplay_and_hook_mode_gates_control_init_steps() {
+    let config = Config::parse(
+        ".",
+        r#"
+ConfigVersion = 2
+[Display]
+DpiAware = true
+[Gameplay]
+AutoplayKey = "Home"
+[Unlocker]
+Enable = true
+[Advanced.Platform]
+HookPlatformModules = false
+"#,
+    )
+    .expect("配置必须有效");
+    let steps = planned_steps(&config);
+
+    assert!(!steps.contains(&"platform::misc"));
+    assert!(steps.contains(&"unlocker"));
+    assert!(steps.contains(&"autoplay"));
+    assert!(steps.contains(&"ux::dpi_aware"));
 }

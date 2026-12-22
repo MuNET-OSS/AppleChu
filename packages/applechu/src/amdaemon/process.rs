@@ -1,5 +1,5 @@
 #[cfg(windows)]
-use super::launch::{config_files, AmdaemonConfig};
+use super::launch::config_files;
 #[cfg(windows)]
 use super::process_windows::{spawn_auto_started, AutoStartedChild};
 use crate::util::api::API;
@@ -17,16 +17,13 @@ static TERMINATE_AUTO_STARTED: AtomicBool = AtomicBool::new(false);
 #[cfg(windows)]
 pub fn auto_start(base_dir: &str) {
     let config = crate::config::Config::global(base_dir);
-    let Some(section) = config.section::<AmdaemonConfig>() else {
-        return;
-    };
-    if !section.enabled || !section.auto_start {
+    if !config.advanced.amdaemon.enable || !config.cabinet.auto_start_amdaemon {
         return;
     }
 
     let base_dir = std::path::Path::new(base_dir).to_owned();
-    let executable = section.executable.clone();
-    let terminate_on_exit = section.terminate_on_exit;
+    let executable = config.advanced.amdaemon.executable.clone();
+    let terminate_on_exit = config.advanced.amdaemon.terminate_on_exit;
     let config_files = config_files(base_dir.to_string_lossy().as_ref());
     if config_files.is_empty() {
         log_error("No AM Daemon config_*.json files were found");

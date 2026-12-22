@@ -1,7 +1,6 @@
 use std::ffi::{c_void, CStr};
 use std::sync::atomic::{AtomicPtr, Ordering};
 
-use applechu::config::Config;
 use applechu::iohook::{self, Irp, IrpOp};
 use applechu::util::api::Api;
 
@@ -10,8 +9,7 @@ const ERROR_INVALID_FUNCTION: u32 = 1;
 const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
 static HWRESET_FD: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 
-#[applechu_macros::config_section(stage = Platform, order = 31)]
-pub fn init(api: &Api, _config: &Config) {
+pub fn init(api: &Api) {
     unsafe {
         let Some(fd) = iohook::open_nul_fd() else {
             return api.log_warn("Hardware reset emulator failed to create a device handle");

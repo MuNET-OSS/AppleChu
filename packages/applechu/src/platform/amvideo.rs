@@ -5,21 +5,7 @@ use crate::iohook::proc_addr;
 use crate::platform::reg_hook::{self, RegValue, HKEY_LOCAL_MACHINE};
 use crate::util::api::Api;
 
-crate::config_section! {
-    pub(crate) struct AmVideoConfig => AM_VIDEO_CONFIG_SECTION {
-        section: "AMVideo",
-        order: 920,
-        default_on: true,
-        always_enabled: false,
-        hidden: true,
-        export: true,
-        comment: "AMVideo 平台模拟",
-        fields: {}
-    }
-}
-
-#[applechu_macros::config_section(stage = Platform, order = 10)]
-pub(crate) fn init(api: &Api, _config: &AmVideoConfig) {
+pub fn init(api: &Api) {
     reg_hook::push_key(
         HKEY_LOCAL_MACHINE,
         "SYSTEM\\SEGA\\SystemProperty\\amVideo",

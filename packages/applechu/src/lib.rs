@@ -32,7 +32,6 @@ mod patches;
 pub mod platform;
 #[cfg(target_arch = "x86")]
 mod proxy;
-mod schema_embed;
 mod slider;
 mod system_config;
 mod unlocker;
@@ -57,6 +56,19 @@ const NAME: &[u8] = b"AppleChu\0";
 const VERSION: &[u8] = b"2.1.0\0";
 #[cfg(target_arch = "x86")]
 const MIN_LOADER_VERSION: &[u8] = b"1.0.0\0";
+
+#[cfg(target_arch = "x86")]
+#[used]
+#[no_mangle]
+pub static APPLECHU_BUILD_MARKER: [u8; applechu_config::BUILD_MARKER_LEN] =
+    applechu_config::BUILD_MARKER_ARRAY;
+
+// 导出引用该常量的函数，确保 MSVC LTO + /OPT:REF 下仍保留指纹字节供配置器校验
+#[cfg(target_arch = "x86")]
+#[no_mangle]
+pub extern "C" fn applechu_build_id() -> *const u8 {
+    APPLECHU_BUILD_MARKER.as_ptr()
+}
 
 #[cfg(target_arch = "x86")]
 #[no_mangle]
@@ -103,17 +115,26 @@ pub extern "C" fn chumod_init(info: *const ChuModInfo, api: *const ChuModAPI) ->
         }
     }
     if !config.is_valid() {
-        return -1;
+        crate::util::fatal::show_config_error_and_exit(
+            "AppleChu - 配置错误",
+            &config.config_path(),
+            config.diagnostics(),
+        );
     }
-    if let Err(error) = config.sync() {
-        api.log_warn(&format!("Failed to update AppleChu.toml: {error}"));
+    match config.sync() {
+        Ok((true, Some(backup))) => api.log_info(&format!(
+            "Migrated AppleChu.toml to v2 (backup saved to {})",
+            backup.display()
+        )),
+        Ok(_) => {}
+        Err(error) => api.log_warn(&format!("Failed to update AppleChu.toml: {error}")),
     }
     patches::install_pre_entry_hooks(api, config);
 
     pin_dll(api, "D3DCompiler_43.dll");
     pin_dll(api, "dbghelp.dll");
 
-    module_registry::init_all(api, config);
+    module_registry::init_game(api, config);
 
     api.log_info("Game feature initialization completed");
     0

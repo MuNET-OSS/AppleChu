@@ -69,34 +69,16 @@ enum TimezoneMode {
     Jst,
 }
 
-crate::config_section! {
-    pub(crate) struct ClockSectionConfig => CLOCK_CONFIG_SECTION {
-        section: "Clock",
-        order: 940,
-        default_on: true,
-        always_enabled: false,
-        hidden: true,
-        comment: "系统时钟模拟",
-        fields: {
-            pub timezone: String = String::from("jst"),
-            comment: "时区模式：jst 或 real";
-            pub timewarp: i64 = 0,
-            comment: "跳过每日维护时段；0 关闭，非 0 开启";
-            pub writeable: bool = false,
-            comment: "允许游戏修改系统时间";
-        }
-    }
-}
+use applechu_config::AdvancedPlatformConfig;
 
-#[applechu_macros::config_section(stage = Platform, order = 20)]
-pub(crate) fn init(api: &Api, config: &ClockSectionConfig) {
+pub fn init(api: &Api, config: &AdvancedPlatformConfig) {
     let runtime = ClockConfig {
-        timezone: match config.timezone.to_ascii_lowercase().as_str() {
+        timezone: match config.clock_timezone.to_ascii_lowercase().as_str() {
             "real" | "local" | "system" => TimezoneMode::Real,
             _ => TimezoneMode::Jst,
         },
-        timewarp: config.timewarp != 0,
-        writeable: config.writeable,
+        timewarp: config.clock_timewarp != 0,
+        writeable: config.clock_writeable,
     };
     CONFIG_BITS.store(runtime.encode(), Ordering::Release);
     // SAFETY: hook 表中的函数签名与对应 kernel32 API 完全一致

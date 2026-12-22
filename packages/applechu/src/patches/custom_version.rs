@@ -2,33 +2,13 @@ use crate::config::Config;
 use crate::util::memory::PatchMemory;
 use crate::util::pattern;
 
-crate::config_section! {
-    pub(crate) struct CustomVersionTextConfig => CUSTOM_VERSION_TEXT_CONFIG_SECTION {
-        section: "CustomVersionText",
-        order: 230,
-        default_on: false,
-        always_enabled: false,
-        hidden: false,
-        aliases: ["General"],
-        comment: "自定义版本号",
-        fields: {
-            pub version_text: String = String::new(),
-            comment: "版本号显示文本";
-        }
-    }
-}
-
 const X_VERSE_PATTERN: &str = "58 2D 56 45 52 53 45";
 const MAX_VERSION_TEXT_LEN: usize = 64;
 
 pub(crate) fn apply_early<M: PatchMemory>(api: &M, config: &Config) {
-    let Some(config) = config
-        .section::<CustomVersionTextConfig>()
-        .filter(|config| config.enabled)
-    else {
+    let Some(version_text) = config.gameplay.custom_version.as_deref() else {
         return;
     };
-    let version_text = &config.version_text;
     if version_text.is_empty() {
         return;
     }

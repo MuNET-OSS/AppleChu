@@ -6,7 +6,6 @@ use std::sync::OnceLock;
 use windows_sys::Win32::Foundation::HMODULE;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, LoadLibraryA};
 
-use applechu::amdaemon::EpayConfig;
 use applechu::iohook::hook_table::{
     hook_table_apply, hook_table_apply_ordinals, null_module, HookSymbol, OrdinalHookSymbol,
 };
@@ -63,11 +62,10 @@ struct ThincaMain {
 const _: () = assert!(std::mem::size_of::<ThincaImpl>() == 0x230);
 const _: () = assert!(std::mem::size_of::<ThincaMain>() == 0x310);
 
-#[applechu_macros::config_section(stage = Platform, order = 95)]
-pub fn init(api: &Api, config: &EpayConfig) {
+pub fn init(api: &Api, hook: bool) {
     register_values();
     preload_dependencies(api);
-    if !config.hook {
+    if !hook {
         api.log_info("E-pay registry compatibility enabled");
         return;
     }
