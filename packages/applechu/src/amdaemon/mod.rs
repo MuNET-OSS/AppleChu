@@ -13,6 +13,8 @@ pub use launch::{
     install_wgetmainargs_hook, INHERIT_CONSOLE_ENV,
 };
 pub use process::{auto_start, stop_auto_started};
+#[cfg(windows)]
+pub(crate) use process_args::quote_windows_arg;
 pub use runtime::initialize;
 
 pub fn crash_handler_enabled(base_dir: &str) -> bool {

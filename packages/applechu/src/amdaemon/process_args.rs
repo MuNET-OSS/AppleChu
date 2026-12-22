@@ -18,7 +18,7 @@ pub(super) fn wide_command_line(executable: &std::path::Path, config_files: &[St
         .collect()
 }
 
-fn quote_windows_arg(value: &str) -> String {
+pub(crate) fn quote_windows_arg(value: &str) -> String {
     if !value.is_empty()
         && !value
             .chars()

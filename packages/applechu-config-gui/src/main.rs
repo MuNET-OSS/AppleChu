@@ -1,0 +1,149 @@
+// 发布版是 GUI 程序，不弹控制台窗口。
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+mod app;
+mod fonts;
+mod platform;
+
+use std::path::PathBuf;
+
+use applechu_config_gui::theme;
+use eframe::egui;
+
+const APP_TITLE: &str = "AppleChu 配置";
+const ICON_ICO: &[u8] = include_bytes!("../assets/icon.ico");
+
+fn main() {
+    let initial_dir = resolve_initial_dir();
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title(APP_TITLE)
+        .with_inner_size([760.0, 560.0])
+        .with_min_inner_size([660.0, 480.0]);
+    if let Some(icon) = decode_ico_rgba(ICON_ICO) {
+        viewport = viewport.with_icon(icon);
+    }
+    let options = eframe::NativeOptions {
+        viewport,
+        ..Default::default()
+    };
+
+    if let Err(error) = eframe::run_native(
+        APP_TITLE,
+        options,
+        Box::new(move |cc| {
+            fonts::install(&cc.egui_ctx);
+            theme::apply(&cc.egui_ctx);
+            Ok(Box::new(app::ConfigApp::new(initial_dir)))
+        }),
+    ) {
+        platform::show_error_dialog(APP_TITLE, &format!("启动配置器失败：{error}"));
+    }
+}
+
+fn resolve_initial_dir() -> PathBuf {
+    if let Some(arg) = std::env::args_os().nth(1) {
+        let path = PathBuf::from(arg);
+        if path.is_file() {
+            if let Some(parent) = path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    return parent.to_path_buf();
+                }
+                return std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            }
+        }
+        if path.is_dir() {
+            return path;
+        }
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// 纯 Rust 解码 32bpp DIB 格式 ICO，优先选用 64x64 帧作为窗口/任务栏图标。
+fn decode_ico_rgba(bytes: &[u8]) -> Option<egui::IconData> {
+    if bytes.len() < 6 {
+        return None;
+    }
+    let ico_type = u16::from_le_bytes([bytes[2], bytes[3]]);
+    let count = u16::from_le_bytes([bytes[4], bytes[5]]) as usize;
+    if ico_type != 1 || count == 0 || bytes.len() < 6 + count * 16 {
+        return None;
+    }
+
+    let mut best: Option<(u32, u32, usize, usize)> = None;
+    for i in 0..count {
+        let entry = &bytes[6 + i * 16..6 + (i + 1) * 16];
+        let w = if entry[0] == 0 {
+            256
+        } else {
+            u32::from(entry[0])
+        };
+        let h = if entry[1] == 0 {
+            256
+        } else {
+            u32::from(entry[1])
+        };
+        let bpp = u16::from_le_bytes([entry[6], entry[7]]);
+        let size = u32::from_le_bytes([entry[8], entry[9], entry[10], entry[11]]) as usize;
+        let offset = u32::from_le_bytes([entry[12], entry[13], entry[14], entry[15]]) as usize;
+        if (bpp != 0 && bpp != 32) || offset.checked_add(size).is_none_or(|end| end > bytes.len()) {
+            continue;
+        }
+        let img = &bytes[offset..offset + size];
+        if img.len() < 40 {
+            continue;
+        }
+        let header_size = u32::from_le_bytes([img[0], img[1], img[2], img[3]]) as usize;
+        let img_bpp = u16::from_le_bytes([img[14], img[15]]);
+        let compression = u32::from_le_bytes([img[16], img[17], img[18], img[19]]);
+        if header_size < 40 || header_size > img.len() || img_bpp != 32 || compression != 0 {
+            continue;
+        }
+        let candidate = (w, h, offset + header_size, size - header_size);
+        match best {
+            Some((64, 64, _, _)) => {}
+            _ if w == 64 && h == 64 => best = Some(candidate),
+            Some((bw, bh, _, _)) if w * h <= bw * bh => {}
+            _ => best = Some(candidate),
+        }
+    }
+
+    let (width, height, pixels_start, pixels_avail) = best?;
+    let row_bytes = (width as usize).checked_mul(4)?;
+    let needed = row_bytes.checked_mul(height as usize)?;
+    if pixels_avail < needed {
+        return None;
+    }
+
+    let src = &bytes[pixels_start..pixels_start + needed];
+    let mut rgba = Vec::with_capacity(needed);
+    // ICO DIB 像素按自底向上 BGRA 存储，转换为自顶向下 RGBA。
+    for y in (0..height as usize).rev() {
+        let row = &src[y * row_bytes..(y + 1) * row_bytes];
+        for px in row.as_chunks::<4>().0 {
+            rgba.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+        }
+    }
+
+    Some(egui::IconData {
+        rgba,
+        width,
+        height,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_ico_decodes_to_non_empty_rgba() {
+        let icon = decode_ico_rgba(ICON_ICO).expect("icon.ico 必须能解码为 RGBA");
+        assert_eq!(icon.width, 64);
+        assert_eq!(icon.height, 64);
+        assert_eq!(icon.rgba.len(), (icon.width * icon.height * 4) as usize);
+        assert!(icon.rgba.as_chunks::<4>().0.iter().any(|px| px[3] > 0));
+    }
+}

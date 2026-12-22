@@ -1,0 +1,744 @@
+//! 平台能力封装：串口与显示器枚举、目录扫描、文件对话框、默认打开、卡号文件读写与路径规整。
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use applechu_config_gui::{ComPortInfo, MonitorInfo};
+
+/// 扫描目录下可用作 ChuniIO / AimeIO 的 DLL，排除代理本体与系统运行库。
+pub fn scan_local_dlls(dir: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut dlls = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let lower = name.to_ascii_lowercase();
+        if !lower.ends_with(".dll") {
+            continue;
+        }
+        if matches!(
+            lower.as_str(),
+            "winhttp.dll"
+                | "winmm.dll"
+                | "dbghelp.dll"
+                | "aime_rw_adaptermd.dll"
+                | "cg.dll"
+                | "cgd3d9.dll"
+                | "emotedriver.dll"
+                | "thincahttpclient.dll"
+                | "thincapayment.dll"
+                | "thincapayment2.dll"
+                | "thincatcapclient.dll"
+                | "ucrtbase.dll"
+        ) || lower.starts_with("d3dcompiler_")
+            || lower.starts_with("msvcp")
+            || lower.starts_with("msvcr")
+            || lower.starts_with("vcruntime")
+            || lower.starts_with("api-ms-win-")
+        {
+            continue;
+        }
+        dlls.push(name.to_owned());
+    }
+    dlls.sort_by_key(|name| name.to_ascii_lowercase());
+    dlls
+}
+
+/// 若文件位于游戏目录内，转换为相对路径；否则保留原绝对路径。
+pub fn to_relative_if_inside(base_dir: &Path, picked: &Path) -> String {
+    let base = fs::canonicalize(base_dir).unwrap_or_else(|_| base_dir.to_path_buf());
+    let file = fs::canonicalize(picked).unwrap_or_else(|_| picked.to_path_buf());
+    if let Ok(rel) = file.strip_prefix(&base) {
+        let text = rel.to_string_lossy().to_string();
+        #[cfg(windows)]
+        return text.replace('/', "\\");
+        #[cfg(not(windows))]
+        return text;
+    }
+    if let Ok(rel) = picked.strip_prefix(base_dir) {
+        let text = rel.to_string_lossy().to_string();
+        #[cfg(windows)]
+        return text.replace('/', "\\");
+        #[cfg(not(windows))]
+        return text;
+    }
+    picked.to_string_lossy().to_string()
+}
+
+pub fn pick_folder(title: &str, start: Option<&Path>) -> Option<PathBuf> {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut dialog = rfd::FileDialog::new().set_title(title);
+        if let Some(dir) = start {
+            if dir.is_dir() {
+                dialog = dialog.set_directory(dir);
+            }
+        }
+        dialog.pick_folder()
+    }));
+    result.ok().flatten()
+}
+
+pub fn pick_file(
+    title: &str,
+    start: Option<&Path>,
+    filter_name: &str,
+    extensions: &[&str],
+) -> Option<PathBuf> {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut dialog = rfd::FileDialog::new()
+            .set_title(title)
+            .add_filter(filter_name, extensions);
+        if let Some(dir) = start {
+            if dir.is_dir() {
+                dialog = dialog.set_directory(dir);
+            }
+        }
+        dialog.pick_file()
+    }));
+    result.ok().flatten()
+}
+
+pub fn read_aime_card(path: &Path) -> String {
+    fs::read_to_string(path)
+        .map(|text| text.trim().to_owned())
+        .unwrap_or_default()
+}
+
+pub fn write_aime_card(path: &Path, card: &str) -> Result<(), std::io::Error> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    fs::write(path, format!("{card}\r\n"))
+}
+
+#[cfg(windows)]
+pub use windows_impl::*;
+
+#[cfg(not(windows))]
+pub use fallback::*;
+
+#[cfg(not(windows))]
+mod fallback {
+    use super::*;
+
+    pub fn enumerate_com_ports() -> Vec<ComPortInfo> {
+        Vec::new()
+    }
+
+    pub fn enumerate_monitors() -> Vec<MonitorInfo> {
+        vec![MonitorInfo {
+            index: 0,
+            label: "0（主显示器）".to_owned(),
+        }]
+    }
+
+    pub fn open_file_default(path: &Path) -> Result<(), String> {
+        std::process::Command::new("xdg-open")
+            .arg(path)
+            .spawn()
+            .map(|_| ())
+            .map_err(|err| format!("打开文件失败：{err}"))
+    }
+
+    pub fn show_error_dialog(_title: &str, message: &str) {
+        eprintln!("{message}");
+    }
+}
+
+#[cfg(windows)]
+mod windows_impl {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr;
+
+    use windows_sys::Win32::Foundation::{FreeLibrary, BOOL, LPARAM, RECT, TRUE};
+    use windows_sys::Win32::Graphics::Gdi::{
+        EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
+    };
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE,
+        KEY_READ, REG_SZ,
+    };
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, MB_ICONERROR, MB_OK, SW_SHOWNORMAL,
+    };
+
+    const MONITORINFOF_PRIMARY: u32 = 1;
+    const DIGCF_PRESENT: u32 = 0x02;
+    const DIGCF_DEVICEINTERFACE: u32 = 0x10;
+    const DICS_FLAG_GLOBAL: u32 = 0x0000_0001;
+    const DIREG_DEV: u32 = 0x0000_0001;
+    const SPDRP_FRIENDLYNAME: u32 = 0x0000_000C;
+    const DEVPROP_TYPE_STRING: u32 = 0x0000_0012;
+    const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+    const ERROR_MORE_DATA: u32 = 234;
+    const INVALID_HANDLE_VALUE: *mut c_void = -1isize as *mut c_void;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Guid {
+        data1: u32,
+        data2: u16,
+        data3: u16,
+        data4: [u8; 8],
+    }
+
+    #[repr(C)]
+    struct SpDevInfoData {
+        cb_size: u32,
+        class_guid: Guid,
+        dev_inst: u32,
+        reserved: usize,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct DevPropKey {
+        fmtid: Guid,
+        pid: u32,
+    }
+
+    const GUID_DEVINTERFACE_COMPORT: Guid = Guid {
+        data1: 0x86E0_D1E0,
+        data2: 0x8089,
+        data3: 0x11D0,
+        data4: [0x9C, 0xE4, 0x08, 0x00, 0x3E, 0x30, 0x1F, 0x73],
+    };
+
+    // DEVPKEY_Device_BusReportedDeviceDesc：USB 描述符上报的设备/接口名称（优先于 FriendlyName）
+    const DEVPKEY_BUS_REPORTED_DEVICE_DESC: DevPropKey = DevPropKey {
+        fmtid: Guid {
+            data1: 0x540B_947E,
+            data2: 0x8B40,
+            data3: 0x45BC,
+            data4: [0xA8, 0xA2, 0x6A, 0x0B, 0x89, 0x4C, 0xBD, 0xA2],
+        },
+        pid: 4,
+    };
+
+    #[link(name = "setupapi")]
+    extern "system" {
+        fn SetupDiGetClassDevsW(
+            class_guid: *const Guid,
+            enumerator: *const u16,
+            hwnd_parent: *mut c_void,
+            flags: u32,
+        ) -> *mut c_void;
+        fn SetupDiEnumDeviceInfo(
+            device_info_set: *mut c_void,
+            member_index: u32,
+            device_info_data: *mut SpDevInfoData,
+        ) -> BOOL;
+        fn SetupDiGetDeviceRegistryPropertyW(
+            device_info_set: *mut c_void,
+            device_info_data: *const SpDevInfoData,
+            property: u32,
+            property_reg_data_type: *mut u32,
+            property_buffer: *mut u8,
+            property_buffer_size: u32,
+            required_size: *mut u32,
+        ) -> BOOL;
+        fn SetupDiGetDevicePropertyW(
+            device_info_set: *mut c_void,
+            device_info_data: *const SpDevInfoData,
+            property_key: *const DevPropKey,
+            property_type: *mut u32,
+            property_buffer: *mut u8,
+            property_buffer_size: u32,
+            required_size: *mut u32,
+            flags: u32,
+        ) -> BOOL;
+        fn SetupDiOpenDevRegKey(
+            device_info_set: *mut c_void,
+            device_info_data: *const SpDevInfoData,
+            scope: u32,
+            hw_profile: u32,
+            key_type: u32,
+            sam_desired: u32,
+        ) -> HKEY;
+        fn SetupDiDestroyDeviceInfoList(device_info_set: *mut c_void) -> BOOL;
+        fn GetLastError() -> u32;
+    }
+
+    pub fn enumerate_com_ports() -> Vec<ComPortInfo> {
+        let mut by_port: BTreeMap<u32, Option<String>> = BTreeMap::new();
+        enumerate_com_ports_setupapi(&mut by_port);
+        enumerate_com_ports_registry(&mut by_port);
+        by_port
+            .into_iter()
+            .map(|(port, name)| ComPortInfo { port, name })
+            .collect()
+    }
+
+    fn parse_com_port_number(raw: &str) -> Option<u32> {
+        let trimmed = raw.trim_end_matches('\0').trim();
+        let num_str = trimmed
+            .strip_prefix("COM")
+            .or_else(|| trimmed.strip_prefix("com"))?;
+        let port = num_str.parse::<u32>().ok()?;
+        (1..=255).contains(&port).then_some(port)
+    }
+
+    fn utf16_bytes_to_string(bytes: &[u8]) -> String {
+        let wide: Vec<u16> = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u16::from_le_bytes(*pair))
+            .collect();
+        String::from_utf16_lossy(&wide)
+            .trim_end_matches('\0')
+            .trim()
+            .to_owned()
+    }
+
+    fn enumerate_com_ports_setupapi(by_port: &mut BTreeMap<u32, Option<String>>) {
+        // SAFETY: GUID 常量与空指针参数均符合 SetupDiGetClassDevsW 约定
+        let set = unsafe {
+            SetupDiGetClassDevsW(
+                &GUID_DEVINTERFACE_COMPORT,
+                ptr::null(),
+                ptr::null_mut(),
+                DIGCF_PRESENT | DIGCF_DEVICEINTERFACE,
+            )
+        };
+        if set.is_null() || set == INVALID_HANDLE_VALUE {
+            return;
+        }
+
+        let mut index = 0u32;
+        loop {
+            let mut info = SpDevInfoData {
+                cb_size: std::mem::size_of::<SpDevInfoData>() as u32,
+                class_guid: Guid {
+                    data1: 0,
+                    data2: 0,
+                    data3: 0,
+                    data4: [0; 8],
+                },
+                dev_inst: 0,
+                reserved: 0,
+            };
+            // SAFETY: set 有效且 info.cb_size 已正确设置
+            if unsafe { SetupDiEnumDeviceInfo(set, index, &mut info) } == 0 {
+                break;
+            }
+            index += 1;
+
+            let Some(port) = read_dev_port_number(set, &info) else {
+                continue;
+            };
+            let bus_desc =
+                read_device_property_string(set, &info, &DEVPKEY_BUS_REPORTED_DEVICE_DESC);
+            let friendly = read_registry_property_string(set, &info, SPDRP_FRIENDLYNAME);
+            let chosen = bus_desc.or(friendly);
+            by_port.insert(port, chosen);
+        }
+
+        // SAFETY: set 由 SetupDiGetClassDevsW 成功创建
+        unsafe {
+            SetupDiDestroyDeviceInfoList(set);
+        }
+    }
+
+    fn read_dev_port_number(set: *mut c_void, info: &SpDevInfoData) -> Option<u32> {
+        // SAFETY: set 与 info 有效
+        let hkey =
+            unsafe { SetupDiOpenDevRegKey(set, info, DICS_FLAG_GLOBAL, 0, DIREG_DEV, KEY_READ) };
+        if hkey.is_null() || ptr::eq(hkey, INVALID_HANDLE_VALUE) {
+            return None;
+        }
+        let value_name: Vec<u16> = "PortName\0".encode_utf16().collect();
+        let mut buf = vec![0u8; 256];
+        let mut size = buf.len() as u32;
+        let mut value_type = 0u32;
+        // SAFETY: 缓冲区及输出指针均有效
+        let mut rc = unsafe {
+            RegQueryValueExW(
+                hkey,
+                value_name.as_ptr(),
+                ptr::null_mut(),
+                &mut value_type,
+                buf.as_mut_ptr(),
+                &mut size,
+            )
+        };
+        if rc == ERROR_MORE_DATA && size > buf.len() as u32 {
+            buf.resize(size as usize, 0);
+            rc = unsafe {
+                RegQueryValueExW(
+                    hkey,
+                    value_name.as_ptr(),
+                    ptr::null_mut(),
+                    &mut value_type,
+                    buf.as_mut_ptr(),
+                    &mut size,
+                )
+            };
+        }
+        // SAFETY: hkey 由 SetupDiOpenDevRegKey 成功打开
+        unsafe { RegCloseKey(hkey) };
+        if rc != 0 || value_type != REG_SZ || size < 2 {
+            return None;
+        }
+        let text = utf16_bytes_to_string(&buf[..size as usize]);
+        parse_com_port_number(&text)
+    }
+
+    fn read_device_property_string(
+        set: *mut c_void,
+        info: &SpDevInfoData,
+        key: &DevPropKey,
+    ) -> Option<String> {
+        let mut buf = vec![0u8; 1024];
+        for _ in 0..2 {
+            let mut prop_type = 0u32;
+            let mut required = 0u32;
+            // SAFETY: set、info、key 与缓冲区在调用期间有效
+            let ok = unsafe {
+                SetupDiGetDevicePropertyW(
+                    set,
+                    info,
+                    key,
+                    &mut prop_type,
+                    buf.as_mut_ptr(),
+                    buf.len() as u32,
+                    &mut required,
+                    0,
+                )
+            };
+            if ok != 0 {
+                if prop_type != DEVPROP_TYPE_STRING || required < 2 {
+                    return None;
+                }
+                let text = utf16_bytes_to_string(&buf[..(required as usize).min(buf.len())]);
+                return (!text.is_empty()).then_some(text);
+            }
+            if unsafe { GetLastError() } != ERROR_INSUFFICIENT_BUFFER
+                || required as usize <= buf.len()
+            {
+                return None;
+            }
+            buf.resize(required as usize, 0);
+        }
+        None
+    }
+
+    fn read_registry_property_string(
+        set: *mut c_void,
+        info: &SpDevInfoData,
+        property: u32,
+    ) -> Option<String> {
+        let mut buf = vec![0u8; 1024];
+        for _ in 0..2 {
+            let mut reg_type = 0u32;
+            let mut required = 0u32;
+            // SAFETY: set、info 与缓冲区在调用期间有效
+            let ok = unsafe {
+                SetupDiGetDeviceRegistryPropertyW(
+                    set,
+                    info,
+                    property,
+                    &mut reg_type,
+                    buf.as_mut_ptr(),
+                    buf.len() as u32,
+                    &mut required,
+                )
+            };
+            if ok != 0 {
+                if reg_type != REG_SZ || required < 2 {
+                    return None;
+                }
+                let text = utf16_bytes_to_string(&buf[..(required as usize).min(buf.len())]);
+                return (!text.is_empty()).then_some(text);
+            }
+            if unsafe { GetLastError() } != ERROR_INSUFFICIENT_BUFFER
+                || required as usize <= buf.len()
+            {
+                return None;
+            }
+            buf.resize(required as usize, 0);
+        }
+        None
+    }
+
+    fn enumerate_com_ports_registry(by_port: &mut BTreeMap<u32, Option<String>>) {
+        let subkey: Vec<u16> = "HARDWARE\\DEVICEMAP\\SERIALCOMM\0".encode_utf16().collect();
+        let mut hkey: HKEY = ptr::null_mut();
+        // SAFETY: subkey 以 NUL 结尾且 hkey 为栈上输出指针
+        let status =
+            unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, subkey.as_ptr(), 0, KEY_READ, &mut hkey) };
+        if status != 0 || hkey.is_null() {
+            return;
+        }
+
+        let mut index = 0u32;
+        loop {
+            let mut name_buf = [0u16; 256];
+            let mut name_len = name_buf.len() as u32;
+            let mut data_buf = [0u8; 256];
+            let mut data_len = data_buf.len() as u32;
+            let mut value_type = 0u32;
+            // SAFETY: 所有缓冲区及长度指针在调用期间有效
+            let ret = unsafe {
+                RegEnumValueW(
+                    hkey,
+                    index,
+                    name_buf.as_mut_ptr(),
+                    &mut name_len,
+                    ptr::null_mut(),
+                    &mut value_type,
+                    data_buf.as_mut_ptr(),
+                    &mut data_len,
+                )
+            };
+            if ret != 0 {
+                break;
+            }
+            index += 1;
+            if value_type != REG_SZ || data_len < 2 {
+                continue;
+            }
+            let text = utf16_bytes_to_string(&data_buf[..data_len as usize]);
+            if let Some(port) = parse_com_port_number(&text) {
+                by_port.entry(port).or_insert(None);
+            }
+        }
+        // SAFETY: hkey 由 RegOpenKeyExW 成功打开
+        unsafe { RegCloseKey(hkey) };
+    }
+
+    pub fn enumerate_monitors() -> Vec<MonitorInfo> {
+        // 优先使用 D3D9 adapter ordinal 枚举，保证与游戏侧 CreateDevice(adapter) 序号一致
+        if let Some(d3d_monitors) = enumerate_monitors_d3d9() {
+            return d3d_monitors;
+        }
+
+        let mut raw: Vec<(i32, i32, bool)> = Vec::new();
+        unsafe extern "system" fn callback(
+            hmonitor: HMONITOR,
+            _hdc: HDC,
+            _rect: *mut RECT,
+            lparam: LPARAM,
+        ) -> BOOL {
+            let list = &mut *(lparam as *mut Vec<(i32, i32, bool)>);
+            let mut info: MONITORINFO = std::mem::zeroed();
+            info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            if GetMonitorInfoW(hmonitor, &mut info) != 0 {
+                let width = info.rcMonitor.right - info.rcMonitor.left;
+                let height = info.rcMonitor.bottom - info.rcMonitor.top;
+                let primary = (info.dwFlags & MONITORINFOF_PRIMARY) != 0;
+                list.push((width, height, primary));
+            }
+            TRUE
+        }
+        // SAFETY: raw 存活于 EnumDisplayMonitors 同步回调期间
+        unsafe {
+            EnumDisplayMonitors(
+                ptr::null_mut(),
+                ptr::null(),
+                Some(callback),
+                (&mut raw as *mut Vec<(i32, i32, bool)>) as LPARAM,
+            );
+        }
+        if raw.is_empty() {
+            return vec![MonitorInfo {
+                index: 0,
+                label: "0（主显示器）".to_owned(),
+            }];
+        }
+        // 回退路径按主显示器优先排序，尽量贴近 D3D9 序号
+        raw.sort_by_key(|(_, _, primary)| !*primary);
+        raw.into_iter()
+            .enumerate()
+            .map(|(index, (w, h, primary))| {
+                let label = if primary {
+                    format!("{index}: {w}×{h}（主显示器）")
+                } else {
+                    format!("{index}: {w}×{h}")
+                };
+                MonitorInfo {
+                    index: index as i32,
+                    label,
+                }
+            })
+            .collect()
+    }
+
+    fn enumerate_monitors_d3d9() -> Option<Vec<MonitorInfo>> {
+        const D3D_SDK_VERSION: u32 = 32;
+        type Direct3DCreate9Fn = unsafe extern "system" fn(u32) -> *mut c_void;
+        type ReleaseFn = unsafe extern "system" fn(*mut c_void) -> u32;
+        type GetAdapterCountFn = unsafe extern "system" fn(*mut c_void) -> u32;
+        type GetAdapterMonitorFn = unsafe extern "system" fn(*mut c_void, u32) -> HMONITOR;
+
+        let dll_name: Vec<u16> = "d3d9.dll\0".encode_utf16().collect();
+        // SAFETY: dll_name 以 NUL 结尾
+        let module = unsafe { LoadLibraryW(dll_name.as_ptr()) };
+        if module.is_null() {
+            return None;
+        }
+        // SAFETY: 导出名以 NUL 结尾且 module 有效
+        let create_ptr = unsafe { GetProcAddress(module, c"Direct3DCreate9".as_ptr().cast()) };
+        let Some(create_fn) = create_ptr else {
+            unsafe { FreeLibrary(module) };
+            return None;
+        };
+        // SAFETY: Direct3DCreate9 符合标准 Windows stdcall 签名
+        let d3d_create: Direct3DCreate9Fn = unsafe { std::mem::transmute(create_fn) };
+        let d3d = unsafe { d3d_create(D3D_SDK_VERSION) };
+        if d3d.is_null() {
+            unsafe { FreeLibrary(module) };
+            return None;
+        }
+
+        // SAFETY: IDirect3D9 首个字段为 vtable 指针，槽位 2=Release、4=GetAdapterCount、15=GetAdapterMonitor
+        let vtable = unsafe { *(d3d as *const *const *const c_void) };
+        let release: ReleaseFn = unsafe { std::mem::transmute(*vtable.add(2)) };
+        let get_adapter_count: GetAdapterCountFn = unsafe { std::mem::transmute(*vtable.add(4)) };
+        let get_adapter_monitor: GetAdapterMonitorFn =
+            unsafe { std::mem::transmute(*vtable.add(15)) };
+
+        let count = unsafe { get_adapter_count(d3d) };
+        let mut monitors = Vec::new();
+        for adapter in 0..count {
+            let hmonitor = unsafe { get_adapter_monitor(d3d, adapter) };
+            if hmonitor.is_null() {
+                continue;
+            }
+            let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
+            info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            let label = if unsafe { GetMonitorInfoW(hmonitor, &mut info) } != 0 {
+                let width = info.rcMonitor.right - info.rcMonitor.left;
+                let height = info.rcMonitor.bottom - info.rcMonitor.top;
+                let primary = (info.dwFlags & MONITORINFOF_PRIMARY) != 0;
+                if primary {
+                    format!("{adapter}: {width}×{height}（主显示器）")
+                } else {
+                    format!("{adapter}: {width}×{height}")
+                }
+            } else {
+                format!("{adapter}")
+            };
+            monitors.push(MonitorInfo {
+                index: adapter as i32,
+                label,
+            });
+        }
+
+        unsafe {
+            release(d3d);
+            FreeLibrary(module);
+        }
+        (!monitors.is_empty()).then_some(monitors)
+    }
+
+    pub fn open_file_default(path: &Path) -> Result<(), String> {
+        let verb: Vec<u16> = "open\0".encode_utf16().collect();
+        let file: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        // SAFETY: 字符串均以 NUL 结尾且调用期间有效
+        let result = unsafe {
+            ShellExecuteW(
+                ptr::null_mut(),
+                verb.as_ptr(),
+                file.as_ptr(),
+                ptr::null(),
+                ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        } as isize;
+        if result <= 32 {
+            Err(format!("无法用默认程序打开文件（错误码 {result}）"))
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn show_error_dialog(title: &str, message: &str) {
+        let title_w: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
+        let msg_w: Vec<u16> = message.encode_utf16().chain(Some(0)).collect();
+        // SAFETY: 仅在主界面启动失败时调用，不在 DllMain / loader lock 中
+        unsafe {
+            MessageBoxW(
+                ptr::null_mut(),
+                msg_w.as_ptr(),
+                title_w.as_ptr(),
+                MB_OK | MB_ICONERROR,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relative_path_inside_and_outside_base_dir() {
+        let dir = std::env::temp_dir().join(format!("applechu-gui-rel-{}", std::process::id()));
+        let sub = dir.join("DEVICE");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&sub).unwrap();
+        let inner = sub.join("aime.txt");
+        fs::write(&inner, "01234567890123456789").unwrap();
+
+        let rel = to_relative_if_inside(&dir, &inner);
+        assert!(rel == "DEVICE/aime.txt" || rel == "DEVICE\\aime.txt");
+
+        let outside = PathBuf::from("/some/external/path.dll");
+        assert_eq!(
+            to_relative_if_inside(&dir, &outside),
+            "/some/external/path.dll"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_local_dlls_excludes_game_and_runtime_dlls() {
+        let dir = std::env::temp_dir().join(format!("applechu-gui-dlls-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        for name in [
+            "winhttp.dll",
+            "winmm.dll",
+            "dbghelp.dll",
+            "D3DCompiler_43.dll",
+            "aime_rw_adapterMD.dll",
+            "cg.dll",
+            "cgD3D9.dll",
+            "emotedriver.dll",
+            "msvcp110.dll",
+            "msvcr110.dll",
+            "vcruntime140.dll",
+            "thincahttpclient.dll",
+            "thincapayment.dll",
+            "thincapayment2.dll",
+            "thincatcapclient.dll",
+            "ucrtbase.dll",
+            "api-ms-win-crt-runtime-l1-1-0.dll",
+            "chuniio.dll",
+            "aimeio.dll",
+        ] {
+            fs::write(dir.join(name), b"").unwrap();
+        }
+
+        let found = scan_local_dlls(&dir);
+        assert_eq!(found, vec!["aimeio.dll", "chuniio.dll"]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

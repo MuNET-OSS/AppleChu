@@ -56,4 +56,9 @@ impl Config {
     pub fn sync(&self) -> std::io::Result<(bool, Option<PathBuf>)> {
         self.0.save_if_needed()
     }
+
+    /// 首次缺少配置文件时写出初始模板，便于没有配置器时用户直接编辑磁盘文件。
+    pub fn ensure_initial_file(&self) -> std::io::Result<bool> {
+        self.0.write_initial_if_missing()
+    }
 }

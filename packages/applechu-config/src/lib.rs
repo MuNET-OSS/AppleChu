@@ -18,10 +18,11 @@ pub use build_id::{
 pub use migrate::migrate_v1_to_v2;
 pub use render::{render_example_toml, render_full_toml, render_initial_toml, render_user_toml};
 pub use schema::{
-    AdvancedAmdaemonConfig, AdvancedConfig, AdvancedDnsConfig, AdvancedHardwareConfig,
-    AdvancedKeychipConfig, AdvancedKeysConfig, AdvancedPlatformConfig, CabinetConfig, Config,
-    ConfigDiagnostic, DiagnosticLevel, DisplayConfig, ExplicitFlags, GameplayConfig, ServerConfig,
-    UnknownEntries, UnlockerConfig, DEFAULT_CELLS, DEFAULT_IR,
+    is_valid_keychip, AdvancedAmdaemonConfig, AdvancedConfig, AdvancedDnsConfig,
+    AdvancedHardwareConfig, AdvancedKeychipConfig, AdvancedKeysConfig, AdvancedPlatformConfig,
+    CabinetConfig, Config, ConfigDiagnostic, DiagnosticLevel, DisplayConfig, ExplicitFlags,
+    GameplayConfig, ServerConfig, UnknownEntries, UnlockerConfig, DEFAULT_CELLS, DEFAULT_IR,
+    EXAMPLE_KEYCHIP,
 };
 pub use types::{AimeMode, CabinetMode, ControllerMode, VirtualKey};
 
@@ -120,18 +121,33 @@ impl LoadedConfig {
     /// 首次生成配置：预填常用默认服务器（含 Aimedb），后续用户删除则自动回退 Default。
     pub fn initial(base_dir: impl AsRef<Path>) -> Self {
         let (config, explicit) = Config::initial_preset();
+        let mut diagnostics = Vec::new();
+        schema::validate(&config, &mut diagnostics);
+        let valid = !diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.level == DiagnosticLevel::Error);
         Self {
             base_dir: base_dir.as_ref().to_owned(),
             config,
             explicit,
             unknown: UnknownEntries::default(),
-            diagnostics: Vec::new(),
+            diagnostics,
             parse_errors: Vec::new(),
-            valid: true,
+            valid,
             migrated_from_v1: false,
             created_new: true,
             original_text: None,
         }
+    }
+
+    /// 首次缺少配置文件时写出初始模板，便于没有配置器时用户直接编辑磁盘文件；绝不覆盖已有文件。
+    pub fn write_initial_if_missing(&self) -> Result<bool, std::io::Error> {
+        let target = self.config_path();
+        if !self.created_new || target.exists() {
+            return Ok(false);
+        }
+        write_atomic(&target, &self.to_toml())?;
+        Ok(true)
     }
 
     fn invalid(base_dir: &Path, message: String) -> Self {

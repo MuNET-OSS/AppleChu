@@ -12,6 +12,18 @@ pub const DEFAULT_CELLS: [u8; 32] = *b"LLLLKKKKJJJJHHHHGGGGFFFFDDDDSSSS";
 pub const DEFAULT_PLAY_HOST: &str = "play.mumur.net";
 pub const DEFAULT_AIME_HOST: &str = "aime.mumur.net";
 pub const DEFAULT_AIME_PATH: &str = r"DEVICE\aime.txt";
+pub const EXAMPLE_KEYCHIP: &str = "A69E-01A88888888";
+
+/// 校验 Keychip ID 格式：16 位 ASCII，第 5 位为 `-`，其余为大写字母或数字。
+pub fn is_valid_keychip(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 16
+        && bytes[4] == b'-'
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(idx, byte)| idx == 4 || byte.is_ascii_uppercase() || byte.is_ascii_digit())
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DiagnosticLevel {
@@ -66,7 +78,8 @@ impl Default for ServerConfig {
         Self {
             default: DEFAULT_PLAY_HOST.to_owned(),
             aimedb: None,
-            keychip: "A69E-01A88888888".to_owned(),
+            // 未填写时不静默填入示例狗号，交由校验强制要求用户配置。
+            keychip: String::new(),
             game_id: "SDHD".to_owned(),
         }
     }
@@ -1033,6 +1046,18 @@ pub(crate) fn parse_v2(
 
 /// 跨字段与范围校验。
 pub(crate) fn validate(cfg: &Config, diagnostics: &mut Vec<ConfigDiagnostic>) {
+    if cfg.advanced.keychip.enable {
+        if cfg.server.keychip.trim().is_empty() {
+            diagnostics.push(ConfigDiagnostic::error(format!(
+                "[Server] Keychip 未填写，请填写 16 位狗号（格式：XXXX-YYYYYYYYYYY，例如 {EXAMPLE_KEYCHIP}）"
+            )));
+        } else if !is_valid_keychip(&cfg.server.keychip) {
+            diagnostics.push(ConfigDiagnostic::error(format!(
+                "[Server] Keychip = \"{}\" 格式无效，应为 16 位 XXXX-YYYYYYYYYYY（仅限大写字母与数字，例如 {EXAMPLE_KEYCHIP}）",
+                cfg.server.keychip
+            )));
+        }
+    }
     if cfg.display.monitor < 0 {
         diagnostics.push(ConfigDiagnostic::error(format!(
             "[Display] Monitor = {} 无效，必须大于或等于 0",
