@@ -158,7 +158,25 @@ try {
         throw '当前脚本仅支持在 Windows 或 Linux 上构建。'
     }
 
+    # 统一本次构建的时间戳，确保 winhttp.dll、winmm.dll 与 AppleChuConfig.exe 指纹一致
+    if ([string]::IsNullOrWhiteSpace($env:APPLECHU_BUILD_TIMESTAMP)) {
+        $savedEnv['APPLECHU_BUILD_TIMESTAMP'] = [Environment]::GetEnvironmentVariable('APPLECHU_BUILD_TIMESTAMP')
+        $buildTs = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds().ToString()
+        [Environment]::SetEnvironmentVariable('APPLECHU_BUILD_TIMESTAMP', $buildTs)
+        Write-Host "使用构建时间戳 (APPLECHU_BUILD_TIMESTAMP): $buildTs"
+    }
+
     foreach ($artifact in $artifacts) {
+        if ($artifact.Package -eq 'applechu-config-gui') {
+            $embedWinhttp = Join-Path $target 'winhttp.dll'
+            $embedWinmm = Join-Path $target 'winmm.dll'
+            $savedEnv['APPLECHU_EMBED_WINHTTP_DLL'] = [Environment]::GetEnvironmentVariable('APPLECHU_EMBED_WINHTTP_DLL')
+            $savedEnv['APPLECHU_EMBED_WINMM_DLL'] = [Environment]::GetEnvironmentVariable('APPLECHU_EMBED_WINMM_DLL')
+            [Environment]::SetEnvironmentVariable('APPLECHU_EMBED_WINHTTP_DLL', $embedWinhttp)
+            [Environment]::SetEnvironmentVariable('APPLECHU_EMBED_WINMM_DLL', $embedWinmm)
+            Write-Host "将嵌入 DLL: $embedWinhttp, $embedWinmm"
+        }
+
         Write-Host "正在构建 $($artifact.Name)..."
         if ($isLinuxHost) {
             & cargo xwin build --xwin-arch $xwinArchArg --release --package $artifact.Package --target $artifact.Triple
