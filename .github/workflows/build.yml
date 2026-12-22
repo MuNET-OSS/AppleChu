@@ -57,6 +57,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -76,6 +78,7 @@ jobs:
           Copy-Item target/AppleChuConfig.exe target/AppleChu-artifact/
           Copy-Item target/AppleChu.example.toml target/AppleChu-artifact/
           Copy-Item target/AppleChu.full.toml target/AppleChu-artifact/
+          Copy-Item target/build-meta.json target/AppleChu-artifact/
 
       - name: Upload AppleChu.zip
         uses: actions/upload-artifact@v4
@@ -83,6 +86,40 @@ jobs:
           name: AppleChu
           path: target/AppleChu-artifact/*
           if-no-files-found: error
+
+  publish-cos:
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    needs: build
+    # 串行更新 applechu.json，避免 main 推送与 tag 构建并发写互相覆盖
+    concurrency:
+      group: applechu-cos-feed
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: AppleChu
+          path: AppleChu
+
+      - name: Publish update feed to COS
+        shell: pwsh
+        env:
+          QCLOUD_SECRET_ID: ${{ secrets.QCLOUD_SECRET_ID }}
+          QCLOUD_SECRET_KEY: ${{ secrets.QCLOUD_SECRET_KEY }}
+        run: |
+          $meta = Get-Content -LiteralPath AppleChu/build-meta.json -Raw | ConvertFrom-Json
+          if ($meta.channel -ne 'release' -and $meta.channel -ne 'ci') {
+            Write-Host "跳过 COS 发布：当前构建渠道为 $($meta.channel)"
+            exit 0
+          }
+          ./scripts/publish-cos.ps1 `
+            -ExePath AppleChu/AppleChuConfig.exe `
+            -Version $meta.version `
+            -Channel $meta.channel `
+            -PublishedAt ([long]$meta.timestamp) `
+            -KeepCiCount 5
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -98,7 +135,9 @@ jobs:
 
       - name: Package release
         shell: pwsh
-        run: Compress-Archive -Path AppleChu/* -DestinationPath AppleChu.zip
+        run: |
+          Remove-Item -LiteralPath AppleChu/build-meta.json -ErrorAction SilentlyContinue
+          Compress-Archive -Path AppleChu/* -DestinationPath AppleChu.zip
 
       - uses: softprops/action-gh-release@v2
         with:
