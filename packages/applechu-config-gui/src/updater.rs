@@ -11,6 +11,7 @@ use applechu_config::{build_timestamp, current_channel, is_remote_newer, Release
 use serde::Deserialize;
 
 use crate::http;
+use crate::installer;
 
 pub const DEFAULT_FEED_URL: &str =
     "https://munet-version-config-1251600285.cos.ap-shanghai.myqcloud.com/applechu.json";
@@ -18,6 +19,8 @@ pub const DEFAULT_FEED_URL: &str =
 const STAGING_NAME: &str = ".AppleChuConfig.update.exe";
 const TEMP_NAME: &str = ".AppleChuConfig.update.download";
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(120);
+const CLEANUP_ATTEMPTS: usize = 40;
+const CLEANUP_INTERVAL: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -38,9 +41,52 @@ pub struct FeedEntry {
     pub published_at: u64,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UpdateTargets {
+    pub primary_exe: PathBuf,
+    pub also_replace_exe: Option<PathBuf>,
+}
+
+/// 根据当前运行程序与编辑目录解析需要替换的可执行文件。
+/// 从其他目录启动并安装到游戏目录后，必须优先替换并重启游戏目录内的配置器。
+pub fn resolve_update_targets(
+    current_exe: Option<&Path>,
+    editor_dir: Option<&Path>,
+) -> Option<UpdateTargets> {
+    if let (Some(exe), Some(dir)) = (current_exe, editor_dir) {
+        if exe
+            .parent()
+            .is_some_and(|parent| installer::is_same_path(parent, dir))
+        {
+            return Some(UpdateTargets {
+                primary_exe: exe.to_path_buf(),
+                also_replace_exe: None,
+            });
+        }
+    }
+
+    if let Some(dir) = editor_dir {
+        if let Some(game_exe) = installer::find_config_exe(dir) {
+            let also_replace_exe = current_exe
+                .filter(|exe| exe.is_file() && !installer::is_same_path(exe, &game_exe))
+                .map(Path::to_path_buf);
+            return Some(UpdateTargets {
+                primary_exe: game_exe,
+                also_replace_exe,
+            });
+        }
+    }
+
+    current_exe.map(|exe| UpdateTargets {
+        primary_exe: exe.to_path_buf(),
+        also_replace_exe: None,
+    })
+}
+
 #[derive(Clone, Debug)]
 pub struct RestartPayload {
     pub exe_path: PathBuf,
+    pub cleanup_exe: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -209,8 +255,15 @@ impl UpdateManager {
         });
     }
 
-    pub fn start_download(&self, entry: FeedEntry, repaint: Arc<dyn Fn() + Send + Sync>) {
-        let Ok(exe_path) = std::env::current_exe() else {
+    pub fn start_download(
+        &self,
+        entry: FeedEntry,
+        editor_dir: Option<PathBuf>,
+        repaint: Arc<dyn Fn() + Send + Sync>,
+    ) {
+        let Some(targets) =
+            resolve_update_targets(std::env::current_exe().ok().as_deref(), editor_dir.as_deref())
+        else {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             guard.download_error = Some("无法获取当前程序路径".to_owned());
             return;
@@ -238,14 +291,17 @@ impl UpdateManager {
 
         std::thread::spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                download_and_replace(&exe_path, &entry, &state, &cancel, &repaint)
+                download_and_replace(&targets, &entry, &state, &cancel, &repaint)
             }));
 
             let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
             guard.downloading = false;
             match result {
-                Ok(Ok(())) => {
-                    guard.ready_to_restart = Some(RestartPayload { exe_path });
+                Ok(Ok(cleanup_exe)) => {
+                    guard.ready_to_restart = Some(RestartPayload {
+                        exe_path: targets.primary_exe,
+                        cleanup_exe,
+                    });
                     guard.download_error = None;
                 }
                 Ok(Err(err)) => {
@@ -275,6 +331,48 @@ pub fn clean_leftovers() {
     for name in [STAGING_NAME, TEMP_NAME] {
         let _ = fs::remove_file(exe.with_file_name(name));
     }
+}
+
+/// 清理另一份被同步替换的可执行文件留下的临时文件（与 self-replace-safe 命名保持一致）。
+pub fn clean_leftovers_for(exe: &Path) {
+    let targets = leftover_paths_for(exe);
+    if targets.is_empty() {
+        return;
+    }
+    std::thread::spawn(move || {
+        for _ in 0..CLEANUP_ATTEMPTS {
+            if !remove_files_once(&targets) {
+                return;
+            }
+            std::thread::sleep(CLEANUP_INTERVAL);
+        }
+    });
+}
+
+fn leftover_paths_for(exe: &Path) -> Vec<PathBuf> {
+    let resolved = fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
+    let mut targets = Vec::with_capacity(4);
+    if let Some(stem) = resolved.file_stem().and_then(|value| value.to_str()) {
+        let ext = if cfg!(windows) { ".exe" } else { "" };
+        targets.push(resolved.with_file_name(format!(".{stem}.old{ext}")));
+        targets.push(resolved.with_file_name(format!(".{stem}.new{ext}")));
+    }
+    targets.push(resolved.with_file_name(STAGING_NAME));
+    targets.push(resolved.with_file_name(TEMP_NAME));
+    targets
+}
+
+/// 返回是否仍有文件暂时无法删除（例如旧进程尚未完全退出）。
+fn remove_files_once(targets: &[PathBuf]) -> bool {
+    let mut pending = false;
+    for target in targets {
+        match fs::remove_file(target) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => pending = true,
+        }
+    }
+    pending
 }
 
 pub fn relaunch(exe: &Path, args: &[OsString]) -> Result<(), String> {
@@ -324,19 +422,19 @@ fn fetch_feed(base_url: &str, cancel: &AtomicBool) -> Result<Feed, String> {
 }
 
 fn download_and_replace(
-    exe_path: &Path,
+    targets: &UpdateTargets,
     entry: &FeedEntry,
     state: &Arc<Mutex<UpdateSnapshot>>,
     cancel: &Arc<AtomicBool>,
     repaint: &Arc<dyn Fn() + Send + Sync>,
-) -> Result<(), String> {
+) -> Result<Option<PathBuf>, String> {
     let expected_sha = entry.sha256.trim().to_ascii_lowercase();
     if !is_valid_sha256(&expected_sha) {
         return Err("更新清单中的 SHA256 无效".to_owned());
     }
 
-    let temp_path = exe_path.with_file_name(TEMP_NAME);
-    let staging_path = exe_path.with_file_name(STAGING_NAME);
+    let temp_path = targets.primary_exe.with_file_name(TEMP_NAME);
+    let staging_path = targets.primary_exe.with_file_name(STAGING_NAME);
     let _ = fs::remove_file(&temp_path);
     let mut cleanup = Cleanup(temp_path.clone());
 
@@ -380,9 +478,17 @@ fn download_and_replace(
         return Err(http::CANCELLED_ERROR.to_owned());
     }
 
-    self_replace_safe::replace_exe(exe_path, &staging_path)
+    self_replace_safe::replace_exe(&targets.primary_exe, &staging_path)
         .map_err(|err| format!("替换配置器失败：{err}"))?;
-    Ok(())
+
+    // 在删除暂存包前尽力同步替换原启动处的副本；失败不阻塞主目标更新与重启
+    let cleanup_exe = targets.also_replace_exe.as_ref().and_then(|extra_exe| {
+        self_replace_safe::replace_exe(extra_exe, &staging_path)
+            .ok()
+            .map(|()| extra_exe.clone())
+    });
+
+    Ok(cleanup_exe)
 }
 
 struct Cleanup(PathBuf);
@@ -470,6 +576,101 @@ mod tests {
         assert!(evaluate_feed(&feed, ReleaseChannel::Dev, "v1.0.0", 0).is_none());
     }
 
+    #[test]
+    fn resolves_update_targets_for_installer_and_installed_game_dir() {
+        let root = std::env::temp_dir().join(format!(
+            "applechu-updater-targets-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let download_dir = root.join("downloads");
+        let game_dir = root.join("game");
+        let empty_dir = root.join("empty");
+        fs::create_dir_all(&download_dir).unwrap();
+        fs::create_dir_all(&game_dir).unwrap();
+        fs::create_dir_all(&empty_dir).unwrap();
+
+        let download_exe = download_dir.join(installer::CONFIG_EXE_NAME);
+        let game_exe = game_dir.join(installer::CONFIG_EXE_NAME);
+        let renamed_game_exe = game_dir.join("CustomName.exe");
+        fs::write(&download_exe, b"DOWNLOAD").unwrap();
+        fs::write(&game_exe, b"GAME").unwrap();
+        fs::write(&renamed_game_exe, b"RENAMED").unwrap();
+
+        // 1. 安装器模式只替换当前 exe
+        assert_eq!(
+            resolve_update_targets(Some(&download_exe), None),
+            Some(UpdateTargets {
+                primary_exe: download_exe.clone(),
+                also_replace_exe: None,
+            })
+        );
+
+        // 2. 已在游戏目录内运行（即使重命名）只替换当前 exe
+        assert_eq!(
+            resolve_update_targets(Some(&renamed_game_exe), Some(&game_dir)),
+            Some(UpdateTargets {
+                primary_exe: renamed_game_exe,
+                also_replace_exe: None,
+            })
+        );
+
+        // 3. 从外部目录运行且游戏目录存在 AppleChuConfig.exe -> 双目标替换
+        assert_eq!(
+            resolve_update_targets(Some(&download_exe), Some(&game_dir)),
+            Some(UpdateTargets {
+                primary_exe: game_exe.clone(),
+                also_replace_exe: Some(download_exe.clone()),
+            })
+        );
+
+        // 4. 外部原 exe 已被移动不存在（如从外层移动到 bin/）-> 仅替换游戏目录 exe
+        let moved_away = root.join("outer").join(installer::CONFIG_EXE_NAME);
+        assert_eq!(
+            resolve_update_targets(Some(&moved_away), Some(&game_dir)),
+            Some(UpdateTargets {
+                primary_exe: game_exe,
+                also_replace_exe: None,
+            })
+        );
+
+        // 5. 编辑器打开无 AppleChuConfig.exe 的目录 -> 回退只替换当前 exe
+        assert_eq!(
+            resolve_update_targets(Some(&download_exe), Some(&empty_dir)),
+            Some(UpdateTargets {
+                primary_exe: download_exe,
+                also_replace_exe: None,
+            })
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn leftover_paths_and_remove_files_once_clean_expected_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "applechu-updater-cleanup-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("AppleChuConfig.exe");
+        fs::write(&exe, b"EXE").unwrap();
+
+        let targets = leftover_paths_for(&exe);
+        assert_eq!(targets.len(), 4);
+        for target in &targets {
+            fs::write(target, b"TMP").unwrap();
+        }
+        assert!(!remove_files_once(&targets));
+        for target in &targets {
+            assert!(!target.exists(), "应已删除 {}", target.display());
+        }
+        assert!(exe.exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[cfg(not(windows))]
     #[test]
     fn download_and_replace_validates_size_sha_and_cancel() {
@@ -480,6 +681,10 @@ mod tests {
 
         let src = dir.join("new.exe");
         let exe = dir.join("AppleChuConfig.exe");
+        let targets = UpdateTargets {
+            primary_exe: exe.clone(),
+            also_replace_exe: None,
+        };
         let payload = b"HELLO-NEW-BINARY";
         fs::write(&src, payload).unwrap();
         fs::write(&exe, b"OLD-BINARY").unwrap();
@@ -501,7 +706,7 @@ mod tests {
             published_at: 1,
         };
         assert!(
-            download_and_replace(&exe, &bad_size, &state, &cancel, &repaint)
+            download_and_replace(&targets, &bad_size, &state, &cancel, &repaint)
                 .unwrap_err()
                 .contains("大小不一致")
         );
@@ -516,7 +721,7 @@ mod tests {
             published_at: 1,
         };
         assert!(
-            download_and_replace(&exe, &bad_sha, &state, &cancel, &repaint)
+            download_and_replace(&targets, &bad_sha, &state, &cancel, &repaint)
                 .unwrap_err()
                 .contains("SHA256 校验失败")
         );
@@ -532,16 +737,49 @@ mod tests {
             published_at: 1,
         };
         assert!(http::is_cancelled_error(
-            &download_and_replace(&exe, &good_entry, &state, &cancel, &repaint).unwrap_err()
+            &download_and_replace(&targets, &good_entry, &state, &cancel, &repaint).unwrap_err()
         ));
         assert_eq!(fs::read(&exe).unwrap(), b"OLD-BINARY");
 
         // 4. 正常下载校验并替换
         cancel.store(false, Ordering::SeqCst);
-        download_and_replace(&exe, &good_entry, &state, &cancel, &repaint).unwrap();
+        assert_eq!(
+            download_and_replace(&targets, &good_entry, &state, &cancel, &repaint).unwrap(),
+            None
+        );
         assert_eq!(fs::read(&exe).unwrap(), payload);
         assert!(!dir.join(TEMP_NAME).exists());
         assert!(!dir.join(STAGING_NAME).exists());
+
+        // 5. 双目标替换：主目标与原启动副本同时更新并返回 cleanup_exe
+        let extra_dir = dir.join("extra");
+        fs::create_dir_all(&extra_dir).unwrap();
+        let extra_exe = extra_dir.join("AppleChuConfig.exe");
+        fs::write(&exe, b"OLD-PRIMARY").unwrap();
+        fs::write(&extra_exe, b"OLD-EXTRA").unwrap();
+        let dual_targets = UpdateTargets {
+            primary_exe: exe.clone(),
+            also_replace_exe: Some(extra_exe.clone()),
+        };
+        assert_eq!(
+            download_and_replace(&dual_targets, &good_entry, &state, &cancel, &repaint).unwrap(),
+            Some(extra_exe.clone())
+        );
+        assert_eq!(fs::read(&exe).unwrap(), payload);
+        assert_eq!(fs::read(&extra_exe).unwrap(), payload);
+
+        // 6. 副本替换失败时不影响主目标替换并返回 None
+        fs::write(&exe, b"OLD-PRIMARY-2").unwrap();
+        let missing_extra = dir.join("missing").join("AppleChuConfig.exe");
+        let partial_targets = UpdateTargets {
+            primary_exe: exe.clone(),
+            also_replace_exe: Some(missing_extra),
+        };
+        assert_eq!(
+            download_and_replace(&partial_targets, &good_entry, &state, &cancel, &repaint).unwrap(),
+            None
+        );
+        assert_eq!(fs::read(&exe).unwrap(), payload);
 
         let _ = fs::remove_dir_all(&dir);
     }

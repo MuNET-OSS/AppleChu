@@ -401,7 +401,7 @@ impl EditorState {
                 self.reload_dir(dir, embedded, "已重新加载配置");
             }
             PendingAction::UpdateAndRestart(entry) => {
-                updater.start_download(entry, repaint.clone());
+                updater.start_download(entry, Some(self.dir.clone()), repaint.clone());
             }
         }
     }
@@ -1202,7 +1202,7 @@ impl ConfigApp {
         }
     }
 
-    fn build_relaunch_args(&self) -> Vec<OsString> {
+    fn build_relaunch_args(&self, cleanup_exe: Option<&Path>) -> Vec<OsString> {
         match &self.mode {
             AppMode::Editor(editor) => {
                 let mut args = Vec::new();
@@ -1210,6 +1210,10 @@ impl ConfigApp {
                     args.push(OsString::from("--post-update-dlls"));
                 } else {
                     args.push(OsString::from("--post-update-done"));
+                }
+                if let Some(extra_exe) = cleanup_exe {
+                    args.push(OsString::from("--cleanup-exe"));
+                    args.push(extra_exe.as_os_str().to_owned());
                 }
                 args.push(editor.dir.as_os_str().to_owned());
                 args
@@ -1392,7 +1396,7 @@ impl ConfigApp {
                     self.updater.start_check(true, repaint.clone());
                 }
                 UpdateUiAction::StartDownload(entry) => {
-                    self.updater.start_download(entry, repaint.clone());
+                    self.updater.start_download(entry, None, repaint.clone());
                 }
                 UpdateUiAction::CancelDownload => self.updater.cancel_download(),
                 UpdateUiAction::SwitchChannel(_) => {}
@@ -1433,13 +1437,13 @@ impl eframe::App for ConfigApp {
                     );
                 }
                 AppMode::Installer(_) => {
-                    self.updater.start_download(entry, repaint.clone());
+                    self.updater.start_download(entry, None, repaint.clone());
                 }
             }
         }
 
         if let Some(payload) = self.updater.take_ready_to_restart() {
-            let args = self.build_relaunch_args();
+            let args = self.build_relaunch_args(payload.cleanup_exe.as_deref());
             match updater::relaunch(&payload.exe_path, &args) {
                 Ok(()) => {
                     if let AppMode::Editor(editor) = &mut self.mode {
@@ -1629,7 +1633,6 @@ fn draw_sidebar_version_button(
     snapshot: &UpdateSnapshot,
     selected: bool,
 ) -> bool {
-    let width = ui.available_width();
     if snapshot.downloading {
         let pct = format_percent(snapshot);
         let fill = if selected {
@@ -1643,7 +1646,7 @@ fn draw_sidebar_version_button(
             .corner_radius(CornerRadius::same(7))
             .inner_margin(egui::Margin::symmetric(10, 6))
             .show(ui, |ui| {
-                ui.set_width((width - 20.0).max(0.0));
+                ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 1.0;
                 ui.label(
                     RichText::new(format!("更新中 {pct}%"))
@@ -1669,7 +1672,7 @@ fn draw_sidebar_version_button(
             .corner_radius(CornerRadius::same(7))
             .inner_margin(egui::Margin::symmetric(10, 6))
             .show(ui, |ui| {
-                ui.set_width((width - 20.0).max(0.0));
+                ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 1.0;
                 ui.label(
                     RichText::new("有新版本")
@@ -1705,7 +1708,7 @@ fn draw_sidebar_version_button(
         .corner_radius(CornerRadius::same(7))
         .inner_margin(egui::Margin::symmetric(10, 6))
         .show(ui, |ui| {
-            ui.set_width((width - 20.0).max(0.0));
+            ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 1.0;
             ui.add(
                 egui::Label::new(RichText::new(&primary_line).size(12.0).color(if selected {
@@ -2177,10 +2180,20 @@ mod tests {
             Some((format!("已更新至 {VERSION}").as_str(), false))
         );
         assert_eq!(
-            app.build_relaunch_args(),
+            app.build_relaunch_args(None),
             vec![
                 OsString::from("--post-update-dlls"),
                 game_dir.as_os_str().to_owned()
+            ]
+        );
+        let cleanup_exe = Path::new("/downloads/AppleChuConfig.exe");
+        assert_eq!(
+            app.build_relaunch_args(Some(cleanup_exe)),
+            vec![
+                OsString::from("--post-update-dlls"),
+                OsString::from("--cleanup-exe"),
+                cleanup_exe.as_os_str().to_owned(),
+                game_dir.as_os_str().to_owned(),
             ]
         );
         let _ = std::fs::remove_dir_all(&game_dir);
@@ -2213,7 +2226,7 @@ mod tests {
             Some((format!("已更新至 {VERSION}").as_str(), false))
         );
         assert_eq!(
-            app_empty.build_relaunch_args(),
+            app_empty.build_relaunch_args(None),
             vec![
                 OsString::from("--post-update-done"),
                 empty_dir.as_os_str().to_owned()
@@ -2254,7 +2267,7 @@ mod tests {
             Some(format!("已更新至 {VERSION}").as_str())
         );
         assert_eq!(
-            app.build_relaunch_args(),
+            app.build_relaunch_args(None),
             vec![
                 OsString::from("--post-update-done"),
                 OsString::from("--select-dir"),
@@ -2309,5 +2322,66 @@ mod tests {
             ("v2.2.0".to_owned(), Some("dirty".to_owned()))
         );
         assert_eq!(split_sidebar_version("v2.2.0"), ("v2.2.0".to_owned(), None));
+    }
+
+    #[test]
+    fn sidebar_version_button_stays_within_sidebar_width() {
+        let cases = [
+            UpdateSnapshot::default(),
+            UpdateSnapshot {
+                downloading: true,
+                downloaded: 50,
+                total: 100,
+                ..UpdateSnapshot::default()
+            },
+            UpdateSnapshot {
+                available: Some(FeedEntry {
+                    version: "v2.2.0-62-gfe53eb4-long-branch".to_owned(),
+                    sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                        .to_owned(),
+                    size: 100,
+                    url: "https://example.com/app.exe".to_owned(),
+                    published_at: 1,
+                }),
+                ..UpdateSnapshot::default()
+            },
+        ];
+
+        let ctx = egui::Context::default();
+        for (idx, snapshot) in cases.iter().enumerate() {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(760.0, 560.0))),
+                ..Default::default()
+            };
+            let mut bounds = None;
+            let mut output = ctx.run_ui(input, |ui| {
+                egui::Panel::left(egui::Id::new("test_sidebar").with(idx))
+                    .exact_size(152.0)
+                    .resizable(false)
+                    .frame(
+                        egui::Frame::new()
+                            .fill(theme::SIDEBAR_BG)
+                            .stroke(Stroke::new(1.0, theme::BORDER))
+                            .inner_margin(egui::Margin::symmetric(8, 10)),
+                    )
+                    .show(ui, |ui| {
+                        egui::Panel::bottom(egui::Id::new("test_sidebar_footer").with(idx))
+                            .frame(egui::Frame::NONE)
+                            .show_separator_line(false)
+                            .show(ui, |ui| {
+                                let max_right = ui.max_rect().right();
+                                draw_sidebar_version_button(ui, snapshot, false);
+                                bounds = Some((ui.min_rect().right(), max_right));
+                            });
+                    });
+            });
+            // 无头测试不消费纹理更新，丢弃前显式清空以避免 epaint Drop 断言
+            output.textures_delta.clear();
+            let (min_right, max_right) = bounds.expect("应已渲染侧边栏版本按钮");
+            assert!(
+                min_right <= max_right + 0.01,
+                "case {idx}: 按钮右边界超出侧边栏可用宽度 ({min_right} > {max_right})"
+            );
+        }
     }
 }

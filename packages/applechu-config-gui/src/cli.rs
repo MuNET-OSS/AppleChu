@@ -21,6 +21,10 @@ pub struct CliArgs {
     /// 安装界面更新重启后恢复选中的游戏目录
     #[arg(long, hide = true)]
     pub select_dir: Option<PathBuf>,
+
+    /// 内部重启标志：清理更新前另一份可执行文件留下的临时文件
+    #[arg(long, hide = true)]
+    pub cleanup_exe: Option<PathBuf>,
 }
 
 impl CliArgs {
@@ -62,5 +66,20 @@ mod tests {
         .unwrap();
         assert!(inst.post_update_done);
         assert_eq!(inst.select_dir, Some(PathBuf::from("/games/chuni/bin")));
+
+        let cleanup = CliArgs::try_parse_from([
+            "AppleChuConfig",
+            "--post-update-dlls",
+            "--cleanup-exe",
+            "/downloads/AppleChuConfig.exe",
+            "/games/chuni/bin",
+        ])
+        .unwrap();
+        assert!(cleanup.post_update_dlls);
+        assert_eq!(
+            cleanup.cleanup_exe,
+            Some(PathBuf::from("/downloads/AppleChuConfig.exe"))
+        );
+        assert_eq!(cleanup.target, Some(PathBuf::from("/games/chuni/bin")));
     }
 }

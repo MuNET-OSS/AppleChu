@@ -58,6 +58,10 @@ pub(crate) fn has_applechu_toml(dir: &Path) -> bool {
     find_child_ci(dir, CONFIG_FILENAME).is_some_and(|p| p.is_file())
 }
 
+pub(crate) fn find_config_exe(dir: &Path) -> Option<PathBuf> {
+    find_child_ci(dir, CONFIG_EXE_NAME).filter(|p| p.is_file())
+}
+
 /// 以当前 exe 目录为基准自动探测游戏目录：优先当前目录，其次 `bin/` 子目录，否则不选中。
 pub fn detect_default_install_dir(exe_dir: &Path) -> Option<PathBuf> {
     if has_chusan_app(exe_dir) {
@@ -371,7 +375,7 @@ fn find_child_ci(dir: &Path, target_name: &str) -> Option<PathBuf> {
     None
 }
 
-fn is_same_path(left: &Path, right: &Path) -> bool {
+pub(crate) fn is_same_path(left: &Path, right: &Path) -> bool {
     match (fs::canonicalize(left), fs::canonicalize(right)) {
         (Ok(l), Ok(r)) => l == r,
         _ => left == right,

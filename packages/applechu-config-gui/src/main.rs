@@ -34,6 +34,10 @@ fn main() {
         }
     };
 
+    if let Some(extra_exe) = args.cleanup_exe.as_deref() {
+        updater::clean_leftovers_for(extra_exe);
+    }
+
     let launch = resolve_launch_target(args);
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(APP_TITLE)
