@@ -34,6 +34,9 @@ pub struct LaunchTarget {
     pub cli_dir: Option<PathBuf>,
     pub exe_path: Option<PathBuf>,
     pub exe_dir: PathBuf,
+    pub post_update_dlls: bool,
+    pub post_update_done: bool,
+    pub initial_install_dir: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
@@ -1271,6 +1274,9 @@ mod tests {
                 cli_dir: None,
                 exe_path: None,
                 exe_dir: zip_dir.clone(),
+                post_update_dlls: false,
+                post_update_done: false,
+                initial_install_dir: None,
             },
             embedded,
         );
@@ -1287,6 +1293,9 @@ mod tests {
                 cli_dir: None,
                 exe_path: None,
                 exe_dir: zip_dir.clone(),
+                post_update_dlls: false,
+                post_update_done: false,
+                initial_install_dir: None,
             },
             embedded,
         );
@@ -1307,6 +1316,9 @@ mod tests {
                 cli_dir: None,
                 exe_path: None,
                 exe_dir: game_dir.clone(),
+                post_update_dlls: false,
+                post_update_done: false,
+                initial_install_dir: None,
             },
             embedded,
         );
@@ -1323,6 +1335,9 @@ mod tests {
                 cli_dir: None,
                 exe_path: None,
                 exe_dir: game_dir.clone(),
+                post_update_dlls: false,
+                post_update_done: false,
+                initial_install_dir: None,
             },
             embedded,
         );
@@ -1359,6 +1374,9 @@ mod tests {
                 cli_dir: None,
                 exe_path: None,
                 exe_dir: bin.clone(),
+                post_update_dlls: false,
+                post_update_done: false,
+                initial_install_dir: None,
             },
             EmbeddedDlls {
                 winhttp: None,

@@ -2,20 +2,38 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod app;
+mod cli;
 mod fonts;
+mod http;
 mod installer;
 mod platform;
+mod updater;
 
 use std::path::PathBuf;
 
 use applechu_config_gui::theme;
+use clap::Parser;
 use eframe::egui;
 
 const APP_TITLE: &str = "AppleChu 配置";
 const ICON_ICO: &[u8] = include_bytes!("../assets/icon.ico");
 
 fn main() {
-    let launch = resolve_launch_target();
+    updater::clean_leftovers();
+
+    let args = match cli::CliArgs::try_parse() {
+        Ok(args) => args,
+        Err(err) => {
+            if err.use_stderr() {
+                platform::show_error_dialog(APP_TITLE, &err.to_string());
+                return;
+            }
+            let _ = err.print();
+            return;
+        }
+    };
+
+    let launch = resolve_launch_target(args);
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(APP_TITLE)
         .with_inner_size([760.0, 560.0])
@@ -41,19 +59,9 @@ fn main() {
     }
 }
 
-fn resolve_launch_target() -> app::LaunchTarget {
-    let cli_dir = std::env::args_os().nth(1).and_then(|arg| {
-        let path = PathBuf::from(arg);
-        if path.is_file() {
-            if let Some(parent) = path.parent() {
-                if !parent.as_os_str().is_empty() {
-                    return Some(parent.to_path_buf());
-                }
-                return Some(std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-            }
-        }
-        path.is_dir().then_some(path)
-    });
+fn resolve_launch_target(args: cli::CliArgs) -> app::LaunchTarget {
+    let cli_dir = args.resolved_target_dir();
+    let initial_install_dir = args.select_dir.filter(|dir| dir.is_dir());
 
     let exe_path = std::env::current_exe().ok();
     let exe_dir = exe_path
@@ -65,6 +73,9 @@ fn resolve_launch_target() -> app::LaunchTarget {
         cli_dir,
         exe_path,
         exe_dir,
+        post_update_dlls: args.post_update_dlls,
+        post_update_done: args.post_update_done,
+        initial_install_dir,
     }
 }
 

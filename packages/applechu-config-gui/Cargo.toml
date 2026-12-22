@@ -15,10 +15,20 @@ required-features = ["standalone"]
 
 [features]
 default = ["standalone"]
-standalone = ["dep:eframe", "dep:rfd", "dep:windows-sys"]
+standalone = [
+    "dep:clap",
+    "dep:eframe",
+    "dep:rfd",
+    "dep:self-replace-safe",
+    "dep:serde",
+    "dep:serde_json",
+    "dep:sha2",
+    "dep:windows-sys",
+]
 
 [dependencies]
 applechu-config.workspace = true
+clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage"], optional = true }
 egui = { version = "0.36.2", default-features = false }
 eframe = { version = "0.36.2", default-features = false, features = [
     "accesskit",
@@ -29,6 +39,10 @@ eframe = { version = "0.36.2", default-features = false, features = [
 ], optional = true }
 # 只开 xdg-portal（Linux 后端），不要开 common-controls-v6，避免无清单环境启动报错
 rfd = { version = "0.17", default-features = false, features = ["xdg-portal"], optional = true }
+self-replace-safe = { git = "https://github.com/MuNET-OSS/self-replace-safe", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+sha2 = { workspace = true, optional = true }
 windows-sys = { workspace = true, optional = true }
 
 [build-dependencies]
