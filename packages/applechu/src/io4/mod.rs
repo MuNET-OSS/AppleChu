@@ -2,9 +2,10 @@ pub mod chusan_io4;
 
 use std::ffi::c_void;
 use std::ptr;
-use std::sync::atomic::{fence, Ordering};
-use std::sync::{Condvar, Mutex, Once, OnceLock};
+use std::sync::atomic::{fence, AtomicU8, Ordering};
+use std::sync::{Arc, Condvar, Mutex, Once, OnceLock};
 use std::thread;
+use std::time::Duration;
 
 use once_cell::sync::Lazy;
 use windows_sys::Win32::System::Threading::SetEvent;
@@ -105,10 +106,13 @@ const STATUS_SUCCESS: usize = 0;
 const ERROR_INVALID_FUNCTION: u32 = 1;
 const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
 
+const IO4_SAMPLE_INTERVAL: Duration = Duration::from_millis(4);
+
 static IO4_FD: Mutex<usize> = Mutex::new(0);
-static IO4_DEVICE: Lazy<Mutex<Option<Io4Device<chusan_io4::ChusanIo4Ops>>>> =
+static IO4_DEVICE: Lazy<Mutex<Option<Arc<Io4Device<chusan_io4::ChusanIo4Ops>>>>> =
     Lazy::new(|| Mutex::new(None));
 static IO4_ASYNC: OnceLock<Io4Async> = OnceLock::new();
+static IO4_SAMPLER_STARTED: Once = Once::new();
 
 #[derive(Clone, Copy, Default)]
 pub struct Io4State {
@@ -137,8 +141,8 @@ pub trait Io4Ops: Send + Sync + 'static {
 pub struct Io4Device<O> {
     ops: O,
     foreground_only: bool,
-    system_status: u8,
-    previous_state: Io4State,
+    system_status: AtomicU8,
+    latest_state: Mutex<Io4State>,
 }
 
 #[derive(Clone, Copy)]
@@ -170,8 +174,8 @@ impl<O: Io4Ops> Io4Device<O> {
         Self {
             ops,
             foreground_only,
-            system_status: 0x02,
-            previous_state: Io4State::default(),
+            system_status: AtomicU8::new(0x02),
+            latest_state: Mutex::new(Io4State::default()),
         }
     }
 
@@ -179,15 +183,27 @@ impl<O: Io4Ops> Io4Device<O> {
         path.eq_ignore_ascii_case(IO4_PATH) || path.to_ascii_lowercase().contains("vid_0ca3")
     }
 
-    pub fn read_report(&mut self) -> [u8; REPORT_LEN] {
+    /// 仅由后台采样线程调用：切分辨率时 USER32 可能被 win32k 锁阻塞数百毫秒，
+    /// 因此绝不在持有任何锁的情况下调用焦点检测或 ops.poll()
+    pub fn sample(&self) {
         let is_foreground = !self.foreground_only || foreground_matches("teaGfx DirectX Release");
-        let state = if self.foreground_only && !is_foreground {
-            self.previous_state
-        } else {
-            let state = self.ops.poll();
-            self.previous_state = state;
-            state
-        };
+        if self.foreground_only && !is_foreground {
+            return;
+        }
+        let state = self.ops.poll();
+        if let Ok(mut latest) = self.latest_state.lock() {
+            *latest = state;
+        }
+    }
+
+    /// 仅读取最近一次快照并拼装 HID IN 报告，避免阻塞异步读包触发 amdaemon Error 6401
+    pub fn read_report(&self) -> [u8; REPORT_LEN] {
+        let state = self
+            .latest_state
+            .lock()
+            .map(|latest| *latest)
+            .unwrap_or_default();
+        let system_status = self.system_status.load(Ordering::Acquire);
 
         let mut report = [0u8; REPORT_LEN];
         report[0] = 1;
@@ -196,12 +212,12 @@ impl<O: Io4Ops> Io4Device<O> {
         write_u16s(&mut report, &mut pos, &state.spinners);
         write_u16s(&mut report, &mut pos, &state.chutes);
         write_u16s(&mut report, &mut pos, &state.buttons);
-        report[pos] = self.system_status;
+        report[pos] = system_status;
         report[pos + 1] = 0;
         report
     }
 
-    pub fn write_report(&mut self, report: &[u8]) -> Result<(), i32> {
+    pub fn write_report(&self, report: &[u8]) -> Result<(), i32> {
         if report.len() != REPORT_LEN || report[0] != 0x10 {
             return Err(-1);
         }
@@ -209,17 +225,17 @@ impl<O: Io4Ops> Io4Device<O> {
         match report[1] {
             0x01 => {
                 log_io4("IO4 communication timeout configured");
-                self.system_status = 0x30;
+                self.system_status.store(0x30, Ordering::Release);
                 Ok(())
             }
             0x02 => {
                 log_io4("IO4 sampling count configured");
-                self.system_status = 0x30;
+                self.system_status.store(0x30, Ordering::Release);
                 Ok(())
             }
             0x03 => {
                 log_io4("IO4 board status cleared");
-                self.system_status = 0;
+                self.system_status.store(0, Ordering::Release);
                 Ok(())
             }
             0x04 => self.ops.write_gpio(&report[2..2 + OUT_PAYLOAD_LEN]),
@@ -256,8 +272,15 @@ pub fn init(api: &Api, root: &Config, config: &Io4Config) -> Result<(), String> 
             *io4_fd = crate::util::win32::handle_value(fd);
         }
         if let Ok(mut device) = IO4_DEVICE.lock() {
-            *device = Some(Io4Device::new(chusan_io4::ChusanIo4Ops, config.foreground));
+            *device = Some(Arc::new(Io4Device::new(
+                chusan_io4::ChusanIo4Ops,
+                config.foreground,
+            )));
         }
+        // 将焦点与按键采样放到独立线程，避免切分辨率锁住 win32k 时拖垮 HID 读包
+        IO4_SAMPLER_STARTED.call_once(|| {
+            thread::spawn(io4_sampler_worker);
+        });
         if !iohook::push_handler(io4_irp_handler) {
             return Err("I/O handler table is full".to_owned());
         }
@@ -298,6 +321,19 @@ fn io4_fd() -> usize {
     IO4_FD.lock().map_or(0, |fd| *fd)
 }
 
+fn io4_device() -> Option<Arc<Io4Device<chusan_io4::ChusanIo4Ops>>> {
+    IO4_DEVICE.lock().ok().and_then(|guard| guard.clone())
+}
+
+fn io4_sampler_worker() {
+    loop {
+        if let Some(device) = io4_device() {
+            device.sample();
+        }
+        thread::sleep(IO4_SAMPLE_INTERVAL);
+    }
+}
+
 unsafe fn matches_irp_path(irp: &Irp) -> bool {
     parse_path_a(irp.open_filename_a)
         .or_else(|| parse_path_w(irp.open_filename_w))
@@ -320,10 +356,7 @@ unsafe fn read_report_target(target: Io4ReadTarget) -> i32 {
     if !target.ovl.is_null() {
         return submit_async_read(target);
     }
-    let Ok(mut device) = IO4_DEVICE.lock() else {
-        return iohook::E_FAIL;
-    };
-    let Some(device) = device.as_mut() else {
+    let Some(device) = io4_device() else {
         return iohook::E_FAIL;
     };
     let report = device.read_report();
@@ -399,12 +432,13 @@ unsafe fn io4_async_worker(async_read: *const Io4Async) {
 }
 
 unsafe fn complete_async_read(task: Io4AsyncRead) {
-    let report = IO4_DEVICE
-        .lock()
-        .ok()
-        .and_then(|mut device| device.as_mut().map(Io4Device::read_report))
+    let report = io4_device()
+        .map(|device| device.read_report())
         .unwrap_or([0; REPORT_LEN]);
     ptr::copy_nonoverlapping(report.as_ptr(), task.read_buf as *mut u8, REPORT_LEN);
+    // 让出一次时间片，避免脱离 USER32 后回包过快与 amdaemon 非阻塞轮询竞争导致单 tick 死循环重读，
+    // 同时不使用 Sleep(1) 以免未传 -f 时受 15.6ms 系统时钟粒度影响
+    thread::yield_now();
     let ovl = task.ovl as *mut OVERLAPPED;
     (*ovl).InternalHigh = REPORT_LEN;
     let event = (*ovl).hEvent;
@@ -419,10 +453,7 @@ unsafe fn write_irp(irp: &mut Irp) -> i32 {
     if irp.write_buf.is_null() || irp.nbytes < REPORT_LEN as u32 {
         return iohook::hresult_from_win32(ERROR_INSUFFICIENT_BUFFER);
     }
-    let Ok(mut device) = IO4_DEVICE.lock() else {
-        return iohook::E_FAIL;
-    };
-    let Some(device) = device.as_mut() else {
+    let Some(device) = io4_device() else {
         return iohook::E_FAIL;
     };
     let report = std::slice::from_raw_parts(irp.write_buf, REPORT_LEN);
@@ -490,10 +521,7 @@ unsafe fn write_ioctl_report(irp: &mut Irp) -> i32 {
     if irp.ioctl_in.is_null() || irp.ioctl_in_nbytes < REPORT_LEN as u32 {
         return iohook::hresult_from_win32(ERROR_INSUFFICIENT_BUFFER);
     }
-    let Ok(mut device) = IO4_DEVICE.lock() else {
-        return iohook::E_FAIL;
-    };
-    let Some(device) = device.as_mut() else {
+    let Some(device) = io4_device() else {
         return iohook::E_FAIL;
     };
     let report = std::slice::from_raw_parts(irp.ioctl_in.cast::<u8>(), REPORT_LEN);
@@ -579,5 +607,132 @@ fn write_u16s<const N: usize>(buf: &mut [u8; REPORT_LEN], pos: &mut usize, value
         buf[*pos] = bytes[0];
         buf[*pos + 1] = bytes[1];
         *pos += 2;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    struct BlockingOps {
+        next_state: Mutex<Io4State>,
+        entered_tx: mpsc::Sender<()>,
+        gate: Arc<(Mutex<bool>, Condvar)>,
+    }
+
+    impl Io4Ops for BlockingOps {
+        fn poll(&self) -> Io4State {
+            let _ = self.entered_tx.send(());
+            let (lock, cvar) = &*self.gate;
+            if let Ok(mut released) = lock.lock() {
+                while !*released {
+                    released = match cvar.wait(released) {
+                        Ok(guard) => guard,
+                        Err(_) => break,
+                    };
+                }
+            }
+            self.next_state
+                .lock()
+                .map(|state| *state)
+                .unwrap_or_default()
+        }
+    }
+
+    struct StaticOps;
+
+    impl Io4Ops for StaticOps {
+        fn poll(&self) -> Io4State {
+            Io4State {
+                chutes: [0x0300, 0],
+                buttons: [BUTTON_TEST, BUTTON_SERVICE],
+                ..Io4State::default()
+            }
+        }
+    }
+
+    fn out_report(cmd: u8) -> [u8; REPORT_LEN] {
+        let mut buf = [0u8; REPORT_LEN];
+        buf[0] = 0x10;
+        buf[1] = cmd;
+        buf
+    }
+
+    #[test]
+    fn read_and_write_do_not_block_while_sample_stalls() {
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let ops = BlockingOps {
+            next_state: Mutex::new(Io4State {
+                chutes: [0x0500, 0],
+                buttons: [BUTTON_TEST, 0],
+                ..Io4State::default()
+            }),
+            entered_tx,
+            gate: Arc::clone(&gate),
+        };
+        let device = Arc::new(Io4Device::new(ops, false));
+
+        let sampler_device = Arc::clone(&device);
+        let sampler = thread::spawn(move || sampler_device.sample());
+        entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("sampler did not enter poll");
+
+        let report_before = device.read_report();
+        assert_eq!(report_before[0], 1);
+        assert_eq!(report_before[25..27], [0, 0]);
+        assert_eq!(report_before[29..31], [0, 0]);
+        assert_eq!(report_before[33], 0x02);
+
+        device.write_report(&out_report(0x03)).unwrap();
+        assert_eq!(device.read_report()[33], 0x00);
+
+        device.write_report(&out_report(0x01)).unwrap();
+        assert_eq!(device.read_report()[33], 0x30);
+
+        device.write_report(&out_report(0x02)).unwrap();
+        assert_eq!(device.read_report()[33], 0x30);
+
+        {
+            let (lock, cvar) = &*gate;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
+        }
+        sampler.join().unwrap();
+
+        let report_after = device.read_report();
+        assert_eq!(report_after[25..27], 0x0500u16.to_le_bytes());
+        assert_eq!(report_after[29..31], BUTTON_TEST.to_le_bytes());
+        assert_eq!(report_after[33], 0x30);
+    }
+
+    #[test]
+    fn write_report_updates_system_status_and_encodes_fields() {
+        let device = Io4Device::new(StaticOps, false);
+
+        assert_eq!(device.read_report()[33], 0x02);
+
+        device.sample();
+        let report = device.read_report();
+        assert_eq!(report[0], 1);
+        assert_eq!(report[25..27], 0x0300u16.to_le_bytes());
+        assert_eq!(report[29..31], BUTTON_TEST.to_le_bytes());
+        assert_eq!(report[31..33], BUTTON_SERVICE.to_le_bytes());
+        assert_eq!(report[33], 0x02);
+        assert_eq!(report[34], 0x00);
+
+        device.write_report(&out_report(0x03)).unwrap();
+        assert_eq!(device.read_report()[33], 0x00);
+
+        device.write_report(&out_report(0x01)).unwrap();
+        assert_eq!(device.read_report()[33], 0x30);
+
+        device.write_report(&out_report(0x03)).unwrap();
+        assert_eq!(device.read_report()[33], 0x00);
+
+        device.write_report(&out_report(0x02)).unwrap();
+        assert_eq!(device.read_report()[33], 0x30);
     }
 }
