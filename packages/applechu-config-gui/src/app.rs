@@ -1044,6 +1044,9 @@ impl EditorState {
 
         if !output.recording_key_before
             && !self.editor.is_recording_key()
+            && self.pending_action.is_none()
+            && self.pending_replace.is_none()
+            && self.launch_notice.is_none()
             && ctx.input_mut(|i| {
                 i.consume_shortcut(&egui::KeyboardShortcut::new(
                     egui::Modifiers::COMMAND,

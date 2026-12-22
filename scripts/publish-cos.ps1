@@ -203,6 +203,45 @@ $existingJson = Invoke-WithRetry -Description "读取 $ConfigFile" -Action {
     }
 }
 
+function Parse-AppleChuVersion {
+    param([Parameter(Mandatory)][string]$Raw)
+    $trimmed = $Raw.Trim()
+    $m = [regex]::Match($trimmed, '^[vV]?(\d+)\.(\d+)(?:\.(\d+))?(?:-(\d+)-g[0-9a-fA-F]+)?$')
+    if (-not $m.Success) {
+        return $null
+    }
+    $patch = if ($m.Groups[3].Success) { [long]$m.Groups[3].Value } else { 0L }
+    $commits = if ($m.Groups[4].Success) { [long]$m.Groups[4].Value } else { 0L }
+    return [pscustomobject]@{
+        Major = [long]$m.Groups[1].Value
+        Minor = [long]$m.Groups[2].Value
+        Patch = $patch
+        Commits = $commits
+    }
+}
+
+function Compare-AppleChuVersion {
+    param(
+        [Parameter(Mandatory)][string]$Left,
+        [Parameter(Mandatory)][string]$Right,
+        [Parameter(Mandatory)][ValidateSet('release', 'ci')][string]$Mode
+    )
+    $l = Parse-AppleChuVersion -Raw $Left
+    $r = Parse-AppleChuVersion -Raw $Right
+    if ($null -eq $l -or $null -eq $r) {
+        return 0
+    }
+    foreach ($field in @('Major', 'Minor', 'Patch')) {
+        if ($l.$field -ne $r.$field) {
+            return [Math]::Sign($l.$field - $r.$field)
+        }
+    }
+    if ($Mode -eq 'ci' -and $l.Commits -ne $r.Commits) {
+        return [Math]::Sign($l.Commits - $r.Commits)
+    }
+    return 0
+}
+
 if ($null -ne $existingJson) {
     $parsed = if ($existingJson -is [string]) {
         $existingJson | ConvertFrom-Json
@@ -217,32 +256,53 @@ if ($null -ne $existingJson) {
     }
 }
 
-$feedMap[$Channel] = [ordered]@{
-    version = $Version
-    sha256 = $sha256
-    size = $size
-    url = $downloadUrl
-    publishedAt = $PublishedAt
-}
-
-$feedJson = ($feedMap | ConvertTo-Json -Depth 10)
-$tempFeed = [System.IO.Path]::GetTempFileName()
-try {
-    [System.IO.File]::WriteAllText($tempFeed, $feedJson, [System.Text.UTF8Encoding]::new($false))
-    # 3. 写回更新后的 applechu.json
-    Invoke-WithRetry -Description "上传 $ConfigFile" -Action {
-        $uri = Build-CosUri -Bucket $ConfigBucket -Region $ConfigRegion -Path $ConfigFile
-        $auth = Get-CosAuthorization -Method 'PUT' -Path $ConfigFile
-        $null = Invoke-RestMethod -Uri $uri -Method Put -InFile $tempFeed -ContentType 'application/json; charset=utf-8' -Headers @{
-            'Authorization' = $auth
-            'Cache-Control' = 'no-cache'
-        } -SkipHeaderValidation -TimeoutSec 30
+# 防止较慢的旧构建在发布排队结束后覆盖更新清单中的新版本
+$shouldWriteFeed = $true
+if ($feedMap.Contains($Channel) -and $null -ne $feedMap[$Channel]) {
+    $existingEntry = $feedMap[$Channel]
+    $existingVer = if ($null -ne $existingEntry.PSObject.Properties['version']) { [string]$existingEntry.version } else { '' }
+    $existingTs = if ($null -ne $existingEntry.PSObject.Properties['publishedAt']) { [long]$existingEntry.publishedAt } else { 0L }
+    if (-not [string]::IsNullOrWhiteSpace($existingVer)) {
+        $cmp = Compare-AppleChuVersion -Left $Version -Right $existingVer -Mode $Channel
+        if ($cmp -lt 0) {
+            Write-Host "跳过清单更新：现有 $Channel 版本 $existingVer 新于本次 $Version"
+            $shouldWriteFeed = $false
+        }
+        elseif ($cmp -eq 0 -and $Channel -eq 'ci' -and $existingTs -gt $PublishedAt) {
+            Write-Host "跳过清单更新：现有 $Channel 时间戳 $existingTs 新于本次 $PublishedAt"
+            $shouldWriteFeed = $false
+        }
     }
 }
-finally {
-    Remove-Item -LiteralPath $tempFeed -ErrorAction SilentlyContinue
+
+if ($shouldWriteFeed) {
+    $feedMap[$Channel] = [ordered]@{
+        version = $Version
+        sha256 = $sha256
+        size = $size
+        url = $downloadUrl
+        publishedAt = $PublishedAt
+    }
+
+    $feedJson = ($feedMap | ConvertTo-Json -Depth 10)
+    $tempFeed = [System.IO.Path]::GetTempFileName()
+    try {
+        [System.IO.File]::WriteAllText($tempFeed, $feedJson, [System.Text.UTF8Encoding]::new($false))
+        # 3. 写回更新后的 applechu.json
+        Invoke-WithRetry -Description "上传 $ConfigFile" -Action {
+            $uri = Build-CosUri -Bucket $ConfigBucket -Region $ConfigRegion -Path $ConfigFile
+            $auth = Get-CosAuthorization -Method 'PUT' -Path $ConfigFile
+            $null = Invoke-RestMethod -Uri $uri -Method Put -InFile $tempFeed -ContentType 'application/json; charset=utf-8' -Headers @{
+                'Authorization' = $auth
+                'Cache-Control' = 'no-cache'
+            } -SkipHeaderValidation -TimeoutSec 30
+        }
+    }
+    finally {
+        Remove-Item -LiteralPath $tempFeed -ErrorAction SilentlyContinue
+    }
+    Write-Host "已更新清单：$ConfigFile ($Channel -> $Version)"
 }
-Write-Host "已更新清单：$ConfigFile ($Channel -> $Version)"
 
 # 4. 仅在 CI 渠道发布时清理旧 CI 包（严格限定正则，永不删除正式版 exe）
 if ($Channel -eq 'ci' -and $KeepCiCount -gt 0) {
@@ -307,25 +367,27 @@ if ($Channel -eq 'ci' -and $KeepCiCount -gt 0) {
 }
 
 # 5. 自检公开 feed URL（best-effort）
-$publicFeedUrl = "https://$ConfigBucket.cos.$ConfigRegion.myqcloud.com$ConfigFile"
-$verified = $false
-for ($i = 1; $i -le 3; $i++) {
-    try {
-        $resp = Invoke-RestMethod -Uri "$publicFeedUrl`?t=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())-$i" -Method Get -TimeoutSec 15
-        $servedVer = $resp.$Channel.version
-        if ($servedVer -eq $Version) {
-            $verified = $true
-            break
+if ($shouldWriteFeed) {
+    $publicFeedUrl = "https://$ConfigBucket.cos.$ConfigRegion.myqcloud.com$ConfigFile"
+    $verified = $false
+    for ($i = 1; $i -le 3; $i++) {
+        try {
+            $resp = Invoke-RestMethod -Uri "$publicFeedUrl`?t=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())-$i" -Method Get -TimeoutSec 15
+            $servedVer = $resp.$Channel.version
+            if ($servedVer -eq $Version) {
+                $verified = $true
+                break
+            }
         }
+        catch {
+            # 忽略瞬时缓存/网络抖动
+        }
+        Start-Sleep -Seconds 2
     }
-    catch {
-        # 忽略瞬时缓存/网络抖动
+    if ($verified) {
+        Write-Host "公开清单校验通过：$publicFeedUrl ($Channel -> $Version)"
     }
-    Start-Sleep -Seconds 2
-}
-if ($verified) {
-    Write-Host "公开清单校验通过：$publicFeedUrl ($Channel -> $Version)"
-}
-else {
-    Write-Warning "公开清单暂未反映 $Channel -> $Version（可能存在短暂缓存延迟）"
+    else {
+        Write-Warning "公开清单暂未反映 $Channel -> $Version（可能存在短暂缓存延迟）"
+    }
 }

@@ -81,14 +81,14 @@ pub fn parse_version(raw: &str) -> Option<ParsedVersion> {
 
     let mut parts = core.split('.');
     let major = parts.next()?.parse::<u64>().ok()?;
-    let minor = parts
-        .next()
-        .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or(0);
-    let patch = parts
-        .next()
-        .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or(0);
+    let minor = match parts.next() {
+        None => 0,
+        Some(s) => s.parse::<u64>().ok()?,
+    };
+    let patch = match parts.next() {
+        None => 0,
+        Some(s) => s.parse::<u64>().ok()?,
+    };
     if parts.next().is_some() {
         return None;
     }
@@ -219,6 +219,9 @@ mod tests {
         );
         assert_eq!(parse_version(""), None);
         assert_eq!(parse_version("1.2.3.4"), None);
+        assert_eq!(parse_version("v2.abc"), None);
+        assert_eq!(parse_version("v2.2.xyz"), None);
+        assert_eq!(parse_version("v2..0"), None);
     }
 
     #[test]

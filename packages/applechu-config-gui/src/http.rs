@@ -19,6 +19,7 @@ pub fn hex_lower(bytes: &[u8]) -> String {
 }
 
 pub const CANCELLED_ERROR: &str = "__APPLECHU_CANCELLED__";
+const MAX_TEXT_BYTES: usize = 2 * 1024 * 1024;
 
 pub fn is_cancelled_error(err: &str) -> bool {
     err == CANCELLED_ERROR
@@ -42,7 +43,7 @@ mod windows_http {
 
     use sha2::{Digest, Sha256};
     use windows_sys::core::{PCWSTR, PWSTR};
-    use windows_sys::Win32::Foundation::BOOL;
+    use windows_sys::Win32::Foundation::{GetLastError, BOOL};
     use windows_sys::Win32::Networking::WinHttp::{
         URL_COMPONENTS, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
         WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_INTERNET_SCHEME_HTTP,
@@ -56,9 +57,10 @@ mod windows_http {
 
     const USER_AGENT: &str = concat!("AppleChuConfig/", env!("CARGO_PKG_VERSION"));
     const CHECK_TIMEOUT_MS: i32 = 15_000;
-    const DOWNLOAD_RECV_TIMEOUT_MS: i32 = 60_000;
+    const DOWNLOAD_POLL_TIMEOUT_MS: i32 = 5_000;
+    const DOWNLOAD_MAX_IDLE_POLLS: u32 = 12;
+    const ERROR_WINHTTP_TIMEOUT: u32 = 12_002;
     const READ_CHUNK_SIZE: usize = 32 * 1024;
-    const MAX_TEXT_BYTES: usize = 2 * 1024 * 1024;
 
     type FnWinHttpOpen = unsafe extern "system" fn(PCWSTR, u32, PCWSTR, PCWSTR, u32) -> *mut c_void;
     type FnWinHttpCloseHandle = unsafe extern "system" fn(*mut c_void) -> BOOL;
@@ -408,7 +410,7 @@ mod windows_http {
             return Err(CANCELLED_ERROR.to_owned());
         }
         let api = load_api()?;
-        let (_session, _conn, req) = open_request(api, url, DOWNLOAD_RECV_TIMEOUT_MS)?;
+        let (_session, _conn, req) = open_request(api, url, DOWNLOAD_POLL_TIMEOUT_MS)?;
         let total = query_content_length(api, req.raw);
 
         let mut file =
@@ -416,6 +418,7 @@ mod windows_http {
         let mut hasher = Sha256::new();
         let mut chunk = vec![0u8; READ_CHUNK_SIZE];
         let mut done = 0u64;
+        let mut idle_timeouts = 0u32;
 
         loop {
             if cancel.load(Ordering::SeqCst) {
@@ -423,7 +426,20 @@ mod windows_http {
             }
             let mut avail = 0u32;
             if unsafe { (api.query_data_available)(req.raw, &mut avail) } == 0 {
-                return Err(format!("下载失败：{}", std::io::Error::last_os_error()));
+                let code = unsafe { GetLastError() };
+                if code == ERROR_WINHTTP_TIMEOUT {
+                    idle_timeouts += 1;
+                    if cancel.load(Ordering::SeqCst) {
+                        return Err(CANCELLED_ERROR.to_owned());
+                    }
+                    if idle_timeouts < DOWNLOAD_MAX_IDLE_POLLS {
+                        continue;
+                    }
+                }
+                return Err(format!(
+                    "下载失败：{}",
+                    std::io::Error::from_raw_os_error(code as i32)
+                ));
             }
             if avail == 0 {
                 break;
@@ -433,8 +449,22 @@ mod windows_http {
             if unsafe { (api.read_data)(req.raw, chunk.as_mut_ptr().cast(), to_read, &mut read) }
                 == 0
             {
-                return Err(format!("下载失败：{}", std::io::Error::last_os_error()));
+                let code = unsafe { GetLastError() };
+                if code == ERROR_WINHTTP_TIMEOUT {
+                    idle_timeouts += 1;
+                    if cancel.load(Ordering::SeqCst) {
+                        return Err(CANCELLED_ERROR.to_owned());
+                    }
+                    if idle_timeouts < DOWNLOAD_MAX_IDLE_POLLS {
+                        continue;
+                    }
+                }
+                return Err(format!(
+                    "下载失败：{}",
+                    std::io::Error::from_raw_os_error(code as i32)
+                ));
             }
+            idle_timeouts = 0;
             if read == 0 {
                 break;
             }
@@ -458,12 +488,24 @@ mod windows_http {
 #[cfg(not(windows))]
 mod fallback_http {
     use super::*;
-    use std::fs::{self, File};
+    use std::fs::File;
     use std::io::{Read, Write};
-    use std::process::Command;
+    use std::process::{Command, Stdio};
     use std::sync::atomic::Ordering;
 
     use sha2::{Digest, Sha256};
+
+    fn read_limited_utf8(reader: impl Read) -> Result<String, String> {
+        let mut buf = Vec::new();
+        reader
+            .take((MAX_TEXT_BYTES + 1) as u64)
+            .read_to_end(&mut buf)
+            .map_err(|err| format!("读取更新源失败：{err}"))?;
+        if buf.len() > MAX_TEXT_BYTES {
+            return Err("更新清单响应过大".to_owned());
+        }
+        String::from_utf8(buf).map_err(|err| format!("更新源不是合法 UTF-8：{err}"))
+    }
 
     pub fn get_text(url: &str, cancel: &AtomicBool) -> Result<String, String> {
         if cancel.load(Ordering::SeqCst) {
@@ -471,19 +513,38 @@ mod fallback_http {
         }
         if let Some(path) = url.strip_prefix("file://") {
             let clean = path.split('?').next().unwrap_or(path);
-            return fs::read_to_string(clean).map_err(|err| format!("读取本地更新源失败：{err}"));
+            let file = File::open(clean).map_err(|err| format!("读取本地更新源失败：{err}"))?;
+            return read_limited_utf8(file);
         }
-        let output = Command::new("/usr/bin/curl")
+        let mut child = Command::new("/usr/bin/curl")
             .args(["-X", "GET", "-fsSL", "--max-time", "15", url])
-            .output()
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .map_err(|err| format!("请求更新源失败：{err}"))?;
-        if !output.status.success() {
-            return Err(format!(
-                "请求更新源失败：{}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            ));
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "无法读取 curl 输出".to_owned())?;
+        let text_res = read_limited_utf8(stdout);
+        let status = match text_res {
+            Ok(_) => child
+                .wait()
+                .map_err(|err| format!("等待 curl 失败：{err}"))?,
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(err);
+            }
+        };
+        if !status.success() {
+            let mut err_buf = String::new();
+            if let Some(mut stderr) = child.stderr.take() {
+                let _ = stderr.read_to_string(&mut err_buf);
+            }
+            return Err(format!("请求更新源失败：{}", err_buf.trim()));
         }
-        String::from_utf8(output.stdout).map_err(|err| format!("更新源不是合法 UTF-8：{err}"))
+        text_res
     }
 
     pub fn download_to_file(
@@ -528,25 +589,70 @@ mod fallback_http {
             });
         }
 
-        let status = Command::new("/usr/bin/curl")
-            .args(["-X", "GET", "-fsSL", "-o"])
-            .arg(target)
-            .arg(url)
-            .status()
+        let mut child = Command::new("/usr/bin/curl")
+            .args([
+                "-X",
+                "GET",
+                "-fsSL",
+                "--connect-timeout",
+                "15",
+                "--max-time",
+                "600",
+                url,
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .map_err(|err| format!("下载更新包失败：{err}"))?;
-        if !status.success() {
-            return Err("下载更新包失败".to_owned());
+        let mut stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "无法读取 curl 下载流".to_owned())?;
+        let mut dst = File::create(target).map_err(|err| format!("创建临时下载文件失败：{err}"))?;
+        let mut hasher = Sha256::new();
+        let mut buf = vec![0u8; 32 * 1024];
+        let mut done = 0u64;
+
+        loop {
+            if cancel.load(Ordering::SeqCst) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(CANCELLED_ERROR.to_owned());
+            }
+            let n = match stdout.read(&mut buf) {
+                Ok(n) => n,
+                Err(err) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("读取更新包失败：{err}"));
+                }
+            };
+            if n == 0 {
+                break;
+            }
+            if let Err(err) = dst.write_all(&buf[..n]) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("写入下载文件失败：{err}"));
+            }
+            hasher.update(&buf[..n]);
+            done += n as u64;
+            on_progress(done, None);
         }
+
+        let status = child
+            .wait()
+            .map_err(|err| format!("等待 curl 失败：{err}"))?;
         if cancel.load(Ordering::SeqCst) {
             return Err(CANCELLED_ERROR.to_owned());
         }
-        let bytes = fs::read(target).map_err(|err| format!("读取已下载文件失败：{err}"))?;
-        let mut hasher = Sha256::new();
-        hasher.update(&bytes);
-        let written = bytes.len() as u64;
-        on_progress(written, Some(written));
+        if !status.success() {
+            return Err("下载更新包失败".to_owned());
+        }
+        dst.flush()
+            .map_err(|err| format!("刷新下载文件失败：{err}"))?;
         Ok(DownloadResult {
-            bytes_written: written,
+            bytes_written: done,
             sha256: hex_lower(&hasher.finalize()),
         })
     }

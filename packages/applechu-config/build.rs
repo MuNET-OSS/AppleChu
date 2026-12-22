@@ -126,7 +126,12 @@ fn resolve_git_version(manifest_dir: &Path, pkg_version: &str) -> GitVersionInfo
         };
     };
 
-    let semver = normalize_semver(tag_raw).unwrap_or(fallback_semver);
+    let stable_semver = parse_stable_semver(tag_raw);
+    let semver = stable_semver
+        .clone()
+        .or_else(|| normalize_semver(tag_raw))
+        .unwrap_or(fallback_semver);
+    let is_stable_tag = stable_semver.is_some();
     let is_dirty = !in_ci && is_git_dirty(manifest_dir);
 
     let extra_suffix = resolve_branch_or_pr_suffix(
@@ -138,7 +143,14 @@ fn resolve_git_version(manifest_dir: &Path, pkg_version: &str) -> GitVersionInfo
         &github_head_ref,
     );
 
-    let mut version = if commits == 0 {
+    let mut version = if !is_stable_tag {
+        // 预发布或非法后缀 tag 保留原始标识，绝不截断成稳定版版本号
+        if commits == 0 {
+            tag_raw.to_owned()
+        } else {
+            format!("{tag_raw}-{commits}-g{git_hash}")
+        }
+    } else if commits == 0 {
         format!("v{semver}")
     } else {
         format!("v{semver}-{commits}-g{git_hash}")
@@ -151,7 +163,7 @@ fn resolve_git_version(manifest_dir: &Path, pkg_version: &str) -> GitVersionInfo
         version.push_str("-dirty");
     }
 
-    let channel = if extra_suffix.is_some() || is_dirty {
+    let channel = if !is_stable_tag || extra_suffix.is_some() || is_dirty {
         "dev"
     } else if commits == 0 {
         if in_ci && !github_ref.starts_with("refs/tags/v") {
@@ -186,6 +198,18 @@ fn parse_git_describe_long(raw: &str) -> Option<(&str, u64, String)> {
     Some((tag, commits, hash.to_owned()))
 }
 
+/// 仅接受严格稳定版 tag（例如 `v2.2`、`v2.2.0`）；预发布或非法后缀返回 `None`。
+fn parse_stable_semver(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let without_v = trimmed
+        .strip_prefix('v')
+        .or_else(|| trimmed.strip_prefix('V'))?;
+    if without_v.contains('-') {
+        return None;
+    }
+    parse_numeric_semver_core(without_v)
+}
+
 fn normalize_semver(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     let without_v = trimmed
@@ -193,16 +217,23 @@ fn normalize_semver(raw: &str) -> Option<String> {
         .or_else(|| trimmed.strip_prefix('V'))
         .unwrap_or(trimmed);
     let core = without_v.split('-').next()?;
+    parse_numeric_semver_core(core)
+}
+
+fn parse_numeric_semver_core(core: &str) -> Option<String> {
     let mut parts = core.split('.');
     let major = parts.next()?.parse::<u64>().ok()?;
-    let minor = parts
-        .next()
-        .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or(0);
-    let patch = parts
-        .next()
-        .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or(0);
+    let minor = match parts.next() {
+        None => 0,
+        Some(s) => s.parse::<u64>().ok()?,
+    };
+    let patch = match parts.next() {
+        None => 0,
+        Some(s) => s.parse::<u64>().ok()?,
+    };
+    if parts.next().is_some() {
+        return None;
+    }
     Some(format!("{major}.{minor}.{patch}"))
 }
 
