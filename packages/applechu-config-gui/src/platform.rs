@@ -232,6 +232,8 @@ mod fallback {
     pub fn show_error_dialog(_title: &str, message: &str) {
         eprintln!("{message}");
     }
+
+    pub fn harden_dll_search_path() {}
 }
 
 #[cfg(windows)]
@@ -246,7 +248,10 @@ mod windows_impl {
     use windows_sys::Win32::Graphics::Gdi::{
         EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
     };
-    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    use windows_sys::Win32::System::LibraryLoader::{
+        GetProcAddress, LoadLibraryExW, SetDefaultDllDirectories, SetDllDirectoryW,
+        LOAD_LIBRARY_SEARCH_SYSTEM32,
+    };
     use windows_sys::Win32::System::Registry::{
         RegCloseKey, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE,
         KEY_READ, REG_SZ,
@@ -666,8 +671,14 @@ mod windows_impl {
         type GetAdapterMonitorFn = unsafe extern "system" fn(*mut c_void, u32) -> HMONITOR;
 
         let dll_name: Vec<u16> = "d3d9.dll\0".encode_utf16().collect();
-        // SAFETY: dll_name 以 NUL 结尾
-        let module = unsafe { LoadLibraryW(dll_name.as_ptr()) };
+        // SAFETY: dll_name 以 NUL 结尾，仅从 System32 加载避免误命中游戏目录中的第三方 d3d9.dll
+        let module = unsafe {
+            LoadLibraryExW(
+                dll_name.as_ptr(),
+                ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
+        };
         if module.is_null() {
             return None;
         }
@@ -758,6 +769,22 @@ mod windows_impl {
                 title_w.as_ptr(),
                 MB_OK | MB_ICONERROR,
             );
+        }
+    }
+
+    /// 锁定进程默认 DLL 搜索目录为 System32 并预驻留系统 winmm/winhttp，
+    /// 防止显卡驱动、COM 或 Shell 后续动态加载时误命中游戏 bin 目录中的代理 DLL。
+    pub fn harden_dll_search_path() {
+        let empty: [u16; 1] = [0];
+        // SAFETY: 在 main 首行单线程阶段调用；句柄特意不释放以驻留系统模块
+        unsafe {
+            let _ = SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
+            let _ = SetDllDirectoryW(empty.as_ptr());
+            for name in ["winmm.dll\0", "winhttp.dll\0"] {
+                let wide: Vec<u16> = name.encode_utf16().collect();
+                let _ =
+                    LoadLibraryExW(wide.as_ptr(), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
+            }
         }
     }
 }

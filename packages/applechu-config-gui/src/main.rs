@@ -19,6 +19,7 @@ const APP_TITLE: &str = "AppleChu 配置";
 const ICON_ICO: &[u8] = include_bytes!("../assets/icon.ico");
 
 fn main() {
+    platform::harden_dll_search_path();
     updater::clean_leftovers();
 
     let args = match cli::CliArgs::try_parse() {
