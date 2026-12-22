@@ -50,13 +50,21 @@ pub struct InstallOutcome {
     pub backup_dir_name: Option<String>,
 }
 
+pub(crate) fn has_chusan_app(dir: &Path) -> bool {
+    find_child_ci(dir, GAME_EXE_NAME).is_some_and(|p| p.is_file())
+}
+
+pub(crate) fn has_applechu_toml(dir: &Path) -> bool {
+    find_child_ci(dir, CONFIG_FILENAME).is_some_and(|p| p.is_file())
+}
+
 /// 以当前 exe 目录为基准自动探测游戏目录：优先当前目录，其次 `bin/` 子目录，否则不选中。
 pub fn detect_default_install_dir(exe_dir: &Path) -> Option<PathBuf> {
-    if find_child_ci(exe_dir, GAME_EXE_NAME).is_some_and(|p| p.is_file()) {
+    if has_chusan_app(exe_dir) {
         return Some(exe_dir.to_path_buf());
     }
     if let Some(bin_dir) = find_child_ci(exe_dir, "bin").filter(|p| p.is_dir()) {
-        if find_child_ci(&bin_dir, GAME_EXE_NAME).is_some_and(|p| p.is_file()) {
+        if has_chusan_app(&bin_dir) {
             return Some(bin_dir);
         }
     }
@@ -65,15 +73,15 @@ pub fn detect_default_install_dir(exe_dir: &Path) -> Option<PathBuf> {
 
 /// 检查用户选中目录中的游戏主程序、已有 AppleChu 文件以及待迁移的 `segatools.ini`。
 pub fn inspect_target_dir(dir: &Path) -> TargetDirInspection {
-    let has_chusan_app = find_child_ci(dir, GAME_EXE_NAME).is_some_and(|p| p.is_file());
+    let has_chusan_app = has_chusan_app(dir);
     let suggested_bin_dir = if !has_chusan_app {
         find_child_ci(dir, "bin")
             .filter(|p| p.is_dir())
-            .filter(|bin| find_child_ci(bin, GAME_EXE_NAME).is_some_and(|p| p.is_file()))
+            .filter(|bin| self::has_chusan_app(bin))
     } else {
         None
     };
-    let has_existing_config = find_child_ci(dir, CONFIG_FILENAME).is_some_and(|p| p.is_file());
+    let has_existing_config = has_applechu_toml(dir);
     let has_existing_applechu = has_existing_config
         || find_child_ci(dir, "winhttp.dll").is_some_and(|p| p.is_file())
         || find_child_ci(dir, "winmm.dll").is_some_and(|p| p.is_file())

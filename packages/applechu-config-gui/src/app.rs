@@ -54,11 +54,12 @@ struct InstallerState {
     exe_dir: PathBuf,
     selected_dir: Option<PathBuf>,
     inspection: Option<TargetDirInspection>,
+    can_open_local_config: bool,
     error: Option<String>,
 }
 
 impl InstallerState {
-    fn new(exe_path: Option<PathBuf>, exe_dir: PathBuf) -> Self {
+    fn new(exe_path: Option<PathBuf>, exe_dir: PathBuf, can_open_local_config: bool) -> Self {
         let selected_dir = installer::detect_default_install_dir(&exe_dir);
         let inspection = selected_dir.as_deref().map(installer::inspect_target_dir);
         Self {
@@ -66,6 +67,7 @@ impl InstallerState {
             exe_dir,
             selected_dir,
             inspection,
+            can_open_local_config,
             error: None,
         }
     }
@@ -925,12 +927,18 @@ impl ConfigApp {
             };
         }
 
+        let has_game = installer::has_chusan_app(&launch.exe_dir);
         let report =
             verify_dll_consistency_with_embedded(&launch.exe_dir, embedded.winhttp, embedded.winmm);
-        if report.both_missing() {
+        if !has_game || report.both_missing() {
+            let can_open_local_config = !has_game && installer::has_applechu_toml(&launch.exe_dir);
             Self {
                 embedded,
-                mode: AppMode::Installer(InstallerState::new(launch.exe_path, launch.exe_dir)),
+                mode: AppMode::Installer(InstallerState::new(
+                    launch.exe_path,
+                    launch.exe_dir,
+                    can_open_local_config,
+                )),
             }
         } else {
             Self {
@@ -959,6 +967,7 @@ impl ConfigApp {
         };
 
         let mut finished: Option<InstallOutcome> = None;
+        let mut open_local_dir: Option<PathBuf> = None;
 
         egui::CentralPanel::default()
             .frame(
@@ -1081,12 +1090,29 @@ impl ConfigApp {
                         });
                     });
                 }
+
+                if state.can_open_local_config {
+                    ui.add_space(20.0);
+                    ui.separator();
+                    ui.add_space(10.0);
+                    if banner_action_box(
+                        ui,
+                        BANNER_INFO_BG,
+                        BANNER_INFO_TEXT,
+                        "检测到当前目录存在 AppleChu.toml",
+                        Some(("编辑当前目录配置", false)),
+                    ) {
+                        open_local_dir = Some(state.exe_dir.clone());
+                    }
+                }
             });
 
         if let Some(outcome) = finished {
             let mut editor_state = EditorState::new(outcome.target_dir.clone(), embedded);
             editor_state.install_complete = Some(outcome);
             self.mode = AppMode::Editor(Box::new(editor_state));
+        } else if let Some(dir) = open_local_dir {
+            self.mode = AppMode::Editor(Box::new(EditorState::new(dir, embedded)));
         }
     }
 }
@@ -1198,40 +1224,82 @@ mod tests {
     }
 
     #[test]
-    fn launch_mode_selects_installer_only_when_both_dlls_missing_without_cli_dir() {
-        let dir = std::env::temp_dir().join(format!("applechu-gui-mode-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+    fn launch_mode_requires_game_exe_and_dll_for_direct_editor() {
+        let embedded = EmbeddedDlls {
+            winhttp: None,
+            winmm: None,
+        };
 
-        let app = ConfigApp::new_with_embedded(
+        // 1. 解压 zip 目录：已有双 DLL 和 AppleChu.example.toml，但没有 chusanApp.exe -> 安装器且无本地编辑入口
+        let zip_dir = std::env::temp_dir().join(format!("applechu-gui-zip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&zip_dir);
+        std::fs::create_dir_all(&zip_dir).unwrap();
+        std::fs::write(zip_dir.join("winhttp.dll"), b"").unwrap();
+        std::fs::write(zip_dir.join("winmm.dll"), b"").unwrap();
+        std::fs::write(zip_dir.join("AppleChu.example.toml"), b"").unwrap();
+        let app_zip = ConfigApp::new_with_embedded(
             LaunchTarget {
                 cli_dir: None,
                 exe_path: None,
-                exe_dir: dir.clone(),
+                exe_dir: zip_dir.clone(),
             },
-            EmbeddedDlls {
-                winhttp: None,
-                winmm: None,
-            },
+            embedded,
         );
-        assert!(matches!(app.mode, AppMode::Installer(_)));
+        let AppMode::Installer(st_zip) = &app_zip.mode else {
+            panic!("解压目录缺少 chusanApp.exe 应进入安装器");
+        };
+        assert!(!st_zip.can_open_local_config);
+        assert!(st_zip.selected_dir.is_none());
 
-        // 仅缺一个 DLL 时仍进入编辑模式
-        std::fs::write(dir.join("winhttp.dll"), b"").unwrap();
-        let app2 = ConfigApp::new_with_embedded(
+        // 2. 无 chusanApp.exe 但有 AppleChu.toml -> 安装器且显示编辑当前目录入口
+        std::fs::write(zip_dir.join("AppleChu.toml"), b"ConfigVersion = 2\n").unwrap();
+        let app_toml = ConfigApp::new_with_embedded(
             LaunchTarget {
                 cli_dir: None,
                 exe_path: None,
-                exe_dir: dir.clone(),
+                exe_dir: zip_dir.clone(),
             },
-            EmbeddedDlls {
-                winhttp: None,
-                winmm: None,
-            },
+            embedded,
         );
-        assert!(matches!(app2.mode, AppMode::Editor(_)));
+        let AppMode::Installer(st_toml) = &app_toml.mode else {
+            panic!("无 chusanApp.exe 时应先进入安装器");
+        };
+        assert!(st_toml.can_open_local_config);
+        let _ = std::fs::remove_dir_all(&zip_dir);
 
-        let _ = std::fs::remove_dir_all(&dir);
+        // 3. 有 chusanApp.exe 但双 DLL 均缺失 -> 安装器并默认选中当前目录
+        let game_dir =
+            std::env::temp_dir().join(format!("applechu-gui-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&game_dir);
+        std::fs::create_dir_all(&game_dir).unwrap();
+        std::fs::write(game_dir.join("chusanApp.exe"), b"").unwrap();
+        let app_no_dll = ConfigApp::new_with_embedded(
+            LaunchTarget {
+                cli_dir: None,
+                exe_path: None,
+                exe_dir: game_dir.clone(),
+            },
+            embedded,
+        );
+        let AppMode::Installer(st_no_dll) = &app_no_dll.mode else {
+            panic!("双 DLL 均缺失应进入安装器");
+        };
+        assert!(!st_no_dll.can_open_local_config);
+        assert_eq!(st_no_dll.selected_dir.as_deref(), Some(game_dir.as_path()));
+
+        // 4. 有 chusanApp.exe 且至少存在一个 DLL -> 直接进入编辑模式
+        std::fs::write(game_dir.join("winhttp.dll"), b"").unwrap();
+        let app_editor = ConfigApp::new_with_embedded(
+            LaunchTarget {
+                cli_dir: None,
+                exe_path: None,
+                exe_dir: game_dir.clone(),
+            },
+            embedded,
+        );
+        assert!(matches!(app_editor.mode, AppMode::Editor(_)));
+
+        let _ = std::fs::remove_dir_all(&game_dir);
     }
 
     #[test]
@@ -1244,7 +1312,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&bin).unwrap();
 
-        // 已存在 DLL，确保进入编辑模式而非安装器
+        // 已存在 chusanApp.exe 与 DLL，确保进入编辑模式而非安装器
+        std::fs::write(bin.join("chusanApp.exe"), b"").unwrap();
         std::fs::write(bin.join("winhttp.dll"), b"").unwrap();
         std::fs::write(bin.join("winmm.dll"), b"").unwrap();
         std::fs::write(
