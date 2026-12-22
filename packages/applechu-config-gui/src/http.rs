@@ -128,7 +128,7 @@ mod windows_http {
                         let Some(func) = ptr else {
                             return Err("系统 winhttp.dll 缺少导出函数".to_owned());
                         };
-                        std::mem::transmute::<_, $ty>(func)
+                        std::mem::transmute::<unsafe extern "system" fn() -> isize, $ty>(func)
                     }};
                 }
                 Ok(WinHttpApi {

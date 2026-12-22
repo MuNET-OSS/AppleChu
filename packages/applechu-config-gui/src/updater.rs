@@ -417,6 +417,7 @@ fn now_epoch() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(windows))]
     use sha2::{Digest, Sha256};
 
     const VALID_SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
