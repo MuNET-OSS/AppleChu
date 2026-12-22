@@ -41,7 +41,6 @@ pub struct FeedEntry {
 #[derive(Clone, Debug)]
 pub struct RestartPayload {
     pub exe_path: PathBuf,
-    pub version: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -93,12 +92,6 @@ impl UpdateManager {
 
     pub fn snapshot(&self) -> UpdateSnapshot {
         self.state.lock().map(|s| s.clone()).unwrap_or_default()
-    }
-
-    pub fn feed_entry_for(&self, channel: ReleaseChannel) -> Option<FeedEntry> {
-        let guard = self.state.lock().ok()?;
-        let feed = guard.feed.as_ref()?;
-        entry_for_channel(feed, channel).cloned()
     }
 
     pub fn take_ready_to_restart(&self) -> Option<RestartPayload> {
@@ -252,10 +245,7 @@ impl UpdateManager {
             guard.downloading = false;
             match result {
                 Ok(Ok(())) => {
-                    guard.ready_to_restart = Some(RestartPayload {
-                        exe_path,
-                        version: entry.version,
-                    });
+                    guard.ready_to_restart = Some(RestartPayload { exe_path });
                     guard.download_error = None;
                 }
                 Ok(Err(err)) => {

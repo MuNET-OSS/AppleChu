@@ -6,7 +6,9 @@ mod model;
 pub mod theme;
 
 pub use applechu_config;
-pub use editor::{ConfigEditor, EditorAction, EditorOutput, EditorShowOptions, FilePickKind};
+pub use editor::{
+    section_card, ConfigEditor, EditorAction, EditorOutput, EditorShowOptions, FilePickKind,
+};
 pub use keys::egui_key_to_vk;
 pub use model::{
     is_config_file, is_valid_aime_card, random_aime_card, ComPortInfo, DropTarget,

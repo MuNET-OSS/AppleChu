@@ -94,6 +94,8 @@ pub struct EditorOutput {
     pub drop_rects: Vec<(DropTarget, Rect)>,
     /// 本帧发生的非致命输入提示文本（例如无效键名）。
     pub status_hint: Option<String>,
+    /// 用户本帧点击了左侧栏中的配置页（供宿主退出自定义页）。
+    pub page_selected: bool,
 }
 
 /// 可嵌入任意 `egui::Ui`（如内置小窗口、标签页或独立窗口）的配置编辑器。
@@ -351,6 +353,18 @@ impl ConfigEditor {
         ui: &mut egui::Ui,
         options: &EditorShowOptions,
     ) -> EditorOutput {
+        self.show_with_host(ui, options, false, |_ui| {}, None::<&mut fn(&mut egui::Ui)>)
+    }
+
+    /// 供独立外壳等宿主在左侧栏底部追加入口并挂载自定义页面，同时保持默认库 API 兼容。
+    pub fn show_with_host(
+        &mut self,
+        ui: &mut egui::Ui,
+        options: &EditorShowOptions,
+        custom_page_active: bool,
+        draw_sidebar_footer: impl FnOnce(&mut egui::Ui),
+        draw_custom_page: Option<&mut impl FnMut(&mut egui::Ui)>,
+    ) -> EditorOutput {
         let mut output = EditorOutput {
             recording_key_before: self.recording_key.is_some(),
             ..Default::default()
@@ -371,8 +385,30 @@ impl ConfigEditor {
                 self.draw_internal_banners(ui, scope_id);
             }
 
-            self.draw_sidebar(ui, scope_id);
-            self.draw_content(ui, scope_id, options, &mut output);
+            self.draw_sidebar(
+                ui,
+                scope_id,
+                custom_page_active,
+                &mut output,
+                draw_sidebar_footer,
+            );
+            if custom_page_active {
+                if let Some(draw_page) = draw_custom_page {
+                    egui::CentralPanel::default()
+                        .frame(
+                            egui::Frame::new()
+                                .fill(theme::PAGE_BG)
+                                .inner_margin(egui::Margin::symmetric(20, 16)),
+                        )
+                        .show(ui, |ui| {
+                            draw_page(ui);
+                        });
+                } else {
+                    self.draw_content(ui, scope_id, options, &mut output);
+                }
+            } else {
+                self.draw_content(ui, scope_id, options, &mut output);
+            }
         });
 
         output
@@ -488,7 +524,14 @@ impl ConfigEditor {
             });
     }
 
-    fn draw_sidebar(&mut self, ui: &mut egui::Ui, scope_id: Id) {
+    fn draw_sidebar(
+        &mut self,
+        ui: &mut egui::Ui,
+        scope_id: Id,
+        custom_page_active: bool,
+        output: &mut EditorOutput,
+        draw_sidebar_footer: impl FnOnce(&mut egui::Ui),
+    ) {
         egui::Panel::left(scope_id.with("sidebar"))
             .exact_size(152.0)
             .resizable(false)
@@ -501,12 +544,16 @@ impl ConfigEditor {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 3.0;
                 for page in Page::ALL {
-                    let selected = self.page == page;
+                    let selected = !custom_page_active && self.page == page;
                     if sidebar_item(ui, page.label(), selected).clicked() {
                         self.page = page;
                         self.recording_key = None;
+                        output.page_selected = true;
                     }
                 }
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                    draw_sidebar_footer(ui);
+                });
             });
     }
 
@@ -1660,7 +1707,11 @@ fn sidebar_item(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Respons
     response
 }
 
-fn section_card(ui: &mut egui::Ui, title: Option<&str>, add_contents: impl FnOnce(&mut egui::Ui)) {
+pub fn section_card(
+    ui: &mut egui::Ui,
+    title: Option<&str>,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) {
     egui::Frame::new()
         .fill(theme::CARD_BG)
         .stroke(Stroke::new(1.0, theme::BORDER))

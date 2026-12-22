@@ -1,19 +1,22 @@
 //! 独立桌面配置器外壳：复用 `applechu_config_gui::ConfigEditor`，负责安装模式、版本更新与文件读写。
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use applechu_config::{
-    verify_dll_consistency_with_embedded, AimeMode, DllConsistencyReport, DllVersionRelation,
-    LoadedConfig,
+    current_channel, verify_dll_consistency_with_embedded, AimeMode, DllConsistencyReport,
+    DllVersionRelation, LoadedConfig, ReleaseChannel, VERSION,
 };
 use applechu_config_gui::{
-    is_config_file, theme, ConfigEditor, DropTarget, EditorAction, EditorShowOptions,
+    is_config_file, section_card, theme, ConfigEditor, DropTarget, EditorAction, EditorShowOptions,
     EnvironmentOptions, FilePickKind,
 };
 use eframe::egui::{self, Align2, Color32, CornerRadius, Rect, RichText, Stroke, StrokeKind, Vec2};
 
 use crate::installer::{self, EmbeddedDlls, InstallOutcome, TargetDirInspection};
 use crate::platform;
+use crate::updater::{self, FeedEntry, UpdateManager, UpdateSnapshot};
 
 const BANNER_WARN_BG: Color32 = Color32::from_rgb(0xFF, 0xF1, 0xC9);
 const BANNER_WARN_TEXT: Color32 = Color32::from_rgb(0x7A, 0x52, 0x00);
@@ -44,6 +47,15 @@ enum PendingAction {
     Close,
     SwitchDir(PathBuf),
     Reload,
+    UpdateAndRestart(FeedEntry),
+}
+
+#[derive(Clone, Debug)]
+enum UpdateUiAction {
+    CheckManual,
+    StartDownload(FeedEntry),
+    SwitchChannel(ReleaseChannel),
+    CancelDownload,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -66,11 +78,19 @@ struct InstallerState {
     inspection: Option<TargetDirInspection>,
     can_open_local_config: bool,
     error: Option<String>,
+    just_updated_version: Option<String>,
 }
 
 impl InstallerState {
-    fn new(exe_path: Option<PathBuf>, exe_dir: PathBuf, can_open_local_config: bool) -> Self {
-        let selected_dir = installer::detect_default_install_dir(&exe_dir);
+    fn new(
+        exe_path: Option<PathBuf>,
+        exe_dir: PathBuf,
+        can_open_local_config: bool,
+        initial_install_dir: Option<PathBuf>,
+        just_updated_version: Option<String>,
+    ) -> Self {
+        let selected_dir =
+            initial_install_dir.or_else(|| installer::detect_default_install_dir(&exe_dir));
         let inspection = selected_dir.as_deref().map(installer::inspect_target_dir);
         Self {
             exe_path,
@@ -79,6 +99,7 @@ impl InstallerState {
             inspection,
             can_open_local_config,
             error: None,
+            just_updated_version,
         }
     }
 
@@ -102,6 +123,7 @@ struct EditorState {
     launch_notice: Option<LaunchNotice>,
     migrated_from_segatools: bool,
     allow_close: bool,
+    show_version_page: bool,
 }
 
 impl EditorState {
@@ -140,6 +162,37 @@ impl EditorState {
             launch_notice: None,
             migrated_from_segatools,
             allow_close: false,
+            show_version_page: false,
+        }
+    }
+
+    fn apply_post_update_dlls(&mut self, embedded: EmbeddedDlls) {
+        // 仅在目录原本已有代理 DLL 时自动覆盖，避免在无 DLL 目录误释放组件
+        if self.dll_report.both_missing() {
+            self.set_status(format!("已更新至 {VERSION}"), false);
+            return;
+        }
+        if !embedded.is_complete() {
+            self.set_status(format!("已更新至 {VERSION}"), false);
+            return;
+        }
+        match installer::write_embedded_dlls(&self.dir, embedded, None) {
+            Ok(()) => {
+                self.dll_report = verify_dll_consistency_with_embedded(
+                    &self.dir,
+                    embedded.winhttp,
+                    embedded.winmm,
+                );
+                self.set_status(format!("已更新至 {VERSION}"), false);
+            }
+            Err(err) => {
+                self.dll_report = verify_dll_consistency_with_embedded(
+                    &self.dir,
+                    embedded.winhttp,
+                    embedded.winmm,
+                );
+                self.set_status(format!("已更新至 {VERSION}，但组件更新失败：{err}"), true);
+            }
         }
     }
 
@@ -310,12 +363,18 @@ impl EditorState {
         }
     }
 
-    fn request_action(&mut self, action: PendingAction, embedded: EmbeddedDlls) {
+    fn request_action(
+        &mut self,
+        action: PendingAction,
+        embedded: EmbeddedDlls,
+        updater: &UpdateManager,
+        repaint: &Arc<dyn Fn() + Send + Sync>,
+    ) {
         if self.is_dirty() {
             self.confirm_error = None;
             self.pending_action = Some(action);
         } else {
-            self.run_action(action, embedded, None);
+            self.run_action(action, embedded, None, updater, repaint);
         }
     }
 
@@ -324,6 +383,8 @@ impl EditorState {
         action: PendingAction,
         embedded: EmbeddedDlls,
         ctx: Option<&egui::Context>,
+        updater: &UpdateManager,
+        repaint: &Arc<dyn Fn() + Send + Sync>,
     ) {
         match action {
             PendingAction::Close => {
@@ -339,10 +400,19 @@ impl EditorState {
                 let dir = self.dir.clone();
                 self.reload_dir(dir, embedded, "已重新加载配置");
             }
+            PendingAction::UpdateAndRestart(entry) => {
+                updater.start_download(entry, repaint.clone());
+            }
         }
     }
 
-    fn draw_confirm_dialog(&mut self, ctx: &egui::Context, embedded: EmbeddedDlls) {
+    fn draw_confirm_dialog(
+        &mut self,
+        ctx: &egui::Context,
+        embedded: EmbeddedDlls,
+        updater: &UpdateManager,
+        repaint: &Arc<dyn Fn() + Send + Sync>,
+    ) {
         let Some(action) = self.pending_action.clone() else {
             return;
         };
@@ -374,6 +444,11 @@ impl EditorState {
             PendingAction::Reload => (
                 "当前配置尚未保存，重新加载会丢失更改。",
                 "保存并重载",
+                "放弃修改",
+            ),
+            PendingAction::UpdateAndRestart(_) => (
+                "当前配置尚未保存，更新并重启会丢失更改。",
+                "保存并更新",
                 "放弃修改",
             ),
         };
@@ -434,7 +509,7 @@ impl EditorState {
                 Ok(()) => {
                     self.pending_action = None;
                     self.confirm_error = None;
-                    self.run_action(action, embedded, Some(ctx));
+                    self.run_action(action, embedded, Some(ctx), updater, repaint);
                 }
                 Err(err) => {
                     self.confirm_error = Some(err);
@@ -443,7 +518,7 @@ impl EditorState {
         } else if discard_and_run {
             self.pending_action = None;
             self.confirm_error = None;
-            self.run_action(action, embedded, Some(ctx));
+            self.run_action(action, embedded, Some(ctx), updater, repaint);
         } else if cancel {
             self.pending_action = None;
             self.confirm_error = None;
@@ -584,7 +659,13 @@ impl EditorState {
         })
     }
 
-    fn handle_dropped_files(&mut self, ctx: &egui::Context, embedded: EmbeddedDlls) {
+    fn handle_dropped_files(
+        &mut self,
+        ctx: &egui::Context,
+        embedded: EmbeddedDlls,
+        updater: &UpdateManager,
+        repaint: &Arc<dyn Fn() + Send + Sync>,
+    ) {
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
         if dropped.is_empty() {
             return;
@@ -594,7 +675,12 @@ impl EditorState {
             let path = file.path().to_path_buf();
             if is_config_file(&path) {
                 if let Some(parent) = path.parent() {
-                    self.request_action(PendingAction::SwitchDir(parent.to_path_buf()), embedded);
+                    self.request_action(
+                        PendingAction::SwitchDir(parent.to_path_buf()),
+                        embedded,
+                        updater,
+                        repaint,
+                    );
                     return;
                 }
             }
@@ -802,7 +888,13 @@ impl EditorState {
         }
     }
 
-    fn draw_bottom_bar(&mut self, ui: &mut egui::Ui, embedded: EmbeddedDlls) {
+    fn draw_bottom_bar(
+        &mut self,
+        ui: &mut egui::Ui,
+        embedded: EmbeddedDlls,
+        updater: &UpdateManager,
+        repaint: &Arc<dyn Fn() + Send + Sync>,
+    ) {
         egui::Panel::bottom("bottom_bar")
             .frame(
                 egui::Frame::new()
@@ -827,7 +919,12 @@ impl EditorState {
                             if let Some(dir) =
                                 platform::pick_folder("选择游戏 bin 目录", Some(&self.dir))
                             {
-                                self.request_action(PendingAction::SwitchDir(dir), embedded);
+                                self.request_action(
+                                    PendingAction::SwitchDir(dir),
+                                    embedded,
+                                    updater,
+                                    repaint,
+                                );
                             }
                         }
 
@@ -856,7 +953,12 @@ impl EditorState {
                                 }
                             }
                             if ui.button("重新加载").clicked() {
-                                self.request_action(PendingAction::Reload, embedded);
+                                self.request_action(
+                                    PendingAction::Reload,
+                                    embedded,
+                                    updater,
+                                    repaint,
+                                );
                             }
                             if ui.button("打开配置文件").clicked() {
                                 let path = self.editor.loaded().config_path();
@@ -875,12 +977,19 @@ impl EditorState {
             });
     }
 
-    fn show(&mut self, ui: &mut egui::Ui, embedded: EmbeddedDlls) {
+    fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        embedded: EmbeddedDlls,
+        updater: &UpdateManager,
+        snapshot: &UpdateSnapshot,
+        repaint: &Arc<dyn Fn() + Send + Sync>,
+    ) {
         let ctx = ui.ctx().clone();
         self.drop_rects.clear();
 
         self.draw_top_banners(ui, embedded);
-        self.draw_bottom_bar(ui, embedded);
+        self.draw_bottom_bar(ui, embedded, updater, repaint);
 
         let options = EditorShowOptions {
             use_builtin_theme: false,
@@ -890,7 +999,34 @@ impl EditorState {
             show_com_refresh: true,
             show_drop_hints: true,
         };
-        let output = self.editor.show_with_options(ui, &options);
+
+        let mut open_version_page = false;
+        let mut ui_action: Option<UpdateUiAction> = None;
+        let version_page_active = self.show_version_page;
+
+        let mut draw_version_page = |ui: &mut egui::Ui| {
+            if let Some(action) = draw_version_overview_page(ui, snapshot) {
+                ui_action = Some(action);
+            }
+        };
+
+        let output = self.editor.show_with_host(
+            ui,
+            &options,
+            version_page_active,
+            |ui| {
+                if draw_sidebar_version_button(ui, snapshot, version_page_active) {
+                    open_version_page = true;
+                }
+            },
+            Some(&mut draw_version_page),
+        );
+
+        if open_version_page {
+            self.show_version_page = true;
+        } else if output.page_selected {
+            self.show_version_page = false;
+        }
         if output.changed {
             self.refresh_aime_card_path();
         }
@@ -901,6 +1037,10 @@ impl EditorState {
             self.handle_editor_action(action);
         }
         self.drop_rects = output.drop_rects;
+
+        if let Some(action) = ui_action {
+            self.handle_update_ui_action(action, embedded, updater, repaint);
+        }
 
         if !output.recording_key_before
             && !self.editor.is_recording_key()
@@ -917,16 +1057,47 @@ impl EditorState {
         }
 
         self.draw_drag_overlays(&ctx);
-        self.handle_dropped_files(&ctx, embedded);
+        self.handle_dropped_files(&ctx, embedded, updater, repaint);
 
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && self.is_dirty() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.confirm_error = None;
             self.pending_action = Some(PendingAction::Close);
         }
-        self.draw_confirm_dialog(&ctx, embedded);
+        self.draw_confirm_dialog(&ctx, embedded, updater, repaint);
         self.draw_replace_confirm_dialog(&ctx, embedded);
         self.draw_launch_notice_dialog(&ctx);
+    }
+
+    fn handle_update_ui_action(
+        &mut self,
+        action: UpdateUiAction,
+        embedded: EmbeddedDlls,
+        updater: &UpdateManager,
+        repaint: &Arc<dyn Fn() + Send + Sync>,
+    ) {
+        match action {
+            UpdateUiAction::CheckManual => updater.start_check(true, repaint.clone()),
+            UpdateUiAction::CancelDownload => updater.cancel_download(),
+            UpdateUiAction::StartDownload(entry) => {
+                self.request_action(
+                    PendingAction::UpdateAndRestart(entry),
+                    embedded,
+                    updater,
+                    repaint,
+                );
+            }
+            UpdateUiAction::SwitchChannel(target) => {
+                if let Some(entry) = updater.request_channel_switch(target, repaint.clone()) {
+                    self.request_action(
+                        PendingAction::UpdateAndRestart(entry),
+                        embedded,
+                        updater,
+                        repaint,
+                    );
+                }
+            }
+        }
     }
 }
 
@@ -943,6 +1114,8 @@ enum AppMode {
 pub struct ConfigApp {
     embedded: EmbeddedDlls,
     mode: AppMode,
+    updater: UpdateManager,
+    auto_check_started: bool,
 }
 
 impl ConfigApp {
@@ -952,10 +1125,29 @@ impl ConfigApp {
     }
 
     pub fn new_with_embedded(launch: LaunchTarget, embedded: EmbeddedDlls) -> Self {
-        if let Some(cli_dir) = launch.cli_dir {
+        let updater = UpdateManager::new();
+        if launch.post_update_dlls {
+            let dir = launch.cli_dir.unwrap_or(launch.exe_dir);
+            let mut editor = EditorState::new(dir, embedded);
+            editor.apply_post_update_dlls(embedded);
             return Self {
                 embedded,
-                mode: AppMode::Editor(Box::new(EditorState::new(cli_dir, embedded))),
+                mode: AppMode::Editor(Box::new(editor)),
+                updater,
+                auto_check_started: false,
+            };
+        }
+
+        if let Some(cli_dir) = launch.cli_dir {
+            let mut editor = EditorState::new(cli_dir, embedded);
+            if launch.post_update_done {
+                editor.set_status(format!("已更新至 {VERSION}"), false);
+            }
+            return Self {
+                embedded,
+                mode: AppMode::Editor(Box::new(editor)),
+                updater,
+                auto_check_started: false,
             };
         }
 
@@ -964,18 +1156,31 @@ impl ConfigApp {
             verify_dll_consistency_with_embedded(&launch.exe_dir, embedded.winhttp, embedded.winmm);
         if !has_game || report.both_missing() {
             let can_open_local_config = !has_game && installer::has_applechu_toml(&launch.exe_dir);
+            let just_updated = launch
+                .post_update_done
+                .then(|| format!("已更新至 {VERSION}"));
             Self {
                 embedded,
                 mode: AppMode::Installer(InstallerState::new(
                     launch.exe_path,
                     launch.exe_dir,
                     can_open_local_config,
+                    launch.initial_install_dir,
+                    just_updated,
                 )),
+                updater,
+                auto_check_started: false,
             }
         } else {
+            let mut editor = EditorState::new(launch.exe_dir, embedded);
+            if launch.post_update_done {
+                editor.set_status(format!("已更新至 {VERSION}"), false);
+            }
             Self {
                 embedded,
-                mode: AppMode::Editor(Box::new(EditorState::new(launch.exe_dir, embedded))),
+                mode: AppMode::Editor(Box::new(editor)),
+                updater,
+                auto_check_started: false,
             }
         }
     }
@@ -989,14 +1194,52 @@ impl ConfigApp {
         Self {
             embedded,
             mode: AppMode::Editor(Box::new(EditorState::new(dir, embedded))),
+            updater: UpdateManager::new(),
+            auto_check_started: true,
         }
     }
 
-    fn draw_installer(&mut self, ui: &mut egui::Ui) {
+    fn build_relaunch_args(&self) -> Vec<OsString> {
+        match &self.mode {
+            AppMode::Editor(editor) => {
+                let mut args = Vec::new();
+                if !editor.dll_report.both_missing() {
+                    args.push(OsString::from("--post-update-dlls"));
+                } else {
+                    args.push(OsString::from("--post-update-done"));
+                }
+                args.push(editor.dir.as_os_str().to_owned());
+                args
+            }
+            AppMode::Installer(state) => {
+                let mut args = vec![OsString::from("--post-update-done")];
+                if let Some(dir) = &state.selected_dir {
+                    args.push(OsString::from("--select-dir"));
+                    args.push(dir.as_os_str().to_owned());
+                }
+                args
+            }
+        }
+    }
+
+    fn draw_installer(
+        &mut self,
+        ui: &mut egui::Ui,
+        snapshot: &UpdateSnapshot,
+        repaint: &Arc<dyn Fn() + Send + Sync>,
+    ) {
         let embedded = self.embedded;
         let AppMode::Installer(state) = &mut self.mode else {
             return;
         };
+
+        let mut ui_action: Option<UpdateUiAction> = None;
+        draw_installer_footer(
+            ui,
+            snapshot,
+            state.just_updated_version.as_deref(),
+            &mut ui_action,
+        );
 
         let mut finished: Option<InstallOutcome> = None;
         let mut open_local_dir: Option<PathBuf> = None;
@@ -1139,6 +1382,20 @@ impl ConfigApp {
                 }
             });
 
+        if let Some(action) = ui_action {
+            match action {
+                UpdateUiAction::CheckManual => {
+                    state.just_updated_version = None;
+                    self.updater.start_check(true, repaint.clone());
+                }
+                UpdateUiAction::StartDownload(entry) => {
+                    self.updater.start_download(entry, repaint.clone());
+                }
+                UpdateUiAction::CancelDownload => self.updater.cancel_download(),
+                UpdateUiAction::SwitchChannel(_) => {}
+            }
+        }
+
         if let Some(outcome) = finished {
             let mut editor_state = EditorState::new(outcome.target_dir.clone(), embedded);
             editor_state.launch_notice = Some(LaunchNotice::InstallComplete(outcome));
@@ -1151,12 +1408,452 @@ impl ConfigApp {
 
 impl eframe::App for ConfigApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let repaint: Arc<dyn Fn() + Send + Sync> = {
+            let ctx = ctx.clone();
+            Arc::new(move || ctx.request_repaint())
+        };
+
+        if !self.auto_check_started {
+            self.auto_check_started = true;
+            self.updater.start_check(false, repaint.clone());
+        }
+
+        if let Some(entry) = self.updater.take_pending_switch_entry() {
+            match &mut self.mode {
+                AppMode::Editor(editor) => {
+                    editor.request_action(
+                        PendingAction::UpdateAndRestart(entry),
+                        self.embedded,
+                        &self.updater,
+                        &repaint,
+                    );
+                }
+                AppMode::Installer(_) => {
+                    self.updater.start_download(entry, repaint.clone());
+                }
+            }
+        }
+
+        if let Some(payload) = self.updater.take_ready_to_restart() {
+            let args = self.build_relaunch_args();
+            match updater::relaunch(&payload.exe_path, &args) {
+                Ok(()) => {
+                    if let AppMode::Editor(editor) = &mut self.mode {
+                        editor.allow_close = true;
+                    }
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    return;
+                }
+                Err(err) => match &mut self.mode {
+                    AppMode::Editor(editor) => editor.set_status(err, true),
+                    AppMode::Installer(state) => state.error = Some(err),
+                },
+            }
+        }
+
+        let snapshot = self.updater.snapshot();
         let embedded = self.embedded;
         match &mut self.mode {
-            AppMode::Installer(_) => self.draw_installer(ui),
-            AppMode::Editor(editor) => editor.show(ui, embedded),
+            AppMode::Installer(_) => self.draw_installer(ui, &snapshot, &repaint),
+            AppMode::Editor(editor) => {
+                editor.show(ui, embedded, &self.updater, &snapshot, &repaint);
+            }
         }
     }
+}
+
+fn short_version_display() -> String {
+    match current_channel() {
+        ReleaseChannel::Release => VERSION.to_owned(),
+        ReleaseChannel::Ci => format!("{VERSION} · CI"),
+        ReleaseChannel::Dev => format!("{VERSION} · 测试版"),
+    }
+}
+
+fn format_percent(snapshot: &UpdateSnapshot) -> u32 {
+    (snapshot.progress_fraction() * 100.0).round() as u32
+}
+
+fn draw_installer_footer(
+    ui: &mut egui::Ui,
+    snapshot: &UpdateSnapshot,
+    just_updated: Option<&str>,
+    action: &mut Option<UpdateUiAction>,
+) {
+    egui::Panel::bottom("installer_footer")
+        .frame(
+            egui::Frame::new()
+                .fill(theme::BOTTOM_BG)
+                .stroke(Stroke::new(1.0, theme::BORDER))
+                .inner_margin(egui::Margin::symmetric(16, 8)),
+        )
+        .show(ui, |ui| {
+            ui.set_min_height(theme::CONTROL_HEIGHT);
+            if snapshot.downloading {
+                ui.horizontal(|ui| {
+                    let pct = format_percent(snapshot);
+                    ui.label(
+                        RichText::new(format!("正在下载… {pct}%"))
+                            .size(12.5)
+                            .color(theme::TEXT_PRIMARY),
+                    );
+                    ui.add(
+                        egui::ProgressBar::new(snapshot.progress_fraction())
+                            .desired_width((ui.available_width() - 72.0).max(120.0)),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("取消").clicked() {
+                            *action = Some(UpdateUiAction::CancelDownload);
+                        }
+                    });
+                });
+                return;
+            }
+
+            if let Some(err) = &snapshot.download_error {
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::Label::new(RichText::new(err).size(12.5).color(BANNER_ERR_TEXT))
+                            .truncate(),
+                    )
+                    .on_hover_text(err);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if let Some(entry) = &snapshot.available {
+                            if ui.button("重试").clicked() {
+                                *action = Some(UpdateUiAction::StartDownload(entry.clone()));
+                            }
+                        } else if ui.button("重新检查").clicked() {
+                            *action = Some(UpdateUiAction::CheckManual);
+                        }
+                    });
+                });
+                return;
+            }
+
+            if let Some(entry) = &snapshot.available {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("发现新版本 {}", entry.version))
+                            .size(12.5)
+                            .strong()
+                            .color(BANNER_INFO_TEXT),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if primary_button(ui, "立即更新") {
+                            *action = Some(UpdateUiAction::StartDownload(entry.clone()));
+                        }
+                        ui.label(
+                            RichText::new(short_version_display())
+                                .size(12.0)
+                                .color(theme::TEXT_MUTED),
+                        );
+                    });
+                });
+                return;
+            }
+
+            ui.horizontal(|ui| {
+                if let Some(done_msg) = just_updated {
+                    ui.label(
+                        RichText::new(done_msg)
+                            .size(12.0)
+                            .color(Color32::from_rgb(0x1F, 0x6F, 0x3D)),
+                    );
+                } else if snapshot.last_check_manual && snapshot.checking {
+                    ui.label(
+                        RichText::new("正在检查更新…")
+                            .size(12.0)
+                            .color(theme::TEXT_MUTED),
+                    );
+                } else if snapshot.last_check_manual {
+                    if let Some(err) = &snapshot.check_error {
+                        ui.add(
+                            egui::Label::new(RichText::new(err).size(12.0).color(BANNER_ERR_TEXT))
+                                .truncate(),
+                        )
+                        .on_hover_text(err);
+                    } else if snapshot.check_done {
+                        ui.label(
+                            RichText::new("已是最新版本")
+                                .size(12.0)
+                                .color(theme::TEXT_MUTED),
+                        );
+                    }
+                }
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let version_label = short_version_display();
+                    let resp = ui.add(
+                        egui::Label::new(
+                            RichText::new(&version_label)
+                                .size(12.0)
+                                .color(theme::TEXT_MUTED),
+                        )
+                        .sense(egui::Sense::click()),
+                    );
+                    let resp = resp.on_hover_text(format!(
+                        "{VERSION}（{}），点击检查更新",
+                        current_channel().label()
+                    ));
+                    if resp.clicked() && !snapshot.checking {
+                        *action = Some(UpdateUiAction::CheckManual);
+                    }
+                });
+            });
+        });
+}
+
+fn draw_sidebar_version_button(
+    ui: &mut egui::Ui,
+    snapshot: &UpdateSnapshot,
+    selected: bool,
+) -> bool {
+    let width = ui.available_width();
+    if snapshot.downloading {
+        let pct = format_percent(snapshot);
+        let fill = if selected {
+            theme::NAV_ACTIVE
+        } else {
+            theme::PRIMARY_BTN_BG
+        };
+        let resp = egui::Frame::new()
+            .fill(fill)
+            .stroke(Stroke::new(1.0, theme::ACCENT))
+            .corner_radius(CornerRadius::same(7))
+            .inner_margin(egui::Margin::symmetric(10, 7))
+            .show(ui, |ui| {
+                ui.set_width((width - 20.0).max(0.0));
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new(format!("更新中 {pct}%"))
+                            .size(12.5)
+                            .strong()
+                            .color(theme::TEXT_PRIMARY),
+                    );
+                });
+            })
+            .response
+            .interact(egui::Sense::click());
+        return resp.clicked();
+    }
+
+    if let Some(entry) = &snapshot.available {
+        let fill = if selected {
+            theme::PRIMARY_BTN_HOVER
+        } else {
+            theme::PRIMARY_BTN_BG
+        };
+        let resp = egui::Frame::new()
+            .fill(fill)
+            .stroke(Stroke::new(1.0, theme::ACCENT))
+            .corner_radius(CornerRadius::same(7))
+            .inner_margin(egui::Margin::symmetric(10, 7))
+            .show(ui, |ui| {
+                ui.set_width((width - 20.0).max(0.0));
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new("有新版本")
+                            .size(12.5)
+                            .strong()
+                            .color(theme::TEXT_PRIMARY),
+                    );
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&entry.version)
+                                .size(11.0)
+                                .color(theme::TEXT_PRIMARY),
+                        )
+                        .truncate(),
+                    );
+                });
+            })
+            .response
+            .interact(egui::Sense::click());
+        return resp.clicked();
+    }
+
+    let channel = current_channel();
+    let sub_label = match channel {
+        ReleaseChannel::Release => None,
+        ReleaseChannel::Ci => Some("CI"),
+        ReleaseChannel::Dev => Some("测试版"),
+    };
+    let fill = if selected {
+        theme::NAV_ACTIVE
+    } else {
+        Color32::TRANSPARENT
+    };
+    let resp = egui::Frame::new()
+        .fill(fill)
+        .corner_radius(CornerRadius::same(7))
+        .inner_margin(egui::Margin::symmetric(10, 7))
+        .show(ui, |ui| {
+            ui.set_width((width - 20.0).max(0.0));
+            ui.vertical(|ui| {
+                ui.add(
+                    egui::Label::new(RichText::new(VERSION).size(12.0).color(if selected {
+                        theme::TEXT_PRIMARY
+                    } else {
+                        theme::TEXT_MUTED
+                    }))
+                    .truncate(),
+                );
+                if let Some(sub) = sub_label {
+                    ui.label(RichText::new(sub).size(10.5).color(theme::TEXT_MUTED));
+                }
+            });
+        })
+        .response
+        .interact(egui::Sense::click());
+    if resp.hovered() && !selected {
+        ui.painter().rect_stroke(
+            resp.rect,
+            CornerRadius::same(7),
+            Stroke::new(1.0, theme::BORDER),
+            StrokeKind::Inside,
+        );
+    }
+    resp.on_hover_text(VERSION).clicked()
+}
+
+fn draw_version_overview_page(
+    ui: &mut egui::Ui,
+    snapshot: &UpdateSnapshot,
+) -> Option<UpdateUiAction> {
+    let mut action = None;
+    let channel = current_channel();
+
+    ui.label(
+        RichText::new("版本与更新")
+            .size(19.0)
+            .strong()
+            .color(theme::TEXT_PRIMARY),
+    );
+    ui.add_space(10.0);
+
+    egui::ScrollArea::vertical()
+        .id_salt("version_page_scroll")
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 12.0;
+
+            section_card(ui, Some("当前版本"), |ui| {
+                egui::Grid::new("version_info_grid")
+                    .num_columns(2)
+                    .spacing([18.0, 8.0])
+                    .show(ui, |ui| {
+                        ui.label(RichText::new("版本号").color(theme::TEXT_MUTED));
+                        ui.label(RichText::new(VERSION).strong());
+                        ui.end_row();
+
+                        ui.label(RichText::new("发布渠道").color(theme::TEXT_MUTED));
+                        ui.label(channel.label());
+                        ui.end_row();
+                    });
+
+                ui.add_space(10.0);
+
+                if snapshot.downloading {
+                    let pct = format_percent(snapshot);
+                    let target = snapshot.download_version.as_deref().unwrap_or("");
+                    ui.label(
+                        RichText::new(format!("正在下载… {pct}%"))
+                            .size(13.0)
+                            .color(theme::TEXT_PRIMARY),
+                    );
+                    if !target.is_empty() {
+                        ui.label(RichText::new(target).size(12.0).color(theme::TEXT_MUTED));
+                    }
+                    ui.add_space(4.0);
+                    ui.add(
+                        egui::ProgressBar::new(snapshot.progress_fraction())
+                            .desired_width(ui.available_width().min(360.0)),
+                    );
+                    ui.add_space(8.0);
+                    if ui.button("取消").clicked() {
+                        action = Some(UpdateUiAction::CancelDownload);
+                    }
+                } else {
+                    if let Some(err) = &snapshot.download_error {
+                        banner_box(ui, BANNER_ERR_BG, BANNER_ERR_TEXT, err);
+                        ui.add_space(6.0);
+                    } else if snapshot.checking {
+                        ui.label(
+                            RichText::new("正在检查更新…")
+                                .size(13.0)
+                                .color(theme::TEXT_MUTED),
+                        );
+                        ui.add_space(6.0);
+                    } else if let Some(entry) = &snapshot.available {
+                        ui.label(
+                            RichText::new(format!("发现新版本 {}", entry.version))
+                                .size(13.0)
+                                .strong()
+                                .color(BANNER_INFO_TEXT),
+                        );
+                        ui.add_space(6.0);
+                    } else if let Some(err) = &snapshot.check_error {
+                        banner_box(ui, BANNER_ERR_BG, BANNER_ERR_TEXT, err);
+                        ui.add_space(6.0);
+                    } else if snapshot.check_done && channel != ReleaseChannel::Dev {
+                        ui.label(
+                            RichText::new("已是最新版本")
+                                .size(13.0)
+                                .color(theme::TEXT_MUTED),
+                        );
+                        ui.add_space(6.0);
+                    }
+
+                    ui.horizontal(|ui| {
+                        if let Some(entry) = &snapshot.available {
+                            if primary_button(ui, "立即更新") {
+                                action = Some(UpdateUiAction::StartDownload(entry.clone()));
+                            }
+                            if ui.button("重新检查").clicked() {
+                                action = Some(UpdateUiAction::CheckManual);
+                            }
+                        } else if ui
+                            .add_enabled(!snapshot.checking, egui::Button::new("检查更新"))
+                            .clicked()
+                        {
+                            action = Some(UpdateUiAction::CheckManual);
+                        }
+                    });
+                }
+            });
+
+            section_card(ui, Some("切换渠道"), |ui| {
+                let busy = snapshot.downloading || snapshot.checking;
+                let targets: &[(&str, &str, ReleaseChannel)] = match channel {
+                    ReleaseChannel::Release => {
+                        &[("切换到 CI 版", "获取最新提交构建", ReleaseChannel::Ci)]
+                    }
+                    ReleaseChannel::Ci => {
+                        &[("切换到正式版", "回到最新稳定版本", ReleaseChannel::Release)]
+                    }
+                    ReleaseChannel::Dev => &[
+                        ("切换到正式版", "回到最新稳定版本", ReleaseChannel::Release),
+                        ("切换到 CI 版", "获取最新提交构建", ReleaseChannel::Ci),
+                    ],
+                };
+                for (index, (btn_label, desc, target)) in targets.iter().enumerate() {
+                    if index > 0 {
+                        ui.add_space(8.0);
+                    }
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(!busy, egui::Button::new(*btn_label))
+                            .clicked()
+                        {
+                            action = Some(UpdateUiAction::SwitchChannel(*target));
+                        }
+                        ui.label(RichText::new(*desc).size(12.5).color(theme::TEXT_MUTED));
+                    });
+                }
+            });
+        });
+
+    action
 }
 
 fn draw_modal_backdrop(ctx: &egui::Context, id: &'static str) {
@@ -1416,5 +2113,162 @@ mod tests {
         assert!(bin.join("backup").join("启动.bat").exists());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn post_update_dlls_updates_existing_and_skips_empty_dir() {
+        const FAKE_HTTP: &[u8] = b"NEW-HTTP-APPLECHU_BUILD_ID=2.2.0+1700000001+bbbb\0";
+        const FAKE_MM: &[u8] = b"NEW-MM-APPLECHU_BUILD_ID=2.2.0+1700000001+bbbb\0";
+        let embedded = EmbeddedDlls {
+            winhttp: Some(FAKE_HTTP),
+            winmm: Some(FAKE_MM),
+        };
+
+        // 1. 已有旧 DLL -> 重启后自动覆盖为内置版本
+        let game_dir =
+            std::env::temp_dir().join(format!("applechu-gui-post-upd-dll-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&game_dir);
+        std::fs::create_dir_all(&game_dir).unwrap();
+        std::fs::write(game_dir.join("chusanApp.exe"), b"").unwrap();
+        std::fs::write(game_dir.join("winhttp.dll"), b"OLD-HTTP").unwrap();
+        std::fs::write(game_dir.join("winmm.dll"), b"OLD-MM").unwrap();
+
+        let app = ConfigApp::new_with_embedded(
+            LaunchTarget {
+                cli_dir: Some(game_dir.clone()),
+                exe_path: None,
+                exe_dir: game_dir.clone(),
+                post_update_dlls: true,
+                post_update_done: false,
+                initial_install_dir: None,
+            },
+            embedded,
+        );
+        let AppMode::Editor(state) = &app.mode else {
+            panic!("post_update_dlls 应进入编辑模式");
+        };
+        assert!(state.dll_report.is_ok());
+        assert_eq!(
+            std::fs::read(game_dir.join("winhttp.dll")).unwrap(),
+            FAKE_HTTP
+        );
+        assert_eq!(std::fs::read(game_dir.join("winmm.dll")).unwrap(), FAKE_MM);
+        assert_eq!(
+            state.status.as_ref().map(|(m, e)| (m.as_str(), *e)),
+            Some((format!("已更新至 {VERSION}").as_str(), false))
+        );
+        assert_eq!(
+            app.build_relaunch_args(),
+            vec![
+                OsString::from("--post-update-dlls"),
+                game_dir.as_os_str().to_owned()
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&game_dir);
+
+        // 2. 无 DLL 目录 -> 不误释放组件
+        let empty_dir = std::env::temp_dir().join(format!(
+            "applechu-gui-post-upd-empty-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&empty_dir);
+        std::fs::create_dir_all(&empty_dir).unwrap();
+        let app_empty = ConfigApp::new_with_embedded(
+            LaunchTarget {
+                cli_dir: Some(empty_dir.clone()),
+                exe_path: None,
+                exe_dir: empty_dir.clone(),
+                post_update_dlls: true,
+                post_update_done: false,
+                initial_install_dir: None,
+            },
+            embedded,
+        );
+        let AppMode::Editor(empty_state) = &app_empty.mode else {
+            panic!("期望进入编辑模式");
+        };
+        assert!(!empty_dir.join("winhttp.dll").exists());
+        assert!(!empty_dir.join("winmm.dll").exists());
+        assert_eq!(
+            empty_state.status.as_ref().map(|(m, e)| (m.as_str(), *e)),
+            Some((format!("已更新至 {VERSION}").as_str(), false))
+        );
+        assert_eq!(
+            app_empty.build_relaunch_args(),
+            vec![
+                OsString::from("--post-update-done"),
+                empty_dir.as_os_str().to_owned()
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&empty_dir);
+    }
+
+    #[test]
+    fn installer_restores_selected_dir_and_dirty_editor_confirms_update() {
+        let dir =
+            std::env::temp_dir().join(format!("applechu-gui-inst-restore-{}", std::process::id()));
+        let target = dir.join("game");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("chusanApp.exe"), b"").unwrap();
+
+        let app = ConfigApp::new_with_embedded(
+            LaunchTarget {
+                cli_dir: None,
+                exe_path: None,
+                exe_dir: dir.clone(),
+                post_update_dlls: false,
+                post_update_done: true,
+                initial_install_dir: Some(target.clone()),
+            },
+            EmbeddedDlls {
+                winhttp: None,
+                winmm: None,
+            },
+        );
+        let AppMode::Installer(inst) = &app.mode else {
+            panic!("期望保持在安装模式");
+        };
+        assert_eq!(inst.selected_dir.as_deref(), Some(target.as_path()));
+        assert_eq!(
+            inst.just_updated_version.as_deref(),
+            Some(format!("已更新至 {VERSION}").as_str())
+        );
+        assert_eq!(
+            app.build_relaunch_args(),
+            vec![
+                OsString::from("--post-update-done"),
+                OsString::from("--select-dir"),
+                target.as_os_str().to_owned(),
+            ]
+        );
+
+        // 编辑模式有未保存修改时，请求更新应进入 PendingAction::UpdateAndRestart
+        let mut ed_app = ConfigApp::new_editor(target.clone());
+        let updater = UpdateManager::new();
+        let repaint: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        let AppMode::Editor(editor) = &mut ed_app.mode else {
+            panic!("期望编辑模式");
+        };
+        editor.editor.mark_changed();
+        let entry = FeedEntry {
+            version: "v9.9.9".to_owned(),
+            sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_owned(),
+            size: 10,
+            url: "https://example.com/app.exe".to_owned(),
+            published_at: 1,
+        };
+        editor.handle_update_ui_action(
+            UpdateUiAction::StartDownload(entry),
+            ed_app.embedded,
+            &updater,
+            &repaint,
+        );
+        assert!(matches!(
+            editor.pending_action,
+            Some(PendingAction::UpdateAndRestart(_))
+        ));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
