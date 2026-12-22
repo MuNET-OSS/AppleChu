@@ -181,7 +181,7 @@ Invoke-WithRetry -Description "上传 $remoteExePath" -Action {
     $null = Invoke-RestMethod -Uri $uri -Method Put -InFile $ExePath -ContentType 'application/octet-stream' -Headers @{
         'Authorization' = $auth
         'Cache-Control' = 'public, max-age=31536000, immutable'
-    } -TimeoutSec 120
+    } -SkipHeaderValidation -TimeoutSec 120
 }
 Write-Host "已上传安装包：$downloadUrl"
 
@@ -193,7 +193,7 @@ $existingJson = Invoke-WithRetry -Description "读取 $ConfigFile" -Action {
     try {
         return Invoke-RestMethod -Uri $uri -Method Get -Headers @{
             'Authorization' = $auth
-        } -TimeoutSec 30
+        } -SkipHeaderValidation -TimeoutSec 30
     }
     catch {
         if ((Get-HttpStatusCode -ErrorRecord $_) -eq 404) {
@@ -236,7 +236,7 @@ try {
         $null = Invoke-RestMethod -Uri $uri -Method Put -InFile $tempFeed -ContentType 'application/json; charset=utf-8' -Headers @{
             'Authorization' = $auth
             'Cache-Control' = 'no-cache'
-        } -TimeoutSec 30
+        } -SkipHeaderValidation -TimeoutSec 30
     }
 }
 finally {
@@ -257,7 +257,7 @@ if ($Channel -eq 'ci' -and $KeepCiCount -gt 0) {
             $auth = Get-CosAuthorization -Method 'GET' -Path '/' -QueryParams $query
             return Invoke-RestMethod -Uri $uri -Method Get -Headers @{
                 'Authorization' = $auth
-            } -TimeoutSec 30
+            } -SkipHeaderValidation -TimeoutSec 30
         }
         [xml]$doc = $listXmlText
         $contentNodes = $doc.SelectNodes('//*[local-name()="Contents"]')
@@ -291,7 +291,7 @@ if ($Channel -eq 'ci' -and $KeepCiCount -gt 0) {
                         $delAuth = Get-CosAuthorization -Method 'DELETE' -Path $delPath
                         $null = Invoke-RestMethod -Uri $delUri -Method Delete -Headers @{
                             'Authorization' = $delAuth
-                        } -TimeoutSec 30
+                        } -SkipHeaderValidation -TimeoutSec 30
                     }
                     Write-Host "已清理旧 CI 包：$delPath"
                 }
