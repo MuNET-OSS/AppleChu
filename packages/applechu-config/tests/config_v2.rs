@@ -470,8 +470,7 @@ fn build_id_parsing_comparison_and_embedded_byte_verification() {
     let emb_http = b"MZ-APPLECHU_BUILD_ID=2.1.0+1766400000+1111\0-v1".to_vec();
     let emb_mm = b"MZ-APPLECHU_BUILD_ID=2.1.0+1766400000+1111\0-mm1".to_vec();
 
-    let report_missing =
-        verify_dll_consistency_with_embedded(&dir, Some(&emb_http), Some(&emb_mm));
+    let report_missing = verify_dll_consistency_with_embedded(&dir, Some(&emb_http), Some(&emb_mm));
     assert!(report_missing.both_missing());
     assert_eq!(
         report_missing.missing_names(),

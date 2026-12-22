@@ -7,9 +7,7 @@
 
 use std::collections::HashMap;
 
-use crate::schema::{
-    Config, ConfigDiagnostic, ExplicitFlags, UnknownEntries, DEFAULT_AIME_PATH,
-};
+use crate::schema::{Config, ConfigDiagnostic, ExplicitFlags, UnknownEntries, DEFAULT_AIME_PATH};
 use crate::types::{AimeMode, CabinetMode, ControllerMode, VirtualKey};
 
 pub const SEGATOOLS_FILENAME: &str = "segatools.ini";

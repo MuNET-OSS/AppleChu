@@ -20,7 +20,6 @@ pub use build_id::{
 
 pub use migrate::migrate_v1_to_v2;
 pub use render::{render_example_toml, render_full_toml, render_initial_toml, render_user_toml};
-pub use segatools::{migrate_segatools_ini, SEGATOOLS_FILENAME};
 pub use schema::{
     is_valid_keychip, AdvancedAmdaemonConfig, AdvancedConfig, AdvancedDnsConfig,
     AdvancedHardwareConfig, AdvancedKeychipConfig, AdvancedKeysConfig, AdvancedPlatformConfig,
@@ -28,6 +27,7 @@ pub use schema::{
     GameplayConfig, ServerConfig, UnknownEntries, UnlockerConfig, DEFAULT_CELLS, DEFAULT_IR,
     EXAMPLE_KEYCHIP,
 };
+pub use segatools::{migrate_segatools_ini, SEGATOOLS_FILENAME};
 pub use types::{AimeMode, CabinetMode, ControllerMode, VirtualKey};
 
 pub const CONFIG_VERSION: i64 = 2;
@@ -156,8 +156,7 @@ impl LoadedConfig {
 
     /// 从 `segatools.ini` 文本差量迁移构造 `LoadedConfig`（不立即写盘）。
     pub fn from_segatools_ini(base_dir: impl AsRef<Path>, source: &str) -> Self {
-        let (config, explicit, unknown, mut diagnostics) =
-            segatools::migrate_segatools_ini(source);
+        let (config, explicit, unknown, mut diagnostics) = segatools::migrate_segatools_ini(source);
         let parse_errors: Vec<ConfigDiagnostic> = diagnostics
             .iter()
             .filter(|d| d.level == DiagnosticLevel::Error)

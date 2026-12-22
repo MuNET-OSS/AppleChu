@@ -104,12 +104,10 @@ enable=1
     assert!(!cfg.explicit.has_prefix("Advanced."));
     let advanced_tail = toml.split("[Advanced]").nth(1).unwrap_or("");
     assert!(
-        advanced_tail
-            .lines()
-            .all(|line| {
-                let t = line.trim();
-                t.is_empty() || t.starts_with('#')
-            }),
+        advanced_tail.lines().all(|line| {
+            let t = line.trim();
+            t.is_empty() || t.starts_with('#')
+        }),
         "不应有非注释的 [Advanced] 项: {advanced_tail}"
     );
 }
@@ -222,7 +220,10 @@ id=A69E-01A88888888
     assert_eq!(cfg.advanced.hardware.led_serial_port, "COM9");
     assert_eq!(cfg.advanced.hardware.led_serial_baud, 115_200);
     assert!(cfg.advanced.hardware.led_controller_openithm);
-    assert_eq!(cfg.advanced.platform.misc_next_process, r"DEVICE\MyNext.txt");
+    assert_eq!(
+        cfg.advanced.platform.misc_next_process,
+        r"DEVICE\MyNext.txt"
+    );
     assert_eq!(cfg.advanced.platform.clock_timezone, "real");
     assert!(cfg.advanced.platform.clock_writeable);
     assert!(cfg.advanced.platform.openssl_force_legacy_sha);
@@ -264,7 +265,10 @@ portNo2=13
     let cfg = LoadedConfig::from_segatools_ini(".", single_ini);
     assert!(cfg.is_valid());
     assert_eq!(cfg.server.aimedb, None);
-    assert_eq!(cfg.cabinet.aime, AimeMode::Dll("custom_aime.dll".to_owned()));
+    assert_eq!(
+        cfg.cabinet.aime,
+        AimeMode::Dll("custom_aime.dll".to_owned())
+    );
     assert_eq!(
         cfg.cabinet.controller,
         ControllerMode::Dll("tasoller_plus.dll".to_owned())
@@ -300,7 +304,11 @@ fn migrates_missing_keychip_can_write_rendered_atomic() {
     let dir = std::env::temp_dir().join(format!("applechu-segatools-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("segatools.ini"), "[dns]\ndefault=play.example.com\n").unwrap();
+    std::fs::write(
+        dir.join("segatools.ini"),
+        "[dns]\ndefault=play.example.com\n",
+    )
+    .unwrap();
 
     let cfg = LoadedConfig::load_segatools_from_dir(&dir).unwrap();
     assert!(!cfg.is_valid());

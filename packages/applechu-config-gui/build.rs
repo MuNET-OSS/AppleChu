@@ -48,9 +48,7 @@ fn generate_embedded_dlls() {
         (None, None) => "pub const EMBEDDED_WINHTTP_DLL: Option<&[u8]> = None;\n\
                          pub const EMBEDDED_WINMM_DLL: Option<&[u8]> = None;\n"
             .to_owned(),
-        _ => panic!(
-            "嵌入 DLL 需要同时设置 {WINHTTP_ENV} 与 {WINMM_ENV}，禁止只嵌入单个文件"
-        ),
+        _ => panic!("嵌入 DLL 需要同时设置 {WINHTTP_ENV} 与 {WINMM_ENV}，禁止只嵌入单个文件"),
     };
 
     let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR must be set"));
@@ -68,6 +66,9 @@ fn read_nonempty_env_path(name: &str) -> Option<PathBuf> {
 
 fn ensure_file_exists(env_name: &str, path: &Path) {
     if !path.is_file() {
-        panic!("环境变量 {env_name} 指向的 DLL 文件不存在: {}", path.display());
+        panic!(
+            "环境变量 {env_name} 指向的 DLL 文件不存在: {}",
+            path.display()
+        );
     }
 }
