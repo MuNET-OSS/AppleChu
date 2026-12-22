@@ -120,6 +120,86 @@ pub fn write_aime_card(path: &Path, card: &str) -> Result<(), std::io::Error> {
     fs::write(path, format!("{card}\r\n"))
 }
 
+/// 原子替换写入二进制 DLL；遇到占用或拒绝访问时提示用户先关闭游戏进程。
+pub fn write_binary_replacing(target: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = target.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|err| format!("创建目录失败：{err}"))?;
+        }
+    }
+    let name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("文件");
+    let temp = target.with_extension(format!("dll.{}.tmp", std::process::id()));
+    if let Err(err) = fs::write(&temp, bytes) {
+        let _ = fs::remove_file(&temp);
+        return Err(format_write_error(name, &err));
+    }
+    if let Err(err) = move_file_replacing(&temp, target) {
+        let _ = fs::remove_file(&temp);
+        return Err(format_write_error(name, &err));
+    }
+    Ok(())
+}
+
+fn format_write_error(name: &str, err: &std::io::Error) -> String {
+    let raw = err.raw_os_error();
+    let busy =
+        err.kind() == std::io::ErrorKind::PermissionDenied || matches!(raw, Some(5 | 32 | 33));
+    if busy {
+        format!(
+            "写入 {name} 失败：文件正被占用或无写入权限，请先关闭 chusanApp.exe 和 amdaemon.exe"
+        )
+    } else {
+        format!("写入 {name} 失败：{err}")
+    }
+}
+
+/// 移动并覆盖目标文件。Windows 使用 MoveFileExW，支持同卷移动正在运行的 exe。
+pub fn move_file_replacing(src: &Path, dst: &Path) -> Result<(), std::io::Error> {
+    if let Some(parent) = dst.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+        const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+        const MOVEFILE_COPY_ALLOWED: u32 = 0x2;
+        extern "system" {
+            fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
+        }
+        let src_wide: Vec<u16> = src.as_os_str().encode_wide().chain(Some(0)).collect();
+        let dst_wide: Vec<u16> = dst.as_os_str().encode_wide().chain(Some(0)).collect();
+        // SAFETY: src_wide 与 dst_wide 均以 NUL 结尾且在调用期间有效
+        let ok = unsafe {
+            MoveFileExW(
+                src_wide.as_ptr(),
+                dst_wide.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH | MOVEFILE_COPY_ALLOWED,
+            )
+        };
+        if ok == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        match fs::rename(src, dst) {
+            Ok(()) => Ok(()),
+            Err(_) => {
+                fs::copy(src, dst)?;
+                fs::remove_file(src)?;
+                Ok(())
+            }
+        }
+    }
+}
+
 #[cfg(windows)]
 pub use windows_impl::*;
 
