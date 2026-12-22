@@ -1014,11 +1014,11 @@ impl EditorState {
             ui,
             &options,
             version_page_active,
-            |ui| {
+            Some(|ui: &mut egui::Ui| {
                 if draw_sidebar_version_button(ui, snapshot, version_page_active) {
                     open_version_page = true;
                 }
-            },
+            }),
             Some(&mut draw_version_page),
         );
 
@@ -1604,6 +1604,23 @@ fn draw_installer_footer(
         });
 }
 
+/// 将完整版本串拆为侧边栏两行显示：第一行基础版本（含提交计数），第二行 git 哈希与分支/后缀。
+fn split_sidebar_version(raw: &str) -> (String, Option<String>) {
+    let trimmed = raw.trim();
+    if let Some((base, rest)) = trimmed.split_once('-') {
+        if let Some((count, tail)) = rest.split_once('-') {
+            if !count.is_empty()
+                && count.bytes().all(|b| b.is_ascii_digit())
+                && tail.starts_with('g')
+            {
+                return (format!("{base}-{count}"), Some(tail.to_owned()));
+            }
+        }
+        return (base.to_owned(), Some(rest.to_owned()));
+    }
+    (trimmed.to_owned(), None)
+}
+
 fn draw_sidebar_version_button(
     ui: &mut egui::Ui,
     snapshot: &UpdateSnapshot,
@@ -1621,17 +1638,16 @@ fn draw_sidebar_version_button(
             .fill(fill)
             .stroke(Stroke::new(1.0, theme::ACCENT))
             .corner_radius(CornerRadius::same(7))
-            .inner_margin(egui::Margin::symmetric(10, 7))
+            .inner_margin(egui::Margin::symmetric(10, 6))
             .show(ui, |ui| {
                 ui.set_width((width - 20.0).max(0.0));
-                ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new(format!("更新中 {pct}%"))
-                            .size(12.5)
-                            .strong()
-                            .color(theme::TEXT_PRIMARY),
-                    );
-                });
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.label(
+                    RichText::new(format!("更新中 {pct}%"))
+                        .size(12.5)
+                        .strong()
+                        .color(theme::TEXT_PRIMARY),
+                );
             })
             .response
             .interact(egui::Sense::click());
@@ -1648,37 +1664,34 @@ fn draw_sidebar_version_button(
             .fill(fill)
             .stroke(Stroke::new(1.0, theme::ACCENT))
             .corner_radius(CornerRadius::same(7))
-            .inner_margin(egui::Margin::symmetric(10, 7))
+            .inner_margin(egui::Margin::symmetric(10, 6))
             .show(ui, |ui| {
                 ui.set_width((width - 20.0).max(0.0));
-                ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new("有新版本")
-                            .size(12.5)
-                            .strong()
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.label(
+                    RichText::new("有新版本")
+                        .size(12.5)
+                        .strong()
+                        .color(theme::TEXT_PRIMARY),
+                );
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(&entry.version)
+                            .size(11.0)
                             .color(theme::TEXT_PRIMARY),
-                    );
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(&entry.version)
-                                .size(11.0)
-                                .color(theme::TEXT_PRIMARY),
-                        )
-                        .truncate(),
-                    );
-                });
+                    )
+                    .truncate(),
+                );
             })
             .response
             .interact(egui::Sense::click());
-        return resp.clicked();
+        return resp
+            .on_hover_text(format!("{}（点击查看更新）", entry.version))
+            .clicked();
     }
 
     let channel = current_channel();
-    let sub_label = match channel {
-        ReleaseChannel::Release => None,
-        ReleaseChannel::Ci => Some("CI"),
-        ReleaseChannel::Dev => Some("测试版"),
-    };
+    let (primary_line, secondary_line) = split_sidebar_version(VERSION);
     let fill = if selected {
         theme::NAV_ACTIVE
     } else {
@@ -1687,22 +1700,24 @@ fn draw_sidebar_version_button(
     let resp = egui::Frame::new()
         .fill(fill)
         .corner_radius(CornerRadius::same(7))
-        .inner_margin(egui::Margin::symmetric(10, 7))
+        .inner_margin(egui::Margin::symmetric(10, 6))
         .show(ui, |ui| {
             ui.set_width((width - 20.0).max(0.0));
-            ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            ui.add(
+                egui::Label::new(RichText::new(&primary_line).size(12.0).color(if selected {
+                    theme::TEXT_PRIMARY
+                } else {
+                    theme::TEXT_MUTED
+                }))
+                .truncate(),
+            );
+            if let Some(ref second) = secondary_line {
                 ui.add(
-                    egui::Label::new(RichText::new(VERSION).size(12.0).color(if selected {
-                        theme::TEXT_PRIMARY
-                    } else {
-                        theme::TEXT_MUTED
-                    }))
-                    .truncate(),
+                    egui::Label::new(RichText::new(second).size(10.5).color(theme::TEXT_MUTED))
+                        .truncate(),
                 );
-                if let Some(sub) = sub_label {
-                    ui.label(RichText::new(sub).size(10.5).color(theme::TEXT_MUTED));
-                }
-            });
+            }
         })
         .response
         .interact(egui::Sense::click());
@@ -1714,7 +1729,8 @@ fn draw_sidebar_version_button(
             StrokeKind::Inside,
         );
     }
-    resp.on_hover_text(VERSION).clicked()
+    resp.on_hover_text(format!("{VERSION}（{}）", channel.label()))
+        .clicked()
 }
 
 fn draw_version_overview_page(
@@ -2270,5 +2286,25 @@ mod tests {
         ));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn split_sidebar_version_separates_hash_and_branch() {
+        assert_eq!(
+            split_sidebar_version("v2.2.0-63-g56e2003-feat-auto-update-dirty"),
+            (
+                "v2.2.0-63".to_owned(),
+                Some("g56e2003-feat-auto-update-dirty".to_owned())
+            )
+        );
+        assert_eq!(
+            split_sidebar_version("v2.2.0-63-g56e2003"),
+            ("v2.2.0-63".to_owned(), Some("g56e2003".to_owned()))
+        );
+        assert_eq!(
+            split_sidebar_version("v2.2.0-dirty"),
+            ("v2.2.0".to_owned(), Some("dirty".to_owned()))
+        );
+        assert_eq!(split_sidebar_version("v2.2.0"), ("v2.2.0".to_owned(), None));
     }
 }

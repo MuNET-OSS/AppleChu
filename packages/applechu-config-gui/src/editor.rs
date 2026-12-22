@@ -353,7 +353,13 @@ impl ConfigEditor {
         ui: &mut egui::Ui,
         options: &EditorShowOptions,
     ) -> EditorOutput {
-        self.show_with_host(ui, options, false, |_ui| {}, None::<&mut fn(&mut egui::Ui)>)
+        self.show_with_host(
+            ui,
+            options,
+            false,
+            None::<fn(&mut egui::Ui)>,
+            None::<&mut fn(&mut egui::Ui)>,
+        )
     }
 
     /// 供独立外壳等宿主在左侧栏底部追加入口并挂载自定义页面，同时保持默认库 API 兼容。
@@ -362,7 +368,7 @@ impl ConfigEditor {
         ui: &mut egui::Ui,
         options: &EditorShowOptions,
         custom_page_active: bool,
-        draw_sidebar_footer: impl FnOnce(&mut egui::Ui),
+        draw_sidebar_footer: Option<impl FnOnce(&mut egui::Ui)>,
         draw_custom_page: Option<&mut impl FnMut(&mut egui::Ui)>,
     ) -> EditorOutput {
         let mut output = EditorOutput {
@@ -530,7 +536,7 @@ impl ConfigEditor {
         scope_id: Id,
         custom_page_active: bool,
         output: &mut EditorOutput,
-        draw_sidebar_footer: impl FnOnce(&mut egui::Ui),
+        draw_sidebar_footer: Option<impl FnOnce(&mut egui::Ui)>,
     ) {
         egui::Panel::left(scope_id.with("sidebar"))
             .exact_size(152.0)
@@ -542,19 +548,40 @@ impl ConfigEditor {
                     .inner_margin(egui::Margin::symmetric(8, 10)),
             )
             .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 3.0;
-                for page in Page::ALL {
-                    let selected = !custom_page_active && self.page == page;
-                    if sidebar_item(ui, page.label(), selected).clicked() {
-                        self.page = page;
-                        self.recording_key = None;
-                        output.page_selected = true;
-                    }
+                // 用嵌套 bottom 面板贴底渲染 footer，避免 bottom_up 内嵌 vertical 撑高 min_rect 留下底部空白
+                if let Some(draw_footer) = draw_sidebar_footer {
+                    egui::Panel::bottom(scope_id.with("sidebar_footer"))
+                        .frame(egui::Frame::NONE)
+                        .show_separator_line(false)
+                        .show(ui, |ui| {
+                            draw_footer(ui);
+                        });
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE)
+                        .show(ui, |ui| {
+                            self.draw_sidebar_pages(ui, custom_page_active, output);
+                        });
+                } else {
+                    self.draw_sidebar_pages(ui, custom_page_active, output);
                 }
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                    draw_sidebar_footer(ui);
-                });
             });
+    }
+
+    fn draw_sidebar_pages(
+        &mut self,
+        ui: &mut egui::Ui,
+        custom_page_active: bool,
+        output: &mut EditorOutput,
+    ) {
+        ui.spacing_mut().item_spacing.y = 3.0;
+        for page in Page::ALL {
+            let selected = !custom_page_active && self.page == page;
+            if sidebar_item(ui, page.label(), selected).clicked() {
+                self.page = page;
+                self.recording_key = None;
+                output.page_selected = true;
+            }
+        }
     }
 
     fn draw_content(
