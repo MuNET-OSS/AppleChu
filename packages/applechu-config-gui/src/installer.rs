@@ -1,0 +1,500 @@
+//! 内置 DLL 释放、安装目录探测、自我复制/移动与 `segatools.ini` 迁移备份。
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use applechu_config::{
+    DllConsistencyReport, DllStatus, LoadedConfig, CONFIG_FILENAME, SEGATOOLS_FILENAME,
+};
+
+use crate::platform;
+
+include!(concat!(env!("OUT_DIR"), "/embedded_dlls.rs"));
+
+pub const CONFIG_EXE_NAME: &str = "AppleChuConfig.exe";
+const GAME_EXE_NAME: &str = "chusanApp.exe";
+
+#[derive(Clone, Copy, Debug)]
+pub struct EmbeddedDlls {
+    pub winhttp: Option<&'static [u8]>,
+    pub winmm: Option<&'static [u8]>,
+}
+
+impl EmbeddedDlls {
+    pub fn is_complete(self) -> bool {
+        self.winhttp.is_some() && self.winmm.is_some()
+    }
+}
+
+pub fn embedded_dlls() -> EmbeddedDlls {
+    EmbeddedDlls {
+        winhttp: EMBEDDED_WINHTTP_DLL,
+        winmm: EMBEDDED_WINMM_DLL,
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TargetDirInspection {
+    pub has_chusan_app: bool,
+    /// 当前目录未找到 `chusanApp.exe` 但子目录 `bin/` 下存在时给出修正建议。
+    pub suggested_bin_dir: Option<PathBuf>,
+    pub has_existing_applechu: bool,
+    pub has_existing_config: bool,
+    pub will_migrate_segatools: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InstallOutcome {
+    pub target_dir: PathBuf,
+    pub migrated_segatools: bool,
+    pub backup_dir_name: Option<String>,
+}
+
+/// 以当前 exe 目录为基准自动探测游戏目录：优先当前目录，其次 `bin/` 子目录，否则不选中。
+pub fn detect_default_install_dir(exe_dir: &Path) -> Option<PathBuf> {
+    if find_child_ci(exe_dir, GAME_EXE_NAME).is_some_and(|p| p.is_file()) {
+        return Some(exe_dir.to_path_buf());
+    }
+    if let Some(bin_dir) = find_child_ci(exe_dir, "bin").filter(|p| p.is_dir()) {
+        if find_child_ci(&bin_dir, GAME_EXE_NAME).is_some_and(|p| p.is_file()) {
+            return Some(bin_dir);
+        }
+    }
+    None
+}
+
+/// 检查用户选中目录中的游戏主程序、已有 AppleChu 文件以及待迁移的 `segatools.ini`。
+pub fn inspect_target_dir(dir: &Path) -> TargetDirInspection {
+    let has_chusan_app = find_child_ci(dir, GAME_EXE_NAME).is_some_and(|p| p.is_file());
+    let suggested_bin_dir = if !has_chusan_app {
+        find_child_ci(dir, "bin")
+            .filter(|p| p.is_dir())
+            .filter(|bin| find_child_ci(bin, GAME_EXE_NAME).is_some_and(|p| p.is_file()))
+    } else {
+        None
+    };
+    let has_existing_config = find_child_ci(dir, CONFIG_FILENAME).is_some_and(|p| p.is_file());
+    let has_existing_applechu = has_existing_config
+        || find_child_ci(dir, "winhttp.dll").is_some_and(|p| p.is_file())
+        || find_child_ci(dir, "winmm.dll").is_some_and(|p| p.is_file())
+        || find_child_ci(dir, CONFIG_EXE_NAME).is_some_and(|p| p.is_file());
+    let has_segatools = find_child_ci(dir, SEGATOOLS_FILENAME).is_some_and(|p| p.is_file());
+    let will_migrate_segatools = !has_existing_config && has_segatools;
+
+    TargetDirInspection {
+        has_chusan_app,
+        suggested_bin_dir,
+        has_existing_applechu,
+        has_existing_config,
+        will_migrate_segatools,
+    }
+}
+
+/// 释放内置 DLL 到目标目录。`only_needed` 为 `Some` 时仅替换缺失或不匹配的 DLL。
+pub fn write_embedded_dlls(
+    target_dir: &Path,
+    embedded: EmbeddedDlls,
+    only_needed: Option<&DllConsistencyReport>,
+) -> Result<(), String> {
+    let winhttp = embedded.winhttp.ok_or_else(|| {
+        "当前构建未内置 winhttp.dll，请使用发布包中的 AppleChuConfig.exe".to_owned()
+    })?;
+    let winmm = embedded.winmm.ok_or_else(|| {
+        "当前构建未内置 winmm.dll，请使用发布包中的 AppleChuConfig.exe".to_owned()
+    })?;
+
+    let write_http = only_needed.is_none_or(|r| {
+        matches!(
+            r.winhttp,
+            DllStatus::Missing | DllStatus::Mismatch { .. } | DllStatus::ReadError(_)
+        )
+    });
+    let write_mm = only_needed.is_none_or(|r| {
+        matches!(
+            r.winmm,
+            DllStatus::Missing | DllStatus::Mismatch { .. } | DllStatus::ReadError(_)
+        )
+    });
+
+    if write_http {
+        platform::write_binary_replacing(&target_dir.join("winhttp.dll"), winhttp)?;
+    }
+    if write_mm {
+        platform::write_binary_replacing(&target_dir.join("winmm.dll"), winmm)?;
+    }
+    Ok(())
+}
+
+/// 执行完整安装流程：释放双 DLL、按需迁移备份 `segatools.ini`、复制或移动自身到目标目录。
+pub fn perform_install(
+    exe_path: Option<&Path>,
+    target_dir: &Path,
+    embedded: EmbeddedDlls,
+) -> Result<InstallOutcome, String> {
+    if !embedded.is_complete() {
+        return Err(
+            "当前配置器未内置代理 DLL，无法执行安装，请使用完整发布包或 build.ps1 构建".to_owned(),
+        );
+    }
+
+    // 先写 DLL，若游戏仍在运行导致文件占用可提前中止，避免破坏原有目录状态
+    write_embedded_dlls(target_dir, embedded, None)?;
+
+    let inspection = inspect_target_dir(target_dir);
+    let mut migrated_segatools = false;
+    let mut backup_dir_name = None;
+
+    if inspection.will_migrate_segatools {
+        let segatools_path = find_child_ci(target_dir, SEGATOOLS_FILENAME)
+            .ok_or_else(|| "未找到 segatools.ini".to_owned())?;
+        let bytes =
+            fs::read(&segatools_path).map_err(|err| format!("读取 segatools.ini 失败：{err}"))?;
+        let text = match String::from_utf8(bytes) {
+            Ok(s) => s,
+            Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
+        };
+        let loaded = LoadedConfig::from_segatools_ini(target_dir, &text);
+        // 即使缺少有效 Keychip 也要先安全落盘，避免随后移走 segatools.ini 导致配置丢失
+        loaded
+            .write_rendered_atomic()
+            .map_err(|err| format!("写入 AppleChu.toml 失败：{err}"))?;
+
+        let backup_name = backup_segatools_files(target_dir)?;
+        migrated_segatools = true;
+        backup_dir_name = Some(backup_name);
+    }
+
+    if let Some(src_exe) = exe_path {
+        relocate_self(src_exe, target_dir)?;
+    }
+
+    Ok(InstallOutcome {
+        target_dir: target_dir.to_path_buf(),
+        migrated_segatools,
+        backup_dir_name,
+    })
+}
+
+fn relocate_self(src_exe: &Path, target_dir: &Path) -> Result<(), String> {
+    let Some(exe_dir) = src_exe.parent() else {
+        return Ok(());
+    };
+    if is_same_path(exe_dir, target_dir) {
+        return Ok(());
+    }
+
+    let dst_exe = target_dir.join(CONFIG_EXE_NAME);
+    // 安装目标正好是当前目录下的 bin 时直接移动自身，避免外层和 bin 内各留一份不同版本配置器
+    if is_same_path(&exe_dir.join("bin"), target_dir) {
+        platform::move_file_replacing(src_exe, &dst_exe)
+            .map_err(|err| format!("移动配置器到 bin 目录失败：{err}"))?;
+    } else {
+        fs::copy(src_exe, &dst_exe).map_err(|err| format!("复制配置器到目标目录失败：{err}"))?;
+    }
+    Ok(())
+}
+
+fn backup_segatools_files(target_dir: &Path) -> Result<String, String> {
+    let (backup_dir, backup_name) = create_unique_backup_dir(target_dir)?;
+
+    move_matching_files(target_dir, &backup_dir, is_segatools_legacy_file, false)?;
+
+    // 若安装在 bin 目录内，同时检查外层目录中的旧启动脚本并一并移入备份
+    let is_bin_dir = target_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("bin"));
+    if is_bin_dir {
+        if let Some(parent_dir) = target_dir.parent() {
+            if !parent_dir.as_os_str().is_empty() && parent_dir.is_dir() {
+                move_matching_files(parent_dir, &backup_dir, is_launcher_script, true)?;
+            }
+        }
+    }
+
+    Ok(backup_name)
+}
+
+fn create_unique_backup_dir(target_dir: &Path) -> Result<(PathBuf, String), String> {
+    let first = target_dir.join("backup");
+    if !first.exists() {
+        fs::create_dir(&first).map_err(|err| format!("创建 backup 目录失败：{err}"))?;
+        return Ok((first, "backup".to_owned()));
+    }
+    for index in 1..=999 {
+        let name = format!("backup_{index}");
+        let candidate = target_dir.join(&name);
+        if !candidate.exists() {
+            fs::create_dir(&candidate).map_err(|err| format!("创建 {name} 目录失败：{err}"))?;
+            return Ok((candidate, name));
+        }
+    }
+    Err("无法创建备份目录：backup 编号已用尽".to_owned())
+}
+
+fn move_matching_files(
+    from_dir: &Path,
+    backup_dir: &Path,
+    predicate: fn(&str) -> bool,
+    from_parent: bool,
+) -> Result<(), String> {
+    let entries = fs::read_dir(from_dir)
+        .map_err(|err| format!("读取目录 {} 失败：{err}", from_dir.display()))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !predicate(name) {
+            continue;
+        }
+        let dst = unique_backup_file_path(backup_dir, name, from_parent);
+        platform::move_file_replacing(&path, &dst)
+            .map_err(|err| format!("备份旧文件 {name} 失败：{err}"))?;
+    }
+    Ok(())
+}
+
+fn unique_backup_file_path(backup_dir: &Path, name: &str, from_parent: bool) -> PathBuf {
+    let direct = backup_dir.join(name);
+    if !direct.exists() {
+        return direct;
+    }
+    let path = Path::new(name);
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or(name);
+    let ext = path.extension().and_then(|e| e.to_str());
+    let suffix = if from_parent { "_parent" } else { "" };
+
+    if !suffix.is_empty() {
+        let candidate_name = match ext {
+            Some(ext) => format!("{stem}{suffix}.{ext}"),
+            None => format!("{stem}{suffix}"),
+        };
+        let candidate = backup_dir.join(candidate_name);
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+
+    for idx in 1..=999 {
+        let candidate_name = match ext {
+            Some(ext) => format!("{stem}{suffix}_{idx}.{ext}"),
+            None => format!("{stem}{suffix}_{idx}"),
+        };
+        let candidate = backup_dir.join(candidate_name);
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    direct
+}
+
+fn is_segatools_legacy_file(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "segatools.ini" | "inject_x86.exe" | "inject_x64.exe"
+    ) {
+        return true;
+    }
+    if lower.ends_with(".dll")
+        && (lower.starts_with("chusanhook") || lower.starts_with("chusanamhook"))
+    {
+        return true;
+    }
+    is_launcher_script(name)
+}
+
+fn is_launcher_script(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    matches!(
+        lower.as_str(),
+        "start.bat" | "start.cmd" | "launch.bat" | "launch.cmd" | "启动.bat" | "启动.cmd"
+    )
+}
+
+fn find_child_ci(dir: &Path, target_name: &str) -> Option<PathBuf> {
+    let direct = dir.join(target_name);
+    if direct.exists() {
+        return Some(direct);
+    }
+    let entries = fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case(target_name))
+        {
+            return Some(path);
+        }
+    }
+    None
+}
+
+fn is_same_path(left: &Path, right: &Path) -> bool {
+    match (fs::canonicalize(left), fs::canonicalize(right)) {
+        (Ok(l), Ok(r)) => l == r,
+        _ => left == right,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_temp_dir(label: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("applechu-installer-{label}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    const FAKE_DLLS: EmbeddedDlls = EmbeddedDlls {
+        winhttp: Some(b"WINHTTP-FAKE-APPLECHU_BUILD_ID=2.1.0+1700000000+aaaa\0"),
+        winmm: Some(b"WINMM-FAKE-APPLECHU_BUILD_ID=2.1.0+1700000000+aaaa\0"),
+    };
+
+    #[test]
+    fn detects_default_install_dir_and_suggests_bin_fix() {
+        let root = make_temp_dir("detect");
+        assert_eq!(detect_default_install_dir(&root), None);
+
+        let bin = root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(bin.join("chusanApp.exe"), b"").unwrap();
+        assert_eq!(detect_default_install_dir(&root), Some(bin.clone()));
+
+        let insp = inspect_target_dir(&root);
+        assert!(!insp.has_chusan_app);
+        assert_eq!(insp.suggested_bin_dir, Some(bin));
+
+        fs::write(root.join("chusanApp.exe"), b"").unwrap();
+        assert_eq!(detect_default_install_dir(&root), Some(root.clone()));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn install_to_child_bin_moves_self_and_migrates_with_backup() {
+        let root = make_temp_dir("bin-move");
+        let bin = root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(bin.join("backup")).unwrap();
+
+        let outer_exe = root.join(CONFIG_EXE_NAME);
+        fs::write(&outer_exe, b"SELF-EXE").unwrap();
+        fs::write(root.join("启动.bat"), b"@echo outer").unwrap();
+        fs::write(root.join("launch.cmd"), b"@echo outer cmd").unwrap();
+
+        fs::write(bin.join("chusanApp.exe"), b"").unwrap();
+        fs::write(
+            bin.join("segatools.ini"),
+            "[dns]\ndefault=play.example.com\n[keychip]\nid=A69E-01A88888888\n",
+        )
+        .unwrap();
+        fs::write(bin.join("inject_x86.exe"), b"").unwrap();
+        fs::write(bin.join("inject_x64.exe"), b"").unwrap();
+        fs::write(bin.join("chusanhook_x86.dll"), b"").unwrap();
+        fs::write(bin.join("chusanhook_x64.dll"), b"").unwrap();
+        fs::write(bin.join("chusanamhook.dll"), b"").unwrap();
+        fs::write(bin.join("start.bat"), b"").unwrap();
+        fs::write(bin.join("启动.bat"), b"@echo inner").unwrap();
+
+        let outcome = perform_install(Some(&outer_exe), &bin, FAKE_DLLS).unwrap();
+        assert!(outcome.migrated_segatools);
+        assert_eq!(outcome.backup_dir_name.as_deref(), Some("backup_1"));
+
+        // 外层 exe 已移动到 bin 内，不残留副本
+        assert!(!outer_exe.exists());
+        assert_eq!(fs::read(bin.join(CONFIG_EXE_NAME)).unwrap(), b"SELF-EXE");
+
+        // 双 DLL 与配置均已写入
+        assert_eq!(
+            fs::read(bin.join("winhttp.dll")).unwrap(),
+            FAKE_DLLS.winhttp.unwrap()
+        );
+        assert_eq!(
+            fs::read(bin.join("winmm.dll")).unwrap(),
+            FAKE_DLLS.winmm.unwrap()
+        );
+        let toml = fs::read_to_string(bin.join(CONFIG_FILENAME)).unwrap();
+        assert!(toml.contains("Default = \"play.example.com\""));
+
+        // 目标目录及外层脚本已移入 backup_1，重名外层启动.bat 自动加后缀
+        let bdir = bin.join("backup_1");
+        for moved in [
+            "segatools.ini",
+            "inject_x86.exe",
+            "inject_x64.exe",
+            "chusanhook_x86.dll",
+            "chusanhook_x64.dll",
+            "chusanamhook.dll",
+            "start.bat",
+            "启动.bat",
+            "启动_parent.bat",
+            "launch.cmd",
+        ] {
+            assert!(bdir.join(moved).exists(), "缺少备份文件: {moved}");
+        }
+        assert!(!bin.join("segatools.ini").exists());
+        assert!(!bin.join("chusanamhook.dll").exists());
+        assert!(!root.join("启动.bat").exists());
+        assert!(!root.join("launch.cmd").exists());
+        assert_eq!(fs::read(bdir.join("启动.bat")).unwrap(), b"@echo inner");
+        assert_eq!(
+            fs::read(bdir.join("启动_parent.bat")).unwrap(),
+            b"@echo outer"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn install_to_other_dir_copies_self_and_preserves_existing_toml() {
+        let src_dir = make_temp_dir("copy-src");
+        let dst_dir = make_temp_dir("copy-dst");
+        let src_exe = src_dir.join(CONFIG_EXE_NAME);
+        fs::write(&src_exe, b"SELF-EXE").unwrap();
+
+        let existing_toml =
+            "ConfigVersion = 2\n[Server]\nDefault = \"keep.me\"\nKeychip = \"A69E-01A88888888\"\n";
+        fs::write(dst_dir.join(CONFIG_FILENAME), existing_toml).unwrap();
+        fs::write(dst_dir.join("segatools.ini"), "[dns]\ndefault=ignore.me\n").unwrap();
+
+        let outcome = perform_install(Some(&src_exe), &dst_dir, FAKE_DLLS).unwrap();
+        assert!(!outcome.migrated_segatools);
+        assert!(outcome.backup_dir_name.is_none());
+
+        assert!(src_exe.exists());
+        assert!(dst_dir.join(CONFIG_EXE_NAME).exists());
+        assert_eq!(
+            fs::read_to_string(dst_dir.join(CONFIG_FILENAME)).unwrap(),
+            existing_toml
+        );
+        // 已有 AppleChu.toml 时不迁移也不移动 segatools.ini
+        assert!(dst_dir.join("segatools.ini").exists());
+
+        let _ = fs::remove_dir_all(&src_dir);
+        let _ = fs::remove_dir_all(&dst_dir);
+    }
+
+    #[test]
+    fn install_to_same_dir_keeps_self_in_place() {
+        let dir = make_temp_dir("same-dir");
+        let exe = dir.join(CONFIG_EXE_NAME);
+        fs::write(&exe, b"SELF-EXE").unwrap();
+
+        let outcome = perform_install(Some(&exe), &dir, FAKE_DLLS).unwrap();
+        assert!(!outcome.migrated_segatools);
+        assert_eq!(fs::read(&exe).unwrap(), b"SELF-EXE");
+        assert!(dir.join("winhttp.dll").exists());
+        assert!(dir.join("winmm.dll").exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

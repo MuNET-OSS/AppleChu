@@ -3,6 +3,7 @@
 
 mod app;
 mod fonts;
+mod installer;
 mod platform;
 
 use std::path::PathBuf;
@@ -14,7 +15,7 @@ const APP_TITLE: &str = "AppleChu 配置";
 const ICON_ICO: &[u8] = include_bytes!("../assets/icon.ico");
 
 fn main() {
-    let initial_dir = resolve_initial_dir();
+    let launch = resolve_launch_target();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(APP_TITLE)
         .with_inner_size([760.0, 560.0])
@@ -33,32 +34,38 @@ fn main() {
         Box::new(move |cc| {
             fonts::install(&cc.egui_ctx);
             theme::apply(&cc.egui_ctx);
-            Ok(Box::new(app::ConfigApp::new(initial_dir)))
+            Ok(Box::new(app::ConfigApp::new(launch)))
         }),
     ) {
         platform::show_error_dialog(APP_TITLE, &format!("启动配置器失败：{error}"));
     }
 }
 
-fn resolve_initial_dir() -> PathBuf {
-    if let Some(arg) = std::env::args_os().nth(1) {
+fn resolve_launch_target() -> app::LaunchTarget {
+    let cli_dir = std::env::args_os().nth(1).and_then(|arg| {
         let path = PathBuf::from(arg);
         if path.is_file() {
             if let Some(parent) = path.parent() {
                 if !parent.as_os_str().is_empty() {
-                    return parent.to_path_buf();
+                    return Some(parent.to_path_buf());
                 }
-                return std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+                return Some(std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
             }
         }
-        if path.is_dir() {
-            return path;
-        }
-    }
-    std::env::current_exe()
-        .ok()
+        path.is_dir().then_some(path)
+    });
+
+    let exe_path = std::env::current_exe().ok();
+    let exe_dir = exe_path
+        .as_deref()
         .and_then(|exe| exe.parent().map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from("."))
+        .unwrap_or_else(|| PathBuf::from("."));
+
+    app::LaunchTarget {
+        cli_dir,
+        exe_path,
+        exe_dir,
+    }
 }
 
 /// 纯 Rust 解码 32bpp DIB 格式 ICO，优先选用 64x64 帧作为窗口/任务栏图标。

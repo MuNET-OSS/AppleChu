@@ -1,9 +1,10 @@
-//! 独立桌面配置器外壳：复用 `applechu_config_gui::ConfigEditor`，负责本机环境、文件读写与弹窗。
+//! 独立桌面配置器外壳：复用 `applechu_config_gui::ConfigEditor`，负责安装模式、版本更新与文件读写。
 
 use std::path::{Path, PathBuf};
 
 use applechu_config::{
-    verify_dll_consistency, AimeMode, DllConsistencyReport, DllStatus, LoadedConfig,
+    verify_dll_consistency_with_embedded, AimeMode, DllConsistencyReport, DllVersionRelation,
+    LoadedConfig,
 };
 use applechu_config_gui::{
     is_config_file, theme, ConfigEditor, DropTarget, EditorAction, EditorShowOptions,
@@ -11,6 +12,7 @@ use applechu_config_gui::{
 };
 use eframe::egui::{self, Align2, Color32, CornerRadius, Rect, RichText, Stroke, StrokeKind, Vec2};
 
+use crate::installer::{self, EmbeddedDlls, InstallOutcome, TargetDirInspection};
 use crate::platform;
 
 const BANNER_WARN_BG: Color32 = Color32::from_rgb(0xFF, 0xF1, 0xC9);
@@ -28,13 +30,54 @@ const DROP_TOML_FILL: Color32 = Color32::from_rgba_premultiplied(3, 12, 24, 26);
 const DROP_TOML_STROKE: Color32 = Color32::from_rgb(0x1A, 0x73, 0xE8);
 
 #[derive(Clone, Debug)]
+pub struct LaunchTarget {
+    pub cli_dir: Option<PathBuf>,
+    pub exe_path: Option<PathBuf>,
+    pub exe_dir: PathBuf,
+}
+
+#[derive(Clone, Debug)]
 enum PendingAction {
     Close,
     SwitchDir(PathBuf),
     Reload,
 }
 
-pub struct ConfigApp {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ReplaceConfirmKind {
+    Downgrade,
+    Unknown,
+}
+
+struct InstallerState {
+    exe_path: Option<PathBuf>,
+    exe_dir: PathBuf,
+    selected_dir: Option<PathBuf>,
+    inspection: Option<TargetDirInspection>,
+    error: Option<String>,
+}
+
+impl InstallerState {
+    fn new(exe_path: Option<PathBuf>, exe_dir: PathBuf) -> Self {
+        let selected_dir = installer::detect_default_install_dir(&exe_dir);
+        let inspection = selected_dir.as_deref().map(installer::inspect_target_dir);
+        Self {
+            exe_path,
+            exe_dir,
+            selected_dir,
+            inspection,
+            error: None,
+        }
+    }
+
+    fn select_dir(&mut self, dir: PathBuf) {
+        self.inspection = Some(installer::inspect_target_dir(&dir));
+        self.selected_dir = Some(dir);
+        self.error = None;
+    }
+}
+
+struct EditorState {
     dir: PathBuf,
     editor: ConfigEditor,
     dll_report: DllConsistencyReport,
@@ -43,25 +86,28 @@ pub struct ConfigApp {
     drop_rects: Vec<(DropTarget, Rect)>,
     pending_action: Option<PendingAction>,
     confirm_error: Option<String>,
+    pending_replace: Option<ReplaceConfirmKind>,
+    install_complete: Option<InstallOutcome>,
     allow_close: bool,
 }
 
-impl ConfigApp {
-    pub fn new(initial_dir: PathBuf) -> Self {
-        let loaded = LoadedConfig::load_from_dir(&initial_dir);
-        let dll_report = verify_dll_consistency(&initial_dir);
+impl EditorState {
+    fn new(dir: PathBuf, embedded: EmbeddedDlls) -> Self {
+        let loaded = LoadedConfig::load_from_dir(&dir);
+        let dll_report =
+            verify_dll_consistency_with_embedded(&dir, embedded.winhttp, embedded.winmm);
         let env = EnvironmentOptions {
             com_ports: platform::enumerate_com_ports(),
             monitors: platform::enumerate_monitors(),
-            local_dlls: platform::scan_local_dlls(&initial_dir),
+            local_dlls: platform::scan_local_dlls(&dir),
         };
-        let aime_card_path = initial_dir.join(loaded.effective_aime_path().replace('\\', "/"));
+        let aime_card_path = dir.join(loaded.effective_aime_path().replace('\\', "/"));
         let aime_card = platform::read_aime_card(&aime_card_path);
         let mut editor = ConfigEditor::from_loaded(loaded, env);
         editor.set_aime_card(aime_card);
 
         Self {
-            dir: initial_dir,
+            dir,
             editor,
             dll_report,
             aime_card_path,
@@ -69,13 +115,15 @@ impl ConfigApp {
             drop_rects: Vec::new(),
             pending_action: None,
             confirm_error: None,
+            pending_replace: None,
+            install_complete: None,
             allow_close: false,
         }
     }
 
-    fn reload_dir(&mut self, dir: PathBuf, status: &str) {
+    fn reload_dir(&mut self, dir: PathBuf, embedded: EmbeddedDlls, status: &str) {
         let page = self.editor.page();
-        *self = Self::new(dir);
+        *self = Self::new(dir, embedded);
         self.editor.set_page(page);
         self.set_status(status, false);
     }
@@ -95,6 +143,22 @@ impl ConfigApp {
             self.aime_card_path = new_path;
             let card = platform::read_aime_card(&self.aime_card_path);
             self.editor.set_aime_card(card);
+        }
+    }
+
+    fn replace_dlls(&mut self, embedded: EmbeddedDlls, success_msg: &str) {
+        match installer::write_embedded_dlls(&self.dir, embedded, Some(&self.dll_report)) {
+            Ok(()) => {
+                self.dll_report = verify_dll_consistency_with_embedded(
+                    &self.dir,
+                    embedded.winhttp,
+                    embedded.winmm,
+                );
+                self.set_status(success_msg, false);
+            }
+            Err(err) => {
+                self.set_status(err, true);
+            }
         }
     }
 
@@ -207,16 +271,21 @@ impl ConfigApp {
         }
     }
 
-    fn request_action(&mut self, action: PendingAction) {
+    fn request_action(&mut self, action: PendingAction, embedded: EmbeddedDlls) {
         if self.editor.is_dirty() {
             self.confirm_error = None;
             self.pending_action = Some(action);
         } else {
-            self.run_action(action, None);
+            self.run_action(action, embedded, None);
         }
     }
 
-    fn run_action(&mut self, action: PendingAction, ctx: Option<&egui::Context>) {
+    fn run_action(
+        &mut self,
+        action: PendingAction,
+        embedded: EmbeddedDlls,
+        ctx: Option<&egui::Context>,
+    ) {
         match action {
             PendingAction::Close => {
                 self.allow_close = true;
@@ -225,16 +294,16 @@ impl ConfigApp {
                 }
             }
             PendingAction::SwitchDir(dir) => {
-                self.reload_dir(dir, "已切换目录");
+                self.reload_dir(dir, embedded, "已切换目录");
             }
             PendingAction::Reload => {
                 let dir = self.dir.clone();
-                self.reload_dir(dir, "已重新加载配置");
+                self.reload_dir(dir, embedded, "已重新加载配置");
             }
         }
     }
 
-    fn draw_confirm_dialog(&mut self, ctx: &egui::Context) {
+    fn draw_confirm_dialog(&mut self, ctx: &egui::Context, embedded: EmbeddedDlls) {
         let Some(action) = self.pending_action.clone() else {
             return;
         };
@@ -249,16 +318,7 @@ impl ConfigApp {
             return;
         }
 
-        // 半透明遮罩拦截背景点击，避免用户在弹窗未处理时继续改动表单
-        let screen = ctx.content_rect();
-        egui::Area::new(egui::Id::new("close_confirm_backdrop"))
-            .order(egui::Order::Middle)
-            .fixed_pos(screen.min)
-            .show(ctx, |ui| {
-                let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
-                ui.painter()
-                    .rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(70));
-            });
+        draw_modal_backdrop(ctx, "close_confirm_backdrop");
 
         let can_save = self.editor.can_save();
         let (body, save_label, discard_label) = match action {
@@ -335,7 +395,7 @@ impl ConfigApp {
                 Ok(()) => {
                     self.pending_action = None;
                     self.confirm_error = None;
-                    self.run_action(action, Some(ctx));
+                    self.run_action(action, embedded, Some(ctx));
                 }
                 Err(err) => {
                     self.confirm_error = Some(err);
@@ -344,10 +404,116 @@ impl ConfigApp {
         } else if discard_and_run {
             self.pending_action = None;
             self.confirm_error = None;
-            self.run_action(action, Some(ctx));
+            self.run_action(action, embedded, Some(ctx));
         } else if cancel {
             self.pending_action = None;
             self.confirm_error = None;
+        }
+    }
+
+    fn draw_replace_confirm_dialog(&mut self, ctx: &egui::Context, embedded: EmbeddedDlls) {
+        let Some(kind) = self.pending_replace else {
+            return;
+        };
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.pending_replace = None;
+            return;
+        }
+
+        draw_modal_backdrop(ctx, "replace_confirm_backdrop");
+
+        let affected = self.dll_report.affected_names().join("、");
+        let (title, body, confirm_label, done_msg) = match kind {
+            ReplaceConfirmKind::Downgrade => (
+                "确认降级组件",
+                format!("当前目录中的 {affected} 比此配置器更新，降级可能导致兼容性问题。确认仍要覆盖吗？"),
+                "仍要降级",
+                "已降级组件",
+            ),
+            ReplaceConfirmKind::Unknown => (
+                "确认替换组件",
+                format!("当前目录中的 {affected} 未识别为 AppleChu 文件，确认要覆盖替换吗？"),
+                "确认替换",
+                "已替换组件",
+            ),
+        };
+
+        let mut confirmed = false;
+        let mut cancel = false;
+
+        egui::Window::new(title)
+            .order(egui::Order::Foreground)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .default_width(380.0)
+            .show(ctx, |ui| {
+                ui.set_min_width(320.0);
+                ui.set_max_width(380.0);
+                ui.add_space(4.0);
+                ui.label(body);
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button(confirm_label).clicked() {
+                            confirmed = true;
+                        }
+                        if ui.button("取消").clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+            });
+
+        if confirmed {
+            self.pending_replace = None;
+            self.replace_dlls(embedded, done_msg);
+        } else if cancel {
+            self.pending_replace = None;
+        }
+    }
+
+    fn draw_install_complete_dialog(&mut self, ctx: &egui::Context) {
+        let Some(outcome) = self.install_complete.clone() else {
+            return;
+        };
+        draw_modal_backdrop(ctx, "install_complete_backdrop");
+
+        let mut close = false;
+        egui::Window::new("安装完成")
+            .order(egui::Order::Foreground)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .default_width(380.0)
+            .show(ctx, |ui| {
+                ui.set_min_width(320.0);
+                ui.set_max_width(380.0);
+                ui.add_space(4.0);
+                ui.label("以后直接双击 chusanApp.exe 即可启动游戏。");
+                if outcome.migrated_segatools {
+                    let backup_name = outcome.backup_dir_name.as_deref().unwrap_or("backup");
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "已从 segatools.ini 迁移配置，旧文件已备份至 {backup_name} 目录。"
+                        ))
+                        .color(theme::TEXT_MUTED)
+                        .size(12.5),
+                    );
+                }
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if primary_button(ui, "开始配置") {
+                            close = true;
+                        }
+                    });
+                });
+            });
+
+        if close {
+            self.install_complete = None;
         }
     }
 
@@ -361,7 +527,7 @@ impl ConfigApp {
         })
     }
 
-    fn handle_dropped_files(&mut self, ctx: &egui::Context) {
+    fn handle_dropped_files(&mut self, ctx: &egui::Context, embedded: EmbeddedDlls) {
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
         if dropped.is_empty() {
             return;
@@ -371,7 +537,7 @@ impl ConfigApp {
             let path = file.path().to_path_buf();
             if is_config_file(&path) {
                 if let Some(parent) = path.parent() {
-                    self.request_action(PendingAction::SwitchDir(parent.to_path_buf()));
+                    self.request_action(PendingAction::SwitchDir(parent.to_path_buf()), embedded);
                     return;
                 }
             }
@@ -435,7 +601,7 @@ impl ConfigApp {
         }
     }
 
-    fn draw_top_banners(&self, ui: &mut egui::Ui) {
+    fn draw_top_banners(&mut self, ui: &mut egui::Ui, embedded: EmbeddedDlls) {
         let has_dll_banner = !self.dll_report.is_ok();
         let has_migration = self.editor.migrated_from_v1();
         let errors: Vec<String> = self
@@ -447,6 +613,9 @@ impl ConfigApp {
         if !has_dll_banner && !has_migration && errors.is_empty() {
             return;
         }
+
+        let can_replace = embedded.is_complete();
+        let mut action_to_run = None;
 
         egui::Panel::top("banners")
             .frame(
@@ -471,39 +640,72 @@ impl ConfigApp {
                         &format!("无法读取 DLL 版本信息（{}）", details.join("；")),
                     );
                 } else if self.dll_report.has_mismatch() {
-                    let mut parts = Vec::new();
-                    if matches!(self.dll_report.winhttp, DllStatus::Mismatch { .. }) {
-                        parts.push("winhttp.dll");
+                    let names = self.dll_report.affected_names().join("、");
+                    match self
+                        .dll_report
+                        .overall_mismatch_relation()
+                        .unwrap_or(DllVersionRelation::Different)
+                    {
+                        DllVersionRelation::Older => {
+                            if banner_action_box(
+                                ui,
+                                BANNER_INFO_BG,
+                                BANNER_INFO_TEXT,
+                                &format!("检测到新版组件（{names}）"),
+                                can_replace.then_some(("更新", true)),
+                            ) {
+                                action_to_run = Some(BannerAction::UpdateNow("已更新组件"));
+                            }
+                        }
+                        DllVersionRelation::Newer => {
+                            if banner_action_box(
+                                ui,
+                                BANNER_WARN_BG,
+                                BANNER_WARN_TEXT,
+                                "当前目录的组件比此配置器更新，建议使用新版配置器",
+                                can_replace.then_some(("仍要降级", false)),
+                            ) {
+                                action_to_run =
+                                    Some(BannerAction::Confirm(ReplaceConfirmKind::Downgrade));
+                            }
+                        }
+                        DllVersionRelation::Unknown => {
+                            if banner_action_box(
+                                ui,
+                                BANNER_ERR_BG,
+                                BANNER_ERR_TEXT,
+                                &format!(
+                                    "当前目录的 {names} 与此配置器版本不一致（非 AppleChu 文件）"
+                                ),
+                                can_replace.then_some(("替换", false)),
+                            ) {
+                                action_to_run =
+                                    Some(BannerAction::Confirm(ReplaceConfirmKind::Unknown));
+                            }
+                        }
+                        DllVersionRelation::Different => {
+                            if banner_action_box(
+                                ui,
+                                BANNER_WARN_BG,
+                                BANNER_WARN_TEXT,
+                                &format!("当前目录的 {names} 与此配置器版本不一致"),
+                                can_replace.then_some(("替换", false)),
+                            ) {
+                                action_to_run = Some(BannerAction::UpdateNow("已替换组件"));
+                            }
+                        }
                     }
-                    if matches!(self.dll_report.winmm, DllStatus::Mismatch { .. }) {
-                        parts.push("winmm.dll");
-                    }
-                    banner_box(
-                        ui,
-                        BANNER_ERR_BG,
-                        BANNER_ERR_TEXT,
-                        &format!(
-                            "配置器与当前目录中的 {} 版本不一致，请重新解压同一份发布包",
-                            parts.join("、")
-                        ),
-                    );
                 } else if self.dll_report.has_missing() {
-                    let mut parts = Vec::new();
-                    if self.dll_report.winhttp == DllStatus::Missing {
-                        parts.push("winhttp.dll");
-                    }
-                    if self.dll_report.winmm == DllStatus::Missing {
-                        parts.push("winmm.dll");
-                    }
-                    banner_box(
+                    let names = self.dll_report.missing_names().join("、");
+                    if banner_action_box(
                         ui,
                         BANNER_WARN_BG,
                         BANNER_WARN_TEXT,
-                        &format!(
-                            "未在当前目录找到 {}，请将配置器放在游戏 bin 目录中",
-                            parts.join("、")
-                        ),
-                    );
+                        &format!("缺少组件（{names}）"),
+                        can_replace.then_some(("补全", true)),
+                    ) {
+                        action_to_run = Some(BannerAction::UpdateNow("已补全组件"));
+                    }
                 }
 
                 if has_migration {
@@ -524,9 +726,15 @@ impl ConfigApp {
                     banner_box(ui, BANNER_ERR_BG, BANNER_ERR_TEXT, &text);
                 }
             });
+
+        match action_to_run {
+            Some(BannerAction::UpdateNow(msg)) => self.replace_dlls(embedded, msg),
+            Some(BannerAction::Confirm(kind)) => self.pending_replace = Some(kind),
+            None => {}
+        }
     }
 
-    fn draw_bottom_bar(&mut self, ui: &mut egui::Ui) {
+    fn draw_bottom_bar(&mut self, ui: &mut egui::Ui, embedded: EmbeddedDlls) {
         egui::Panel::bottom("bottom_bar")
             .frame(
                 egui::Frame::new()
@@ -551,7 +759,7 @@ impl ConfigApp {
                             if let Some(dir) =
                                 platform::pick_folder("选择游戏 bin 目录", Some(&self.dir))
                             {
-                                self.request_action(PendingAction::SwitchDir(dir));
+                                self.request_action(PendingAction::SwitchDir(dir), embedded);
                             }
                         }
 
@@ -580,7 +788,7 @@ impl ConfigApp {
                                 }
                             }
                             if ui.button("重新加载").clicked() {
-                                self.request_action(PendingAction::Reload);
+                                self.request_action(PendingAction::Reload, embedded);
                             }
                             if ui.button("打开配置文件").clicked() {
                                 let path = self.editor.loaded().config_path();
@@ -598,15 +806,13 @@ impl ConfigApp {
                 );
             });
     }
-}
 
-impl eframe::App for ConfigApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn show(&mut self, ui: &mut egui::Ui, embedded: EmbeddedDlls) {
         let ctx = ui.ctx().clone();
         self.drop_rects.clear();
 
-        self.draw_top_banners(ui);
-        self.draw_bottom_bar(ui);
+        self.draw_top_banners(ui, embedded);
+        self.draw_bottom_bar(ui, embedded);
 
         let options = EditorShowOptions {
             use_builtin_theme: false,
@@ -643,7 +849,7 @@ impl eframe::App for ConfigApp {
         }
 
         self.draw_drag_overlays(&ctx);
-        self.handle_dropped_files(&ctx);
+        self.handle_dropped_files(&ctx, embedded);
 
         if ctx.input(|i| i.viewport().close_requested())
             && !self.allow_close
@@ -653,8 +859,228 @@ impl eframe::App for ConfigApp {
             self.confirm_error = None;
             self.pending_action = Some(PendingAction::Close);
         }
-        self.draw_confirm_dialog(&ctx);
+        self.draw_confirm_dialog(&ctx, embedded);
+        self.draw_replace_confirm_dialog(&ctx, embedded);
+        self.draw_install_complete_dialog(&ctx);
     }
+}
+
+enum BannerAction {
+    UpdateNow(&'static str),
+    Confirm(ReplaceConfirmKind),
+}
+
+enum AppMode {
+    Installer(InstallerState),
+    Editor(Box<EditorState>),
+}
+
+pub struct ConfigApp {
+    embedded: EmbeddedDlls,
+    mode: AppMode,
+}
+
+impl ConfigApp {
+    pub fn new(launch: LaunchTarget) -> Self {
+        let embedded = installer::embedded_dlls();
+        Self::new_with_embedded(launch, embedded)
+    }
+
+    pub fn new_with_embedded(launch: LaunchTarget, embedded: EmbeddedDlls) -> Self {
+        if let Some(cli_dir) = launch.cli_dir {
+            return Self {
+                embedded,
+                mode: AppMode::Editor(Box::new(EditorState::new(cli_dir, embedded))),
+            };
+        }
+
+        let report =
+            verify_dll_consistency_with_embedded(&launch.exe_dir, embedded.winhttp, embedded.winmm);
+        if report.both_missing() {
+            Self {
+                embedded,
+                mode: AppMode::Installer(InstallerState::new(launch.exe_path, launch.exe_dir)),
+            }
+        } else {
+            Self {
+                embedded,
+                mode: AppMode::Editor(Box::new(EditorState::new(launch.exe_dir, embedded))),
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn new_editor(dir: PathBuf) -> Self {
+        let embedded = EmbeddedDlls {
+            winhttp: None,
+            winmm: None,
+        };
+        Self {
+            embedded,
+            mode: AppMode::Editor(Box::new(EditorState::new(dir, embedded))),
+        }
+    }
+
+    fn draw_installer(&mut self, ui: &mut egui::Ui) {
+        let embedded = self.embedded;
+        let AppMode::Installer(state) = &mut self.mode else {
+            return;
+        };
+
+        let mut finished: Option<InstallOutcome> = None;
+
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::PAGE_BG)
+                    .inner_margin(egui::Margin::symmetric(36, 32)),
+            )
+            .show(ui, |ui| {
+                ui.add_space(16.0);
+                ui.label(
+                    RichText::new("安装 AppleChu")
+                        .size(22.0)
+                        .strong()
+                        .color(theme::TEXT_PRIMARY),
+                );
+                ui.add_space(20.0);
+
+                ui.label(
+                    RichText::new("游戏目录")
+                        .size(13.5)
+                        .strong()
+                        .color(theme::TEXT_PRIMARY),
+                );
+                ui.add_space(6.0);
+
+                ui.horizontal(|ui| {
+                    let mut display_path = state
+                        .selected_dir
+                        .as_deref()
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let input_width = (ui.available_width() - 96.0).max(200.0);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut display_path)
+                            .interactive(false)
+                            .hint_text("尚未选择游戏目录")
+                            .desired_width(input_width)
+                            .min_size(Vec2::new(input_width, theme::CONTROL_HEIGHT)),
+                    );
+                    if ui.button("选择目录").clicked() {
+                        let start = state.selected_dir.as_deref().unwrap_or(&state.exe_dir);
+                        if let Some(dir) = platform::pick_folder("选择游戏目录", Some(start))
+                        {
+                            state.select_dir(dir);
+                        }
+                    }
+                });
+
+                let mut switch_to_bin = None;
+                if let Some(insp) = &state.inspection {
+                    ui.add_space(12.0);
+                    if insp.has_existing_applechu {
+                        let msg = if insp.has_existing_config {
+                            "所选目录已有 AppleChu 文件，安装将覆盖组件（保留现有配置）"
+                        } else {
+                            "所选目录已有 AppleChu 文件，安装将覆盖现有组件"
+                        };
+                        banner_box(ui, BANNER_WARN_BG, BANNER_WARN_TEXT, msg);
+                        ui.add_space(6.0);
+                    }
+                    if insp.will_migrate_segatools {
+                        banner_box(
+                            ui,
+                            BANNER_INFO_BG,
+                            BANNER_INFO_TEXT,
+                            "检测到 segatools.ini，安装时将自动迁移配置并备份旧文件",
+                        );
+                        ui.add_space(6.0);
+                    }
+                    if !insp.has_chusan_app {
+                        if let Some(bin_dir) = &insp.suggested_bin_dir {
+                            if banner_action_box(
+                                ui,
+                                BANNER_WARN_BG,
+                                BANNER_WARN_TEXT,
+                                "未在此目录找到 chusanApp.exe，检测到子目录 bin 中有游戏主程序",
+                                Some(("切换到 bin 目录", false)),
+                            ) {
+                                switch_to_bin = Some(bin_dir.clone());
+                            }
+                        } else {
+                            banner_box(
+                                ui,
+                                BANNER_WARN_BG,
+                                BANNER_WARN_TEXT,
+                                "未在此目录找到 chusanApp.exe",
+                            );
+                        }
+                    }
+                }
+                if let Some(bin_dir) = switch_to_bin {
+                    state.select_dir(bin_dir);
+                }
+
+                if let Some(err) = &state.error {
+                    ui.add_space(10.0);
+                    banner_box(ui, BANNER_ERR_BG, BANNER_ERR_TEXT, err);
+                }
+
+                if let Some(target_dir) = state.selected_dir.clone() {
+                    ui.add_space(20.0);
+                    ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let can_install = embedded.is_complete();
+                            let clicked = if can_install {
+                                primary_button(ui, "安装")
+                            } else {
+                                ui.add_enabled(false, egui::Button::new("安装")).clicked()
+                            };
+                            if clicked {
+                                match installer::perform_install(
+                                    state.exe_path.as_deref(),
+                                    &target_dir,
+                                    embedded,
+                                ) {
+                                    Ok(outcome) => finished = Some(outcome),
+                                    Err(err) => state.error = Some(err),
+                                }
+                            }
+                        });
+                    });
+                }
+            });
+
+        if let Some(outcome) = finished {
+            let mut editor_state = EditorState::new(outcome.target_dir.clone(), embedded);
+            editor_state.install_complete = Some(outcome);
+            self.mode = AppMode::Editor(Box::new(editor_state));
+        }
+    }
+}
+
+impl eframe::App for ConfigApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let embedded = self.embedded;
+        match &mut self.mode {
+            AppMode::Installer(_) => self.draw_installer(ui),
+            AppMode::Editor(editor) => editor.show(ui, embedded),
+        }
+    }
+}
+
+fn draw_modal_backdrop(ctx: &egui::Context, id: &'static str) {
+    // 半透明遮罩拦截背景点击，避免用户在弹窗未处理时继续改动界面
+    let screen = ctx.content_rect();
+    egui::Area::new(egui::Id::new(id))
+        .order(egui::Order::Middle)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
+            ui.painter()
+                .rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(70));
+        });
 }
 
 fn primary_button(ui: &mut egui::Ui, text: &str) -> bool {
@@ -685,6 +1111,36 @@ fn banner_box(ui: &mut egui::Ui, bg: Color32, fg: Color32, text: &str) {
         });
 }
 
+fn banner_action_box(
+    ui: &mut egui::Ui,
+    bg: Color32,
+    fg: Color32,
+    text: &str,
+    button: Option<(&str, bool)>,
+) -> bool {
+    let mut clicked = false;
+    egui::Frame::new()
+        .fill(bg)
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(egui::Margin::symmetric(10, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(text).color(fg).size(12.5));
+                if let Some((label, is_primary)) = button {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        clicked = if is_primary {
+                            primary_button(ui, label)
+                        } else {
+                            ui.button(label).clicked()
+                        };
+                    });
+                }
+            });
+        });
+    clicked
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -697,12 +1153,52 @@ mod tests {
         let card_path = dir.join("DEVICE").join("aime.txt");
         std::fs::write(&card_path, "01234567890123456789\r\n").unwrap();
 
-        let mut app = ConfigApp::new(dir.clone());
-        app.editor.loaded_mut().config.server.keychip = "A69E-01A88888888".to_owned();
-        app.editor.loaded_mut().config.cabinet.aime = AimeMode::File(None);
-        app.editor.edit_aime_card(String::new());
-        app.save().unwrap();
+        let mut app = ConfigApp::new_editor(dir.clone());
+        let AppMode::Editor(state) = &mut app.mode else {
+            panic!("期望进入编辑模式");
+        };
+        state.editor.loaded_mut().config.server.keychip = "A69E-01A88888888".to_owned();
+        state.editor.loaded_mut().config.cabinet.aime = AimeMode::File(None);
+        state.editor.edit_aime_card(String::new());
+        state.save().unwrap();
         assert!(!card_path.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn launch_mode_selects_installer_only_when_both_dlls_missing_without_cli_dir() {
+        let dir = std::env::temp_dir().join(format!("applechu-gui-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let app = ConfigApp::new_with_embedded(
+            LaunchTarget {
+                cli_dir: None,
+                exe_path: None,
+                exe_dir: dir.clone(),
+            },
+            EmbeddedDlls {
+                winhttp: None,
+                winmm: None,
+            },
+        );
+        assert!(matches!(app.mode, AppMode::Installer(_)));
+
+        // 仅缺一个 DLL 时仍进入编辑模式
+        std::fs::write(dir.join("winhttp.dll"), b"").unwrap();
+        let app2 = ConfigApp::new_with_embedded(
+            LaunchTarget {
+                cli_dir: None,
+                exe_path: None,
+                exe_dir: dir.clone(),
+            },
+            EmbeddedDlls {
+                winhttp: None,
+                winmm: None,
+            },
+        );
+        assert!(matches!(app2.mode, AppMode::Editor(_)));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
