@@ -3,8 +3,7 @@ use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use applechu::util::logging::{
-    decode_pipe_line, is_external_io_tag, LogLevel, StdioDeduper, MAX_PIPE_LINE_BYTES,
-    TAG_AMDAEMON,
+    decode_pipe_line, is_external_io_tag, LogLevel, StdioDeduper, MAX_PIPE_LINE_BYTES, TAG_AMDAEMON,
 };
 use applechu::util::win32::handle_from_value;
 use once_cell::sync::Lazy;

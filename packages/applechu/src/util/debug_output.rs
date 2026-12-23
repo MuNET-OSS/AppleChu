@@ -186,7 +186,11 @@ fn acquire_slot(module_addr: usize, tag: &str) -> Option<usize> {
         }
         return Some(idx);
     }
-    if let Some((idx, slot)) = slots.iter_mut().enumerate().find(|(_, slot)| slot.is_none()) {
+    if let Some((idx, slot)) = slots
+        .iter_mut()
+        .enumerate()
+        .find(|(_, slot)| slot.is_none())
+    {
         *slot = Some(SlotMeta {
             module: module_addr,
             tag: tag.to_owned(),

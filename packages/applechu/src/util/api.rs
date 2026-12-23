@@ -4,9 +4,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use once_cell::sync::OnceCell;
 
+use super::logging::LogLevel;
 #[cfg(target_arch = "x86")]
 use super::logging::TAG_APPLECHU;
-use super::logging::LogLevel;
 
 pub use chu_abi::{ChuModAPI, ChuModInfo};
 
@@ -330,11 +330,7 @@ impl Api {
         let logger = STANDALONE_LOGGER.load(Ordering::Acquire);
         if logger != 0 {
             unsafe {
-                std::mem::transmute::<usize, StandaloneLogger>(logger)(
-                    level,
-                    tag_ptr,
-                    msg.as_ptr(),
-                )
+                std::mem::transmute::<usize, StandaloneLogger>(logger)(level, tag_ptr, msg.as_ptr())
             };
         }
     }

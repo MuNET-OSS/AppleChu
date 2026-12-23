@@ -163,8 +163,17 @@ fn set_output(handle: HANDLE, configure: bool, is_allocated_console: bool) -> bo
 fn duplicate_output_handle(handle: HANDLE, is_allocated_console: bool) -> HANDLE {
     let mut dup: HANDLE = std::ptr::null_mut();
     let process = unsafe { GetCurrentProcess() };
-    if unsafe { DuplicateHandle(process, handle, process, &mut dup, 0, 0, DUPLICATE_SAME_ACCESS) }
-        != 0
+    if unsafe {
+        DuplicateHandle(
+            process,
+            handle,
+            process,
+            &mut dup,
+            0,
+            0,
+            DUPLICATE_SAME_ACCESS,
+        )
+    } != 0
         && !dup.is_null()
         && dup != INVALID_HANDLE_VALUE
     {
