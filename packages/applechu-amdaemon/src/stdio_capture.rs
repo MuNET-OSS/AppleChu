@@ -2,8 +2,11 @@ use std::ffi::{c_char, c_void};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use applechu::util::logging::{decode_pipe_line, LogLevel, TAG_AMDAEMON};
+use applechu::util::logging::{
+    decode_pipe_line, is_external_io_tag, LogLevel, StdioDeduper, TAG_AMDAEMON,
+};
 use applechu::util::win32::handle_from_value;
+use once_cell::sync::Lazy;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::Storage::FileSystem::ReadFile;
 use windows_sys::Win32::System::Console::{SetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
@@ -27,6 +30,13 @@ type GetOsfhandleFn = unsafe extern "C" fn(i32) -> isize;
 type FilenoFn = unsafe extern "C" fn(*mut c_void) -> i32;
 
 static INSTALLED: AtomicBool = AtomicBool::new(false);
+static IO_DEDUPER: Lazy<StdioDeduper> = Lazy::new(StdioDeduper::new);
+
+pub(crate) fn record_io_line(tag: &str, message: &str) {
+    if is_external_io_tag(tag) {
+        IO_DEDUPER.record_io(message);
+    }
+}
 
 fn msvcr110_module() -> *mut c_void {
     const NAME: [u16; 13] = [
@@ -205,7 +215,7 @@ fn spawn_reader(read_handle: usize, level: LogLevel) {
 
 fn emit_line(level: LogLevel, raw: &[u8]) {
     let line = decode_pipe_line(raw);
-    if !line.is_empty() {
+    if !line.is_empty() && !IO_DEDUPER.should_suppress_amdaemon(&line) {
         crate::console::write_tagged(level, TAG_AMDAEMON, &line, None);
     }
 }

@@ -1,4 +1,7 @@
+use std::collections::VecDeque;
 use std::fmt::Write;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -307,6 +310,91 @@ pub fn decode_pipe_record(line: &str) -> Option<(LogLevel, BodyColor, &str, &str
     Some((level, body, tag, msg))
 }
 
+pub fn is_external_io_tag(tag: &str) -> bool {
+    matches!(tag, TAG_AIMEIO | TAG_CHUNIIO)
+}
+
+/// 短窗口多集合去重器：抑制同时输出到 OutputDebugString 与 stdio 的外部 IO 重复行。
+pub struct StdioDeduper {
+    entries: Mutex<VecDeque<(String, Instant)>>,
+}
+
+impl StdioDeduper {
+    const TTL: Duration = Duration::from_millis(500);
+    const MAX_ENTRIES: usize = 64;
+    const RACE_WAIT: Duration = Duration::from_millis(15);
+
+    pub const fn new() -> Self {
+        Self {
+            entries: Mutex::new(VecDeque::new()),
+        }
+    }
+
+    pub fn record_io(&self, message: &str) {
+        self.record_at(message, Instant::now());
+    }
+
+    pub fn should_suppress_amdaemon(&self, line: &str) -> bool {
+        if self.try_consume_at(line, Instant::now()) {
+            return true;
+        }
+        // stdout 读线程可能先于 OutputDebugString 上报路径唤醒，短等一次兜底竞态
+        std::thread::sleep(Self::RACE_WAIT);
+        self.try_consume_at(line, Instant::now())
+    }
+
+    fn record_at(&self, message: &str, now: Instant) {
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Self::prune(&mut entries, now);
+        for line in message.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if entries.len() >= Self::MAX_ENTRIES {
+                entries.pop_front();
+            }
+            entries.push_back((trimmed.to_owned(), now));
+        }
+    }
+
+    fn try_consume_at(&self, line: &str, now: Instant) -> bool {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Self::prune(&mut entries, now);
+        if let Some(pos) = entries.iter().position(|(text, _)| text == trimmed) {
+            entries.remove(pos);
+            return true;
+        }
+        false
+    }
+
+    fn prune(entries: &mut VecDeque<(String, Instant)>, now: Instant) {
+        while let Some((_, timestamp)) = entries.front() {
+            if now.saturating_duration_since(*timestamp) > Self::TTL {
+                entries.pop_front();
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+impl Default for StdioDeduper {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 pub fn os_version() -> String {
     #[repr(C)]
     struct OsVersionInfoW {
@@ -425,5 +513,25 @@ mod tests {
         assert_eq!(decode_pipe_line("你好\r\n".as_bytes()), "你好");
         assert_eq!(decode_pipe_line(b"plain\n"), "plain");
         assert_eq!(decode_pipe_line(b""), "");
+    }
+
+    #[test]
+    fn stdio_deduper_supports_multiset_and_ttl() {
+        let deduper = StdioDeduper::new();
+        let t0 = Instant::now();
+
+        deduper.record_at("  HINATA: INFO -> Backend loaded: TxtFile  \n", t0);
+        assert!(deduper.try_consume_at("HINATA: INFO -> Backend loaded: TxtFile", t0));
+        assert!(!deduper.try_consume_at("HINATA: INFO -> Backend loaded: TxtFile", t0));
+
+        // 两条相同 IO 日志仅抑制两条相同 AMDaemon 日志，第三条放行
+        deduper.record_at("dup line\ndup line", t0);
+        assert!(deduper.try_consume_at("dup line", t0));
+        assert!(deduper.try_consume_at("dup line", t0));
+        assert!(!deduper.try_consume_at("dup line", t0));
+
+        // 超过 500ms TTL 后不再抑制
+        deduper.record_at("stale", t0);
+        assert!(!deduper.try_consume_at("stale", t0 + Duration::from_millis(501)));
     }
 }

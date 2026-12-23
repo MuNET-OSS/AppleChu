@@ -298,6 +298,8 @@ pub(crate) fn write_tagged(level: LogLevel, tag: &str, message: &str, body: Opti
         return;
     }
 
+    crate::stdio_capture::record_io_line(tag, message);
+
     // 崩溃上报期间可能与持锁线程重入，改用 try_lock 避免异常处理器死锁
     let _guard = if crate::crash::is_reporting() {
         WRITE_LOCK.try_lock().ok()

@@ -1,7 +1,7 @@
 use super::process_args::{wide_command_line, wide_environment, wide_path};
 use crate::util::logging::{
-    decode_pipe_line, decode_pipe_record, format_lines_with_tag, LogLevel, TAG_AMDAEMON,
-    TAG_APPLECHU_AMDAEMON,
+    decode_pipe_line, decode_pipe_record, format_lines_with_tag, is_external_io_tag, LogLevel,
+    StdioDeduper, TAG_AMDAEMON, TAG_APPLECHU_AMDAEMON,
 };
 use crate::util::win32::handle_from_value;
 use std::fs::File;
@@ -238,12 +238,23 @@ pub(super) fn spawn_auto_started(
 
     // 托管模式下由游戏侧独占创建并写入 applechu-amdaemon.log，避免双进程并发写文件竞争
     let log_file = prepare_amdaemon_log_file(base_dir);
+    let deduper = Arc::new(StdioDeduper::new());
     let stdout_read = stdout_pipe.take_read();
     let stderr_read = stderr_pipe.take_read();
     let log_read = log_pipe.take_read();
-    spawn_stdio_reader(stdout_read, LogLevel::Info, Arc::clone(&log_file));
-    spawn_stdio_reader(stderr_read, LogLevel::Error, Arc::clone(&log_file));
-    spawn_structured_log_reader(log_read, log_file);
+    spawn_stdio_reader(
+        stdout_read,
+        LogLevel::Info,
+        Arc::clone(&log_file),
+        Arc::clone(&deduper),
+    );
+    spawn_stdio_reader(
+        stderr_read,
+        LogLevel::Error,
+        Arc::clone(&log_file),
+        Arc::clone(&deduper),
+    );
+    spawn_structured_log_reader(log_read, log_file, deduper);
 
     if unsafe { ResumeThread(process_info.hThread) } == u32::MAX {
         let error = unsafe { GetLastError() };
@@ -284,11 +295,12 @@ fn spawn_stdio_reader(
     read_handle: usize,
     level: LogLevel,
     log_file: Arc<Mutex<Option<File>>>,
+    deduper: Arc<StdioDeduper>,
 ) {
     std::thread::spawn(move || {
         read_pipe_lines(read_handle, |raw_line| {
             let line = decode_pipe_line(raw_line);
-            if line.is_empty() {
+            if line.is_empty() || deduper.should_suppress_amdaemon(&line) {
                 return;
             }
             write_amdaemon_log(&log_file, level, TAG_AMDAEMON, &line);
@@ -297,11 +309,18 @@ fn spawn_stdio_reader(
     });
 }
 
-fn spawn_structured_log_reader(read_handle: usize, log_file: Arc<Mutex<Option<File>>>) {
+fn spawn_structured_log_reader(
+    read_handle: usize,
+    log_file: Arc<Mutex<Option<File>>>,
+    deduper: Arc<StdioDeduper>,
+) {
     std::thread::spawn(move || {
         read_pipe_lines(read_handle, |raw_line| {
             let decoded = decode_pipe_line(raw_line);
             if let Some((level, body, tag, msg)) = decode_pipe_record(&decoded) {
+                if is_external_io_tag(tag) {
+                    deduper.record_io(msg);
+                }
                 write_amdaemon_log(&log_file, level, tag, msg);
                 forward_to_game_console(level, tag, body.to_ansi(), msg);
             } else if !decoded.is_empty() {
