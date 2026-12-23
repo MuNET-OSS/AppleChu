@@ -19,6 +19,10 @@ const EXCEPTION_EXECUTE_HANDLER: i32 = 1;
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 static REPORTING: AtomicBool = AtomicBool::new(false);
 
+pub(crate) fn is_reporting() -> bool {
+    REPORTING.load(Ordering::Acquire)
+}
+
 pub(crate) fn install() {
     if INSTALLED.swap(true, Ordering::AcqRel) {
         return;

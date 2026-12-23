@@ -2,16 +2,23 @@ use std::ffi::{c_char, CStr};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 use once_cell::sync::OnceCell;
-use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
-use windows_sys::Win32::Storage::FileSystem::WriteFile;
+use windows_sys::Win32::Foundation::{
+    DuplicateHandle, DUPLICATE_SAME_ACCESS, GENERIC_READ, GENERIC_WRITE, HANDLE,
+    INVALID_HANDLE_VALUE,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateFileW, WriteFile, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+};
 use windows_sys::Win32::System::Console::{
     AllocConsole, FreeConsole, GetConsoleMode, GetStdHandle, SetConsoleMode, SetConsoleOutputCP,
     SetConsoleTitleW, WriteConsoleW, ENABLE_PROCESSED_OUTPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING,
     STD_OUTPUT_HANDLE,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::OutputDebugStringW;
+use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 use applechu::util::hash;
 use applechu::util::logging::{
@@ -47,6 +54,7 @@ static OUTPUT: AtomicUsize = AtomicUsize::new(0);
 static MANAGED_PIPE: AtomicUsize = AtomicUsize::new(0);
 static ANSI_ENABLED: AtomicBool = AtomicBool::new(false);
 static LOG_PATH: OnceCell<PathBuf> = OnceCell::new();
+static WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 extern "system" {
     fn GetLocalTime(system_time: *mut SystemTime);
@@ -70,6 +78,7 @@ pub(crate) fn initialize(base_dir: &str) -> bool {
     if let Some(pipe_handle) = managed_log_pipe_handle() {
         // 托管模式下 applechu-amdaemon.log 由父进程独占写入，子进程只通过管道上报
         MANAGED_PIPE.store(pipe_handle, Ordering::Release);
+        crate::stdio_capture::disable_stdout_buffering();
         print_banner();
         if crash_handler_enabled {
             crate::crash::install();
@@ -103,10 +112,11 @@ pub(crate) fn initialize(base_dir: &str) -> bool {
         let _ = SetConsoleOutputCP(CP_UTF8);
         let _ = SetConsoleTitleW(TITLE.as_ptr());
         let handle = GetStdHandle(STD_OUTPUT_HANDLE);
-        if !allocated || !set_output(handle, true) {
+        if !allocated || !set_output(handle, true, true) {
             return false;
         }
     }
+    crate::stdio_capture::install_local_capture();
     print_banner();
     if crash_handler_enabled {
         crate::crash::install();
@@ -124,8 +134,10 @@ fn managed_log_pipe_handle() -> Option<usize> {
 fn start_on(handle: Option<HANDLE>, crash_handler_enabled: bool, message: &str) -> bool {
     // None 表示有意不往控制台写（只落文件日志），不算失败
     let ready = handle
-        .map(|handle| set_output(handle, false))
+        .map(|handle| set_output(handle, false, false))
         .unwrap_or(true);
+    // 即使没有控制台（如 HideWindow 模式），仍接管原生 stdout/stderr 以便写入日志文件
+    crate::stdio_capture::install_local_capture();
     print_banner();
     if crash_handler_enabled {
         crate::crash::install();
@@ -134,13 +146,57 @@ fn start_on(handle: Option<HANDLE>, crash_handler_enabled: bool, message: &str) 
     ready
 }
 
-fn set_output(handle: HANDLE, configure: bool) -> bool {
+fn set_output(handle: HANDLE, configure: bool, is_allocated_console: bool) -> bool {
     if handle.is_null() || handle == INVALID_HANDLE_VALUE {
         return false;
     }
-    OUTPUT.store(handle as usize, Ordering::Release);
-    ANSI_ENABLED.store(console_ansi_enabled(handle, configure), Ordering::Release);
+    // 在 _dup2 重绑 fd 1 之前复制输出句柄，避免旧 fd 1 被关闭时顺带关掉真实控制台/终端句柄
+    let output_handle = duplicate_output_handle(handle, is_allocated_console);
+    OUTPUT.store(output_handle as usize, Ordering::Release);
+    ANSI_ENABLED.store(
+        console_ansi_enabled(output_handle, configure),
+        Ordering::Release,
+    );
     true
+}
+
+fn duplicate_output_handle(handle: HANDLE, is_allocated_console: bool) -> HANDLE {
+    let mut dup: HANDLE = std::ptr::null_mut();
+    let process = unsafe { GetCurrentProcess() };
+    if unsafe { DuplicateHandle(process, handle, process, &mut dup, 0, 0, DUPLICATE_SAME_ACCESS) }
+        != 0
+        && !dup.is_null()
+        && dup != INVALID_HANDLE_VALUE
+    {
+        return dup;
+    }
+    if is_allocated_console {
+        const CONOUT: [u16; 8] = [
+            b'C' as u16,
+            b'O' as u16,
+            b'N' as u16,
+            b'O' as u16,
+            b'U' as u16,
+            b'T' as u16,
+            b'$' as u16,
+            0,
+        ];
+        let conout = unsafe {
+            CreateFileW(
+                CONOUT.as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        if !conout.is_null() && conout != INVALID_HANDLE_VALUE {
+            return conout;
+        }
+    }
+    handle
 }
 
 fn console_ansi_enabled(handle: HANDLE, configure: bool) -> bool {
@@ -241,6 +297,13 @@ pub(crate) fn write_tagged(level: LogLevel, tag: &str, message: &str, body: Opti
         }
         return;
     }
+
+    // 崩溃上报期间可能与持锁线程重入，改用 try_lock 避免异常处理器死锁
+    let _guard = if crate::crash::is_reporting() {
+        WRITE_LOCK.try_lock().ok()
+    } else {
+        WRITE_LOCK.lock().ok()
+    };
 
     if let Some(path) = LOG_PATH.get() {
         if let Ok(mut file) = std::fs::OpenOptions::new()
