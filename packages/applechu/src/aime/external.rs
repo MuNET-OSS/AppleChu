@@ -88,6 +88,15 @@ impl ExternalAimeIo {
                 GetLastError()
             ));
         }
+        let debug_captured =
+            crate::util::debug_output::install(module, crate::util::debug_output::IoDebugTarget::AimeIo);
+        if let Some(api) = crate::util::api::API.get() {
+            if debug_captured {
+                api.log_info("External AimeIO debug output capture enabled");
+            } else {
+                api.log_info("External AimeIO debug output capture unavailable");
+            }
+        }
 
         let api_version = resolve(module, b"aime_io_get_api_version\0")
             .map(|proc| {

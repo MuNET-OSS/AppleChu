@@ -1,4 +1,5 @@
 pub mod api;
+pub mod debug_output;
 pub mod fatal;
 pub mod hash;
 pub mod iat_hook;
