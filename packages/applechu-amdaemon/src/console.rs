@@ -15,8 +15,8 @@ use windows_sys::Win32::System::Diagnostics::Debug::OutputDebugStringW;
 
 use applechu::util::hash;
 use applechu::util::logging::{
-    format_ansi_lines_with_tag_and_body, format_lines_with_tag, os_version, LogLevel, ANSI_CYAN,
-    ANSI_GRAY, TAG_APPLECHU_AMDAEMON,
+    encode_pipe_records, format_ansi_lines_with_tag_and_body, format_lines_with_tag, os_version,
+    BodyColor, LogLevel, ANSI_CYAN, ANSI_GRAY, TAG_APPLECHU_AMDAEMON,
 };
 use applechu::util::win32;
 
@@ -44,6 +44,7 @@ const TITLE: &[u16] = &[
 ];
 
 static OUTPUT: AtomicUsize = AtomicUsize::new(0);
+static MANAGED_PIPE: AtomicUsize = AtomicUsize::new(0);
 static ANSI_ENABLED: AtomicBool = AtomicBool::new(false);
 static LOG_PATH: OnceCell<PathBuf> = OnceCell::new();
 
@@ -64,6 +65,19 @@ struct SystemTime {
 }
 
 pub(crate) fn initialize(base_dir: &str) -> bool {
+    let crash_handler_enabled = winhttp::amdaemon::crash_handler_enabled(base_dir);
+
+    if let Some(pipe_handle) = managed_log_pipe_handle() {
+        // 托管模式下 applechu-amdaemon.log 由父进程独占写入，子进程只通过管道上报
+        MANAGED_PIPE.store(pipe_handle, Ordering::Release);
+        print_banner();
+        if crash_handler_enabled {
+            crate::crash::install();
+        }
+        info("AM Daemon proxy started on the game console");
+        return true;
+    }
+
     let log_path = std::path::Path::new(base_dir).join("applechu-amdaemon.log");
     let _ = std::fs::write(&log_path, []);
     let _ = std::fs::write(std::path::Path::new(base_dir).join("amdaemon.exe.log"), []);
@@ -74,16 +88,6 @@ pub(crate) fn initialize(base_dir: &str) -> bool {
     let inherited = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };
     let inherited =
         (!inherited.is_null() && inherited != INVALID_HANDLE_VALUE).then_some(inherited);
-
-    let crash_handler_enabled = winhttp::amdaemon::crash_handler_enabled(base_dir);
-
-    if std::env::var_os(winhttp::amdaemon::INHERIT_CONSOLE_ENV).is_some() {
-        return start_on(
-            inherited,
-            crash_handler_enabled,
-            "AM Daemon proxy started on the game console",
-        );
-    }
 
     // 继承来的控制台/管道属于父进程（cmd 窗口、wine 终端），不是自己开的窗口，
     // 既不需要隐藏也没法隐藏：HideWindow 只该拦住「新建控制台窗口」这一步。
@@ -109,6 +113,12 @@ pub(crate) fn initialize(base_dir: &str) -> bool {
     }
     info("AM Daemon proxy started");
     true
+}
+
+fn managed_log_pipe_handle() -> Option<usize> {
+    let raw = std::env::var(winhttp::amdaemon::LOG_PIPE_HANDLE_ENV).ok()?;
+    let value = raw.trim().parse::<usize>().ok()?;
+    (value != 0 && value != INVALID_HANDLE_VALUE as usize).then_some(value)
 }
 
 fn start_on(handle: Option<HANDLE>, crash_handler_enabled: bool, message: &str) -> bool {
@@ -207,6 +217,31 @@ pub(crate) fn write_tagged(level: LogLevel, tag: &str, message: &str, body: Opti
     unsafe { GetLocalTime(&mut time) };
     let text = format_lines_with_tag(time.hour, time.minute, time.second, level, tag, message);
 
+    let debug_text = text.replace('\n', "\r\n");
+    let mut debug_line = debug_text.encode_utf16().collect::<Vec<_>>();
+    debug_line.push(0);
+
+    unsafe {
+        OutputDebugStringW(debug_line.as_ptr());
+    }
+
+    let managed_pipe = MANAGED_PIPE.load(Ordering::Acquire);
+    if managed_pipe != 0 {
+        let payload = encode_pipe_records(level, BodyColor::from_ansi(body), tag, message);
+        let mut written = 0u32;
+        // 整条记录拼装后单次 WriteFile 发出，避免多线程交错并规避崩溃处理器死锁
+        unsafe {
+            let _ = WriteFile(
+                managed_pipe as HANDLE,
+                payload.as_ptr(),
+                u32::try_from(payload.len()).unwrap_or(u32::MAX),
+                &mut written,
+                std::ptr::null_mut(),
+            );
+        }
+        return;
+    }
+
     if let Some(path) = LOG_PATH.get() {
         if let Ok(mut file) = std::fs::OpenOptions::new()
             .create(true)
@@ -218,12 +253,7 @@ pub(crate) fn write_tagged(level: LogLevel, tag: &str, message: &str, body: Opti
         }
     }
 
-    let debug_text = text.replace('\n', "\r\n");
-    let mut debug_line = debug_text.encode_utf16().collect::<Vec<_>>();
-    debug_line.push(0);
-
     unsafe {
-        OutputDebugStringW(debug_line.as_ptr());
         let handle = OUTPUT.load(Ordering::Acquire) as HANDLE;
         if handle.is_null() {
             return;
