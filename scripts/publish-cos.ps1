@@ -28,6 +28,8 @@ $SecretId = $env:QCLOUD_SECRET_ID.Trim()
 $SecretKey = $env:QCLOUD_SECRET_KEY.Trim()
 $ResourceBucket = if ($env:COS_RESOURCE_BUCKET) { $env:COS_RESOURCE_BUCKET.Trim() } else { 'munet-resources-1251600285' }
 $ResourceRegion = if ($env:COS_RESOURCE_REGION) { $env:COS_RESOURCE_REGION.Trim() } else { 'ap-nanjing' }
+# CI 在海外 runner 执行，上传/管理资源桶默认走全球加速域名；公开下载地址仍使用区域域名以控制国内下行成本
+$ResourceUploadRegion = if ($env:COS_RESOURCE_UPLOAD_REGION) { $env:COS_RESOURCE_UPLOAD_REGION.Trim() } else { 'accelerate' }
 $ConfigBucket = if ($env:COS_CONFIG_BUCKET) { $env:COS_CONFIG_BUCKET.Trim() } else { 'munet-version-config-1251600285' }
 $ConfigRegion = if ($env:COS_CONFIG_REGION) { $env:COS_CONFIG_REGION.Trim() } else { 'ap-shanghai' }
 $ResourcePrefix = if ($env:COS_RESOURCE_PREFIX) { '/' + $env:COS_RESOURCE_PREFIX.Trim('/') } else { '/AppleChu' }
@@ -173,10 +175,11 @@ Write-Host "准备发布 AppleChu $Version ($Channel)"
 Write-Host "  文件大小：$size 字节"
 Write-Host "  SHA256  ：$sha256"
 Write-Host "  目标地址：$downloadUrl"
+Write-Host "  上传端点：https://$ResourceBucket.cos.$ResourceUploadRegion.myqcloud.com$remoteExePath"
 
 # 1. 上传带版本号的 exe
 Invoke-WithRetry -Description "上传 $remoteExePath" -Action {
-    $uri = Build-CosUri -Bucket $ResourceBucket -Region $ResourceRegion -Path $remoteExePath
+    $uri = Build-CosUri -Bucket $ResourceBucket -Region $ResourceUploadRegion -Path $remoteExePath
     $auth = Get-CosAuthorization -Method 'PUT' -Path $remoteExePath
     $null = Invoke-RestMethod -Uri $uri -Method Put -InFile $ExePath -ContentType 'application/octet-stream' -Headers @{
         'Authorization' = $auth
@@ -313,7 +316,7 @@ if ($shouldWriteFeed -and $Channel -eq 'ci' -and $KeepCiCount -gt 0) {
             'prefix' = $listPrefix
         }
         $listXmlText = Invoke-WithRetry -Description "列举 $listPrefix 对象" -Action {
-            $uri = Build-CosUri -Bucket $ResourceBucket -Region $ResourceRegion -Path '/' -QueryParams $query
+            $uri = Build-CosUri -Bucket $ResourceBucket -Region $ResourceUploadRegion -Path '/' -QueryParams $query
             $auth = Get-CosAuthorization -Method 'GET' -Path '/' -QueryParams $query
             return Invoke-RestMethod -Uri $uri -Method Get -Headers @{
                 'Authorization' = $auth
@@ -347,7 +350,7 @@ if ($shouldWriteFeed -and $Channel -eq 'ci' -and $KeepCiCount -gt 0) {
                 $delPath = '/' + [string]$obj.Key
                 try {
                     Invoke-WithRetry -MaxAttempts 3 -Description "删除旧 CI 包 $delPath" -Action {
-                        $delUri = Build-CosUri -Bucket $ResourceBucket -Region $ResourceRegion -Path $delPath
+                        $delUri = Build-CosUri -Bucket $ResourceBucket -Region $ResourceUploadRegion -Path $delPath
                         $delAuth = Get-CosAuthorization -Method 'DELETE' -Path $delPath
                         $null = Invoke-RestMethod -Uri $delUri -Method Delete -Headers @{
                             'Authorization' = $delAuth
