@@ -1,16 +1,17 @@
 use super::process_args::{wide_command_line, wide_environment, wide_path};
 use crate::util::logging::{
     decode_pipe_line, decode_pipe_record, format_lines_with_tag, is_external_io_tag, LogLevel,
-    StdioDeduper, TAG_AMDAEMON, TAG_APPLECHU_AMDAEMON,
+    StdioDeduper, MAX_PIPE_LINE_BYTES, TAG_AMDAEMON, TAG_APPLECHU_AMDAEMON,
 };
 use crate::util::win32::handle_from_value;
+use std::ffi::c_void;
 use std::fs::File;
 use std::io::Write;
 use std::ptr::{null, null_mut};
 use std::sync::{Arc, Mutex};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT,
-    WAIT_OBJECT_0, WAIT_TIMEOUT,
+    CloseHandle, GetLastError, SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, WAIT_OBJECT_0,
+    WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::ReadFile;
@@ -21,9 +22,11 @@ use windows_sys::Win32::System::JobObjects::{
 };
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
-    CreateProcessW, GetExitCodeProcess, ResumeThread, TerminateProcess, WaitForSingleObject,
-    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION, STARTF_USESTDHANDLES,
-    STARTUPINFOW,
+    CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
+    InitializeProcThreadAttributeList, ResumeThread, TerminateProcess, UpdateProcThreadAttribute,
+    WaitForSingleObject, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
+    EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW,
 };
 
 extern "system" {
@@ -150,6 +153,63 @@ impl Drop for AutoStartedChild {
     }
 }
 
+struct ProcThreadHandleList {
+    buffer: Vec<u8>,
+    _handles: Vec<HANDLE>,
+}
+
+impl ProcThreadHandleList {
+    /// 构建显式句柄继承列表，防止无关可继承句柄泄漏到 AM Daemon 进程。
+    fn new(handles: &[HANDLE]) -> Option<Self> {
+        let mut size = 0usize;
+        unsafe {
+            InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut size);
+        }
+        if size == 0 {
+            return None;
+        }
+        let mut buffer = vec![0u8; size];
+        let attr_list = buffer.as_mut_ptr() as LPPROC_THREAD_ATTRIBUTE_LIST;
+        if unsafe { InitializeProcThreadAttributeList(attr_list, 1, 0, &mut size) } == 0 {
+            return None;
+        }
+        let mut owned_handles = handles.to_vec();
+        let updated = unsafe {
+            UpdateProcThreadAttribute(
+                attr_list,
+                0,
+                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+                owned_handles.as_mut_ptr().cast::<c_void>(),
+                std::mem::size_of_val(owned_handles.as_slice()),
+                null_mut(),
+                null(),
+            )
+        };
+        if updated == 0 {
+            unsafe {
+                DeleteProcThreadAttributeList(attr_list);
+            }
+            return None;
+        }
+        Some(Self {
+            buffer,
+            _handles: owned_handles,
+        })
+    }
+
+    fn as_ptr(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
+        self.buffer.as_mut_ptr() as LPPROC_THREAD_ATTRIBUTE_LIST
+    }
+}
+
+impl Drop for ProcThreadHandleList {
+    fn drop(&mut self) {
+        unsafe {
+            DeleteProcThreadAttributeList(self.buffer.as_mut_ptr() as LPPROC_THREAD_ATTRIBUTE_LIST);
+        }
+    }
+}
+
 pub(super) fn spawn_auto_started(
     executable: &std::path::Path,
     base_dir: &std::path::Path,
@@ -164,14 +224,28 @@ pub(super) fn spawn_auto_started(
     let mut command_line = wide_command_line(executable, config_files);
     let mut environment = wide_environment(log_pipe.write as usize);
     let current_directory = wide_path(base_dir);
-    let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
-    startup.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
-    startup.dwFlags = STARTF_USESTDHANDLES;
-    startup.hStdInput = null_mut();
-    startup.hStdOutput = stdout_pipe.write;
-    startup.hStdError = stderr_pipe.write;
+    let mut startup_ex: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
+    startup_ex.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    startup_ex.StartupInfo.hStdInput = null_mut();
+    startup_ex.StartupInfo.hStdOutput = stdout_pipe.write;
+    startup_ex.StartupInfo.hStdError = stderr_pipe.write;
+    let mut handle_list =
+        ProcThreadHandleList::new(&[stdout_pipe.write, stderr_pipe.write, log_pipe.write]);
+    let (startup_ptr, creation_flags) = if let Some(list) = handle_list.as_mut() {
+        startup_ex.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+        startup_ex.lpAttributeList = list.as_ptr();
+        (
+            &startup_ex.StartupInfo as *const STARTUPINFOW,
+            CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+        )
+    } else {
+        startup_ex.StartupInfo.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+        (
+            &startup_ex.StartupInfo as *const STARTUPINFOW,
+            CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
+        )
+    };
     let mut process_info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
-    let creation_flags = CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT;
 
     let created = unsafe {
         CreateProcessW(
@@ -183,7 +257,7 @@ pub(super) fn spawn_auto_started(
             creation_flags,
             environment.as_mut_ptr().cast(),
             current_directory.as_ptr(),
-            &startup,
+            startup_ptr,
             &mut process_info,
         )
     };
@@ -288,7 +362,19 @@ fn prepare_amdaemon_log_file(base_dir: &std::path::Path) -> Arc<Mutex<Option<Fil
     let _ = std::fs::write(base_dir.join("amdaemon.exe.log"), []);
     let _ = std::fs::remove_file(base_dir.join("hijack_diag.log"));
     let _ = std::fs::remove_file(base_dir.join("bootstrap_diag.log"));
-    Arc::new(Mutex::new(File::create(log_path).ok()))
+    let file = match File::create(&log_path) {
+        Ok(file) => Some(file),
+        Err(error) => {
+            if let Some(api) = crate::util::api::API.get() {
+                api.log_warn(&format!(
+                    "Failed to create AM Daemon log file {}: {error}",
+                    log_path.display()
+                ));
+            }
+            None
+        }
+    };
+    Arc::new(Mutex::new(file))
 }
 
 fn spawn_stdio_reader(
@@ -353,6 +439,11 @@ fn read_pipe_lines(read_handle: usize, mut on_line: impl FnMut(&[u8])) {
         while let Some(pos) = pending.iter().position(|&b| b == b'\n') {
             on_line(&pending[..pos]);
             pending.drain(..=pos);
+        }
+        // 限制无换行长流的内存累积，超限后按块刷出
+        if pending.len() >= MAX_PIPE_LINE_BYTES {
+            on_line(&pending);
+            pending.clear();
         }
     }
     if !pending.is_empty() {

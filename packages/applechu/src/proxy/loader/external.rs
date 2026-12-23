@@ -63,11 +63,6 @@ pub(super) unsafe fn load(base_dir: &str, info: &ChuModInfo, api: *mut ChuModAPI
             FreeLibrary(mod_handle);
             continue;
         }
-        if crate::util::debug_output::install_for_module(mod_handle, &display_name) {
-            log_info(&format!(
-                "External module debug output capture enabled: {display_name}"
-            ));
-        }
         if let Some(version) = &metadata.version {
             log_info(&format!("External module: {display_name} v{version}"));
         }
@@ -87,6 +82,13 @@ pub(super) unsafe fn load(base_dir: &str, info: &ChuModInfo, api: *mut ChuModAPI
         let full_path = pending.full_path;
         let mod_handle = pending.handle;
         let display_name = pending.display_name;
+
+        // 延后至依赖排序完成后安装钩子，避免依赖环丢弃的模块泄漏共享调试槽位
+        if crate::util::debug_output::install_for_module(mod_handle, &display_name) {
+            log_info(&format!(
+                "External module debug output capture enabled: {display_name}"
+            ));
+        }
 
         let init_fn_ptr = GetProcAddress(mod_handle, b"chumod_init\0".as_ptr());
         if let Some(init_fn) = init_fn_ptr {

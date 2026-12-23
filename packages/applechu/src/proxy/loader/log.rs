@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::ffi::{c_char, c_void};
 use std::io::Write;
+use std::marker::PhantomData;
 
 use windows_sys::Win32::Storage::FileSystem::WriteFile;
 use windows_sys::Win32::System::Console::WriteConsoleW;
@@ -16,22 +17,26 @@ pub use crate::util::logging::ANSI_CYAN;
 use super::state::{LoaderState, OutputSink, STATE};
 
 thread_local! {
-    static ACTIVE_MOD_NAME: RefCell<Option<String>> = const { RefCell::new(None) };
+    static ACTIVE_MOD_NAME: RefCell<Option<(*const u8, usize)>> = const { RefCell::new(None) };
 }
 
-/// 在调用外部 ChuMod 回调期间绑定其名称，使 mod 内日志自动归属到对应模块标签。
-pub(crate) struct ActiveModGuard {
-    previous: Option<String>,
+/// 在调用外部 ChuMod 回调期间借用其名称切片，避免 16ms on_frame 热路径分配堆内存。
+pub(crate) struct ActiveModGuard<'a> {
+    previous: Option<(*const u8, usize)>,
+    _marker: PhantomData<&'a str>,
 }
 
-impl ActiveModGuard {
-    pub(crate) fn enter(name: &str) -> Self {
-        let previous = ACTIVE_MOD_NAME.with(|slot| slot.replace(Some(name.to_owned())));
-        Self { previous }
+impl<'a> ActiveModGuard<'a> {
+    pub(crate) fn enter(name: &'a str) -> Self {
+        let previous = ACTIVE_MOD_NAME.with(|slot| slot.replace(Some((name.as_ptr(), name.len()))));
+        Self {
+            previous,
+            _marker: PhantomData,
+        }
     }
 }
 
-impl Drop for ActiveModGuard {
+impl Drop for ActiveModGuard<'_> {
     fn drop(&mut self) {
         let previous = self.previous.take();
         ACTIVE_MOD_NAME.with(|slot| {
@@ -42,8 +47,10 @@ impl Drop for ActiveModGuard {
 
 /// 解析当前调用来自哪个外部 ChuMod；先读线程上下文，未命中时再按调用栈反查模块句柄。
 pub(crate) fn current_external_mod_tag() -> String {
-    if let Some(name) = ACTIVE_MOD_NAME.with(|slot| slot.borrow().clone()) {
-        return name;
+    if let Some((ptr, len)) = ACTIVE_MOD_NAME.with(|slot| *slot.borrow()) {
+        // SAFETY: ActiveModGuard 生命周期严格限定在同步回调内，且仅由有效 &str 写入
+        let name = unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(ptr, len)) };
+        return name.to_owned();
     }
 
     let modules: Vec<(usize, String)> = STATE

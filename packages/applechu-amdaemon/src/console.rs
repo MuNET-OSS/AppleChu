@@ -285,7 +285,12 @@ pub(crate) fn write_tagged(level: LogLevel, tag: &str, message: &str, body: Opti
     if managed_pipe != 0 {
         let payload = encode_pipe_records(level, BodyColor::from_ansi(body), tag, message);
         let mut written = 0u32;
-        // 整条记录拼装后单次 WriteFile 发出，避免多线程交错并规避崩溃处理器死锁
+        // 托管管道同样加锁串行化，防止多行崩溃报告并发写入时记录交错
+        let _guard = if crate::crash::is_reporting() {
+            WRITE_LOCK.try_lock().ok()
+        } else {
+            WRITE_LOCK.lock().ok()
+        };
         unsafe {
             let _ = WriteFile(
                 managed_pipe as HANDLE,

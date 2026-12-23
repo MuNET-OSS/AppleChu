@@ -1,7 +1,7 @@
 use std::ffi::c_void;
 use std::sync::OnceLock;
 
-use windows_sys::Win32::Foundation::{GetLastError, HMODULE};
+use windows_sys::Win32::Foundation::{FreeLibrary, GetLastError, HMODULE};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 
 fn string_to_wide(value: &str) -> Vec<u16> {
@@ -88,16 +88,15 @@ impl ExternalAimeIo {
                 GetLastError()
             ));
         }
-        let debug_captured =
-            crate::util::debug_output::install(module, crate::util::debug_output::IoDebugTarget::AimeIo);
-        if let Some(api) = crate::util::api::API.get() {
-            if debug_captured {
-                api.log_info("External AimeIO debug output capture enabled");
-            } else {
-                api.log_info("External AimeIO debug output capture unavailable");
-            }
-        }
 
+        let loaded = Self::load_from_module(module);
+        if loaded.is_err() {
+            FreeLibrary(module);
+        }
+        loaded
+    }
+
+    unsafe fn load_from_module(module: HMODULE) -> Result<Self, String> {
         let api_version = resolve(module, b"aime_io_get_api_version\0")
             .map(|proc| {
                 let func: GetApiVersionFn = std::mem::transmute(proc);
@@ -148,6 +147,19 @@ impl ExternalAimeIo {
             resolve(module, b"aime_io_vfd_set_text\0").map(|proc| std::mem::transmute(proc));
         let vfd_set_state =
             resolve(module, b"aime_io_vfd_set_state\0").map(|proc| std::mem::transmute(proc));
+
+        // 仅在必需导出全部校验通过后才占用共享调试输出槽位
+        let debug_captured = crate::util::debug_output::install(
+            module,
+            crate::util::debug_output::IoDebugTarget::AimeIo,
+        );
+        if let Some(api) = crate::util::api::API.get() {
+            if debug_captured {
+                api.log_info("External AimeIO debug output capture enabled");
+            } else {
+                api.log_info("External AimeIO debug output capture unavailable");
+            }
+        }
 
         Ok(Self {
             api_version,

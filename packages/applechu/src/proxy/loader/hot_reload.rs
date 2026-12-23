@@ -211,7 +211,7 @@ unsafe fn call_reloaded_init(
         rdata_size,
     };
 
-    let mod_stem = file_stem(file_name);
+    let mod_stem = super::external::default_display_name(file_name);
     let config_dir = format!("{}\\mods\\config", base_dir);
     CreateDirectoryA(format!("{}\0", config_dir).as_ptr(), std::ptr::null());
     let log_dir = format!("{}\\mods\\log", base_dir);
@@ -261,20 +261,14 @@ unsafe fn read_display_name(handle: *mut std::ffi::c_void) -> Option<String> {
 fn mod_matches(loaded: &LoadedMod, wanted: &str) -> bool {
     normalize_name(&loaded.name) == wanted
         || normalize_name(&loaded.file_name) == wanted
-        || normalize_name(&file_stem(&loaded.file_name)) == wanted
+        || normalize_name(&super::external::default_display_name(&loaded.file_name)) == wanted
 }
 
 fn normalize_name(name: &str) -> String {
     name.trim()
         .trim_end_matches(".dll")
         .trim_end_matches(".DLL")
+        .trim_end_matches(".asi")
+        .trim_end_matches(".ASI")
         .to_ascii_lowercase()
-}
-
-fn file_stem(file_name: &str) -> String {
-    file_name
-        .strip_suffix(".dll")
-        .or_else(|| file_name.strip_suffix(".DLL"))
-        .unwrap_or(file_name)
-        .to_string()
 }

@@ -3,7 +3,8 @@ use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use applechu::util::logging::{
-    decode_pipe_line, is_external_io_tag, LogLevel, StdioDeduper, TAG_AMDAEMON,
+    decode_pipe_line, is_external_io_tag, LogLevel, StdioDeduper, MAX_PIPE_LINE_BYTES,
+    TAG_AMDAEMON,
 };
 use applechu::util::win32::handle_from_value;
 use once_cell::sync::Lazy;
@@ -39,7 +40,7 @@ pub(crate) fn record_io_line(tag: &str, message: &str) {
 }
 
 fn msvcr110_module() -> *mut c_void {
-    const NAME: [u16; 13] = [
+    const RELEASE: [u16; 13] = [
         b'm' as u16,
         b's' as u16,
         b'v' as u16,
@@ -54,7 +55,30 @@ fn msvcr110_module() -> *mut c_void {
         b'l' as u16,
         0,
     ];
-    unsafe { GetModuleHandleW(NAME.as_ptr()) }
+    const DEBUG: [u16; 14] = [
+        b'm' as u16,
+        b's' as u16,
+        b'v' as u16,
+        b'c' as u16,
+        b'r' as u16,
+        b'1' as u16,
+        b'1' as u16,
+        b'0' as u16,
+        b'd' as u16,
+        b'.' as u16,
+        b'd' as u16,
+        b'l' as u16,
+        b'l' as u16,
+        0,
+    ];
+    unsafe {
+        let module = GetModuleHandleW(RELEASE.as_ptr());
+        if !module.is_null() {
+            module
+        } else {
+            GetModuleHandleW(DEBUG.as_ptr())
+        }
+    }
 }
 
 unsafe fn resolve<T>(module: *mut c_void, name: &[u8]) -> Option<T> {
@@ -99,9 +123,17 @@ pub(crate) fn install_local_capture() {
         return;
     };
 
-    unsafe {
-        rebind_crt_stream(out_w, 1, STD_OUTPUT_HANDLE, MSVCR110_IOB_STDOUT_OFFSET);
-        rebind_crt_stream(err_w, 2, STD_ERROR_HANDLE, MSVCR110_IOB_STDERR_OFFSET);
+    let (stdout_ok, stderr_ok) = unsafe {
+        (
+            rebind_crt_stream(out_w, 1, STD_OUTPUT_HANDLE, MSVCR110_IOB_STDOUT_OFFSET),
+            rebind_crt_stream(err_w, 2, STD_ERROR_HANDLE, MSVCR110_IOB_STDERR_OFFSET),
+        )
+    };
+    if !stdout_ok {
+        crate::console::warn("Failed to rebind AM Daemon CRT stdout stream");
+    }
+    if !stderr_ok {
+        crate::console::warn("Failed to rebind AM Daemon CRT stderr stream");
     }
 
     spawn_reader(out_r as usize, LogLevel::Info);
@@ -122,11 +154,11 @@ unsafe fn rebind_crt_stream(
     target_fd: i32,
     std_handle_id: u32,
     iob_offset: usize,
-) {
+) -> bool {
     let module = msvcr110_module();
     if module.is_null() {
         let _ = SetStdHandle(std_handle_id, pipe_write);
-        return;
+        return false;
     }
 
     let (
@@ -148,17 +180,20 @@ unsafe fn rebind_crt_stream(
     )
     else {
         let _ = SetStdHandle(std_handle_id, pipe_write);
-        return;
+        return false;
     };
 
     let new_fd = open_osfhandle(pipe_write as isize, _O_TEXT);
     if new_fd < 0 {
         let _ = SetStdHandle(std_handle_id, pipe_write);
-        return;
+        return false;
     }
 
     if new_fd != target_fd {
-        let _ = dup2(new_fd, target_fd);
+        if dup2(new_fd, target_fd) != 0 {
+            let _ = close_fd(new_fd);
+            return false;
+        }
         let _ = close_fd(new_fd);
     }
 
@@ -177,6 +212,7 @@ unsafe fn rebind_crt_stream(
         }
     }
     let _ = setvbuf(stream.cast(), null_mut(), _IONBF, 0);
+    true
 }
 
 fn spawn_reader(read_handle: usize, level: LogLevel) {
@@ -202,6 +238,11 @@ fn spawn_reader(read_handle: usize, level: LogLevel) {
             while let Some(pos) = pending.iter().position(|&b| b == b'\n') {
                 emit_line(level, &pending[..pos]);
                 pending.drain(..=pos);
+            }
+            // 限制无换行长流的内存累积，超限后按块刷出
+            if pending.len() >= MAX_PIPE_LINE_BYTES {
+                emit_line(level, &pending);
+                pending.clear();
             }
         }
         if !pending.is_empty() {

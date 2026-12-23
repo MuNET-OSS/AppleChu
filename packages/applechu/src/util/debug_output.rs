@@ -28,9 +28,8 @@ struct SlotMeta {
 
 static SLOTS: Lazy<Mutex<[Option<SlotMeta>; MAX_SLOTS]>> =
     Lazy::new(|| Mutex::new(std::array::from_fn(|_| None)));
-const ZERO_ATOMIC: AtomicUsize = AtomicUsize::new(0);
-static ORIG_A: [AtomicUsize; MAX_SLOTS] = [ZERO_ATOMIC; MAX_SLOTS];
-static ORIG_W: [AtomicUsize; MAX_SLOTS] = [ZERO_ATOMIC; MAX_SLOTS];
+static ORIG_A: [AtomicUsize; MAX_SLOTS] = [const { AtomicUsize::new(0) }; MAX_SLOTS];
+static ORIG_W: [AtomicUsize; MAX_SLOTS] = [const { AtomicUsize::new(0) }; MAX_SLOTS];
 
 #[derive(Clone, Copy)]
 pub enum IoDebugTarget {
@@ -132,12 +131,45 @@ pub unsafe fn install_for_module(module: HMODULE, tag: &str) -> bool {
     installed
 }
 
-/// 在模块卸载或热重载前释放其调试输出钩子槽位。
+/// 在模块卸载或热重载前还原 IAT 并释放调试输出钩子槽位。
 pub fn uninstall(module: HMODULE) {
     if module.is_null() {
         return;
     }
-    release_slot(module as usize);
+    let module_addr = module as usize;
+    let originals = {
+        let slots = SLOTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        slots
+            .iter()
+            .enumerate()
+            .find(|(_, slot)| slot.as_ref().is_some_and(|meta| meta.module == module_addr))
+            .map(|(idx, _)| {
+                (
+                    ORIG_A[idx].load(Ordering::SeqCst),
+                    ORIG_W[idx].load(Ordering::SeqCst),
+                )
+            })
+    };
+
+    // FreeLibrary 可能因其他引用计数未真正卸载模块，释放槽位前先还原 IAT
+    if let Some((orig_a, orig_w)) = originals {
+        for dll in DEBUG_IMPORT_DLLS {
+            if orig_a != 0 {
+                unsafe {
+                    let _ = hook_iat(module_addr, dll, "OutputDebugStringA", orig_a as *const ());
+                }
+            }
+            if orig_w != 0 {
+                unsafe {
+                    let _ = hook_iat(module_addr, dll, "OutputDebugStringW", orig_w as *const ());
+                }
+            }
+        }
+    }
+
+    release_slot(module_addr);
 }
 
 fn acquire_slot(module_addr: usize, tag: &str) -> Option<usize> {
