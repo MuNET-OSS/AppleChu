@@ -181,7 +181,7 @@ Invoke-WithRetry -Description "上传 $remoteExePath" -Action {
     $null = Invoke-RestMethod -Uri $uri -Method Put -InFile $ExePath -ContentType 'application/octet-stream' -Headers @{
         'Authorization' = $auth
         'Cache-Control' = 'public, max-age=31536000, immutable'
-    } -SkipHeaderValidation -TimeoutSec 120
+    } -SkipHeaderValidation -TimeoutSec 600
 }
 Write-Host "已上传安装包：$downloadUrl"
 
