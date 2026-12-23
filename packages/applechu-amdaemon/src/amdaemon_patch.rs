@@ -1,4 +1,4 @@
-use applechu::config::Config;
+use applechu::config::{AimeMode, Config};
 use applechu::patch_engine::{apply_patch, PatchVariant, VersionedPatch};
 use applechu::util::api::Api;
 use applechu::util::memory::{PatchMemory, PatchResult};
@@ -24,6 +24,13 @@ const MIFARE_ANY_PREFIX_255_EXPECTED: &[u8] = &[0x44, 0x88, 0xAF, 0x98, 0xA4, 0x
 const MIFARE_ANY_PREFIX_255_PATCH: &[u8] = &[0xC6, 0x87, 0x98, 0xA4, 0x00, 0x00, 0x01];
 const MIFARE_ANY_PREFIX_250_EXPECTED: &[u8] = &[0x40, 0x88, 0xB3, 0x90, 0xA3, 0x00, 0x00];
 const MIFARE_ANY_PREFIX_250_PATCH: &[u8] = &[0xC6, 0x83, 0x90, 0xA3, 0x00, 0x00, 0x01];
+// 文本读卡（aime.txt）不含 Banapass Block 1 密文；将首位 3 的比较改为永不命中，
+// 使其落入已修补为 card_kind = 1（Aime）的兜底分支，同时保留真实读卡器与外部 AimeIO 的校验
+const MIFARE_BANAPASS_AS_AIME_OFF: &str = "C0 F8 04 24 0F 3C 03 0F 85 ?? ?? 00 00 33 C0 4C 8D";
+const MIFARE_BANAPASS_AS_AIME_ON: &str = "C0 F8 04 24 0F 3C FF 0F 85 ?? ?? 00 00 33 C0 4C 8D";
+const MIFARE_BANAPASS_AS_AIME_OFFSET: isize = 5;
+const MIFARE_BANAPASS_AS_AIME_EXPECTED: &[u8] = &[0x3C, 0x03];
+const MIFARE_BANAPASS_AS_AIME_PATCH: &[u8] = &[0x3C, 0xFF];
 
 pub(crate) fn apply_pre_tls() {
     let base_dir = crate::startup::executable_base_dir();
@@ -41,6 +48,13 @@ pub(crate) fn apply_pre_tls() {
         apply_credit_freeze(&api);
     }
     apply_mifare_any_prefix(&api);
+    if should_treat_banapass_as_aime(config) {
+        apply_mifare_banapass_as_aime(&api);
+    }
+}
+
+fn should_treat_banapass_as_aime(config: &Config) -> bool {
+    matches!(config.cabinet.aime, AimeMode::File(_))
 }
 
 fn apply_localhost(api: &Api) {
@@ -138,10 +152,12 @@ mod tests {
     use std::cell::RefCell;
 
     use super::{
-        apply_mifare_any_prefix, is_valid_localhost_stub, parse_pattern, CREDIT_FIELD,
-        LOCALHOST_STUB_V2, LOCALHOST_STUB_V2_OFFSET, MIFARE_ANY_PREFIX_250_PATCH,
-        MIFARE_ANY_PREFIX_255_PATCH,
+        apply_mifare_any_prefix, apply_mifare_banapass_as_aime, is_valid_localhost_stub,
+        parse_pattern, should_treat_banapass_as_aime, CREDIT_FIELD, LOCALHOST_STUB_V2,
+        LOCALHOST_STUB_V2_OFFSET, MIFARE_ANY_PREFIX_250_PATCH, MIFARE_ANY_PREFIX_255_PATCH,
+        MIFARE_BANAPASS_AS_AIME_PATCH,
     };
+    use applechu::config::Config;
     use applechu::util::memory::{PatchMemory, PatchResult};
 
     struct MockMemory {
@@ -303,6 +319,99 @@ mod tests {
         assert_eq!(&after[target_offset + 7..], &image[target_offset + 7..]);
         assert_eq!(apply_mifare_any_prefix(&mem), PatchResult::AlreadyPatched);
     }
+
+    #[test]
+    fn mifare_banapass_as_aime_patches_255_and_is_idempotent() {
+        // 2.55 VA 0x1403636b6 真实字节序列（含前后保护字节）
+        let mut image = vec![0x90, 0x90];
+        let target_offset = image.len() + 5;
+        image.extend_from_slice(&[
+            0xC0, 0xF8, 0x04, 0x24, 0x0F, 0x3C, 0x03, 0x0F, 0x85, 0x41, 0x01, 0x00, 0x00, 0x33,
+            0xC0, 0x4C, 0x8D, 0xCC,
+        ]);
+        let mem = MockMemory::new(image.clone());
+
+        assert_eq!(apply_mifare_banapass_as_aime(&mem), PatchResult::Applied);
+        let after = mem.snapshot();
+        assert_eq!(&after[..target_offset], &image[..target_offset]);
+        assert_eq!(
+            &after[target_offset..target_offset + 2],
+            MIFARE_BANAPASS_AS_AIME_PATCH
+        );
+        assert_eq!(&after[target_offset + 2..], &image[target_offset + 2..]);
+        assert_eq!(
+            apply_mifare_banapass_as_aime(&mem),
+            PatchResult::AlreadyPatched
+        );
+    }
+
+    #[test]
+    fn mifare_banapass_as_aime_patches_250_and_is_idempotent() {
+        // 2.45/2.50 VA 0x14034bcba 真实字节序列（含前后保护字节）
+        let mut image = vec![0x90, 0x90];
+        let target_offset = image.len() + 5;
+        image.extend_from_slice(&[
+            0xC0, 0xF8, 0x04, 0x24, 0x0F, 0x3C, 0x03, 0x0F, 0x85, 0x92, 0x01, 0x00, 0x00, 0x33,
+            0xC0, 0x4C, 0x8D, 0xCC,
+        ]);
+        let mem = MockMemory::new(image.clone());
+
+        assert_eq!(apply_mifare_banapass_as_aime(&mem), PatchResult::Applied);
+        let after = mem.snapshot();
+        assert_eq!(&after[..target_offset], &image[..target_offset]);
+        assert_eq!(
+            &after[target_offset..target_offset + 2],
+            MIFARE_BANAPASS_AS_AIME_PATCH
+        );
+        assert_eq!(&after[target_offset + 2..], &image[target_offset + 2..]);
+        assert_eq!(
+            apply_mifare_banapass_as_aime(&mem),
+            PatchResult::AlreadyPatched
+        );
+    }
+
+    #[test]
+    fn banapass_as_aime_only_enables_for_file_mode() {
+        let parse = |aime_value: &str| {
+            let src = format!(
+                "ConfigVersion = 2\n[Server]\nDefault = \"localhost\"\n[Cabinet]\nAime = {aime_value}\n"
+            );
+            Config::parse(".", &src).expect("测试配置必须有效")
+        };
+
+        assert!(should_treat_banapass_as_aime(&parse("\"file\"")));
+        assert!(should_treat_banapass_as_aime(&parse(
+            "\"DEVICE\\\\custom_aime.txt\""
+        )));
+        assert!(!should_treat_banapass_as_aime(&parse("\"com\"")));
+        assert!(!should_treat_banapass_as_aime(&parse("\"COM5\"")));
+        assert!(!should_treat_banapass_as_aime(&parse("\"aimeio.dll\"")));
+    }
+}
+
+fn apply_mifare_banapass_as_aime<M: PatchMemory>(api: &M) -> PatchResult {
+    apply_patch(
+        api,
+        &VersionedPatch {
+            name: "AM Daemon MIFARE Banapass as Aime (file mode)",
+            variants: &[
+                PatchVariant {
+                    pattern: Some(MIFARE_BANAPASS_AS_AIME_OFF),
+                    pattern_offset: MIFARE_BANAPASS_AS_AIME_OFFSET,
+                    known_offsets: &[0x362ABB, 0x34B0BF],
+                    expected: MIFARE_BANAPASS_AS_AIME_EXPECTED,
+                    patch: MIFARE_BANAPASS_AS_AIME_PATCH,
+                },
+                PatchVariant {
+                    pattern: Some(MIFARE_BANAPASS_AS_AIME_ON),
+                    pattern_offset: MIFARE_BANAPASS_AS_AIME_OFFSET,
+                    known_offsets: &[0x362ABB, 0x34B0BF],
+                    expected: MIFARE_BANAPASS_AS_AIME_PATCH,
+                    patch: MIFARE_BANAPASS_AS_AIME_PATCH,
+                },
+            ],
+        },
+    )
 }
 
 fn apply_mifare_any_prefix<M: PatchMemory>(api: &M) -> PatchResult {
