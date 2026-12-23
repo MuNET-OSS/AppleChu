@@ -1,16 +1,86 @@
+use std::cell::RefCell;
 use std::ffi::{c_char, c_void};
 use std::io::Write;
 
 use windows_sys::Win32::Storage::FileSystem::WriteFile;
 use windows_sys::Win32::System::Console::WriteConsoleW;
+use windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace;
 
 use crate::util::logging::{
-    format_ansi_lines, format_ansi_lines_with_body, format_lines, LogLevel,
+    format_ansi_lines_with_tag, format_ansi_lines_with_tag_and_body, format_lines_with_tag,
+    LogLevel, TAG_APPLECHU,
 };
 
 pub use crate::util::logging::ANSI_CYAN;
 
 use super::state::{LoaderState, OutputSink, STATE};
+
+thread_local! {
+    static ACTIVE_MOD_NAME: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// 在调用外部 ChuMod 回调期间绑定其名称，使 mod 内日志自动归属到对应模块标签。
+pub(crate) struct ActiveModGuard {
+    previous: Option<String>,
+}
+
+impl ActiveModGuard {
+    pub(crate) fn enter(name: &str) -> Self {
+        let previous = ACTIVE_MOD_NAME.with(|slot| slot.replace(Some(name.to_owned())));
+        Self { previous }
+    }
+}
+
+impl Drop for ActiveModGuard {
+    fn drop(&mut self) {
+        let previous = self.previous.take();
+        ACTIVE_MOD_NAME.with(|slot| {
+            slot.replace(previous);
+        });
+    }
+}
+
+/// 解析当前调用来自哪个外部 ChuMod；先读线程上下文，未命中时再按调用栈反查模块句柄。
+pub(crate) fn current_external_mod_tag() -> String {
+    if let Some(name) = ACTIVE_MOD_NAME.with(|slot| slot.borrow().clone()) {
+        return name;
+    }
+
+    let modules: Vec<(usize, String)> = STATE
+        .lock()
+        .map(|state| {
+            state
+                .mods
+                .iter()
+                .map(|m| (m.handle as usize, m.name.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    if modules.is_empty() {
+        return TAG_APPLECHU.to_owned();
+    }
+
+    let mut frames = [std::ptr::null_mut::<c_void>(); 8];
+    // SAFETY: frames 数组位于当前栈帧且长度固定，RtlCaptureStackBackTrace 仅写入返回地址指针。
+    let count = unsafe {
+        RtlCaptureStackBackTrace(
+            1,
+            frames.len() as u32,
+            frames.as_mut_ptr(),
+            std::ptr::null_mut(),
+        )
+    } as usize;
+    for frame in &frames[..count] {
+        let Some(base) = crate::util::win32::module_base((*frame).cast()) else {
+            continue;
+        };
+        if let Some((_, name)) = modules.iter().find(|(handle, _)| *handle == base) {
+            return name.clone();
+        }
+    }
+
+    TAG_APPLECHU.to_owned()
+}
 
 extern "system" {
     fn GetLocalTime(st: *mut SYSTEMTIME);
@@ -33,7 +103,14 @@ pub fn write_banner_line(state: &mut LoaderState, ansi: &str, msg: &str) {
     unsafe {
         let mut st: SYSTEMTIME = std::mem::zeroed();
         GetLocalTime(&mut st);
-        let plain = format_lines(st.w_hour, st.w_minute, st.w_second, LogLevel::Info, msg);
+        let plain = format_lines_with_tag(
+            st.w_hour,
+            st.w_minute,
+            st.w_second,
+            LogLevel::Info,
+            TAG_APPLECHU,
+            msg,
+        );
         if let Some(ref mut f) = state.log_file {
             let _ = f.write_all(plain.as_bytes());
             let _ = f.flush();
@@ -43,11 +120,12 @@ pub fn write_banner_line(state: &mut LoaderState, ansi: &str, msg: &str) {
             let _ = f.flush();
         }
 
-        let colored = format_ansi_lines_with_body(
+        let colored = format_ansi_lines_with_tag_and_body(
             st.w_hour,
             st.w_minute,
             st.w_second,
             LogLevel::Info,
+            TAG_APPLECHU,
             msg,
             ansi,
         );
@@ -56,15 +134,19 @@ pub fn write_banner_line(state: &mut LoaderState, ansi: &str, msg: &str) {
 }
 
 pub fn write_log_inner(state: &mut LoaderState, msg: &str) {
-    write_log_inner_level(state, LogLevel::Info, msg);
+    write_log_inner_tagged(state, LogLevel::Info, TAG_APPLECHU, msg);
 }
 
 pub fn write_log_inner_level(state: &mut LoaderState, level: LogLevel, msg: &str) {
+    write_log_inner_tagged(state, level, TAG_APPLECHU, msg);
+}
+
+pub fn write_log_inner_tagged(state: &mut LoaderState, level: LogLevel, tag: &str, msg: &str) {
     unsafe {
         let mut st: SYSTEMTIME = std::mem::zeroed();
         GetLocalTime(&mut st);
 
-        let plain = format_lines(st.w_hour, st.w_minute, st.w_second, level, msg);
+        let plain = format_lines_with_tag(st.w_hour, st.w_minute, st.w_second, level, tag, msg);
 
         if let Some(ref mut f) = state.log_file {
             let _ = f.write_all(plain.as_bytes());
@@ -75,7 +157,8 @@ pub fn write_log_inner_level(state: &mut LoaderState, level: LogLevel, msg: &str
             let _ = f.flush();
         }
 
-        let colored = format_ansi_lines(st.w_hour, st.w_minute, st.w_second, level, msg);
+        let colored =
+            format_ansi_lines_with_tag(st.w_hour, st.w_minute, st.w_second, level, tag, msg);
         write_output(state.output, &plain, &colored);
     }
 }
@@ -119,22 +202,44 @@ fn write_output(output: OutputSink, plain: &str, colored: &str) {
     }
 }
 
-pub fn log_info(msg: &str) {
+pub fn log_tagged(level: LogLevel, tag: &str, msg: &str) {
     if let Ok(mut state) = STATE.lock() {
-        write_log_inner_level(&mut state, LogLevel::Info, msg);
+        write_log_inner_tagged(&mut state, level, tag, msg);
     }
+}
+
+/// 仅向游戏控制台输出（不写入 applechu.log），供 AM Daemon 管道合流显示使用。
+pub fn log_console_only(level: LogLevel, tag: &str, body_ansi: Option<&str>, msg: &str) {
+    if let Ok(state) = STATE.lock() {
+        unsafe {
+            let mut st: SYSTEMTIME = std::mem::zeroed();
+            GetLocalTime(&mut st);
+            let plain = format_lines_with_tag(st.w_hour, st.w_minute, st.w_second, level, tag, msg);
+            let body = body_ansi.unwrap_or_else(|| level.ansi());
+            let colored = format_ansi_lines_with_tag_and_body(
+                st.w_hour,
+                st.w_minute,
+                st.w_second,
+                level,
+                tag,
+                msg,
+                body,
+            );
+            write_output(state.output, &plain, &colored);
+        }
+    }
+}
+
+pub fn log_info(msg: &str) {
+    log_tagged(LogLevel::Info, TAG_APPLECHU, msg);
 }
 
 pub fn log_warn(msg: &str) {
-    if let Ok(mut state) = STATE.lock() {
-        write_log_inner_level(&mut state, LogLevel::Warn, msg);
-    }
+    log_tagged(LogLevel::Warn, TAG_APPLECHU, msg);
 }
 
 pub fn log_error(msg: &str) {
-    if let Ok(mut state) = STATE.lock() {
-        write_log_inner_level(&mut state, LogLevel::Error, msg);
-    }
+    log_tagged(LogLevel::Error, TAG_APPLECHU, msg);
 }
 
 #[no_mangle]
@@ -155,5 +260,6 @@ pub unsafe extern "C" fn write_log_variadic(fmt: *const c_char, args: ...) {
         len.min(buf.len() as i32 - 1)
     } as usize;
     let text = String::from_utf8_lossy(&buf[..len]);
-    log_info(&text);
+    let tag = current_external_mod_tag();
+    log_tagged(LogLevel::Info, &tag, &text);
 }

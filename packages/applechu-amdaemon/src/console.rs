@@ -15,8 +15,8 @@ use windows_sys::Win32::System::Diagnostics::Debug::OutputDebugStringW;
 
 use applechu::util::hash;
 use applechu::util::logging::{
-    format_ansi_lines, format_ansi_lines_with_body, format_lines, os_version, LogLevel, ANSI_CYAN,
-    ANSI_GRAY,
+    format_ansi_lines_with_tag_and_body, format_lines_with_tag, os_version, LogLevel, ANSI_CYAN,
+    ANSI_GRAY, TAG_APPLECHU_AMDAEMON,
 };
 use applechu::util::win32;
 
@@ -195,13 +195,17 @@ pub(crate) fn error(message: &str) {
 }
 
 fn write(level: LogLevel, message: &str) {
-    write_with_body(level, message, None);
+    write_tagged(level, TAG_APPLECHU_AMDAEMON, message, None);
 }
 
 fn write_with_body(level: LogLevel, message: &str, body: Option<&str>) {
+    write_tagged(level, TAG_APPLECHU_AMDAEMON, message, body);
+}
+
+pub(crate) fn write_tagged(level: LogLevel, tag: &str, message: &str, body: Option<&str>) {
     let mut time: SystemTime = unsafe { std::mem::zeroed() };
     unsafe { GetLocalTime(&mut time) };
-    let text = format_lines(time.hour, time.minute, time.second, level, message);
+    let text = format_lines_with_tag(time.hour, time.minute, time.second, level, tag, message);
 
     if let Some(path) = LOG_PATH.get() {
         if let Ok(mut file) = std::fs::OpenOptions::new()
@@ -226,17 +230,16 @@ fn write_with_body(level: LogLevel, message: &str, body: Option<&str>) {
         }
         let colored;
         let console_text = if ANSI_ENABLED.load(Ordering::Acquire) {
-            colored = match body {
-                Some(body) => format_ansi_lines_with_body(
-                    time.hour,
-                    time.minute,
-                    time.second,
-                    level,
-                    message,
-                    body,
-                ),
-                None => format_ansi_lines(time.hour, time.minute, time.second, level, message),
-            };
+            let body_ansi = body.unwrap_or_else(|| level.ansi());
+            colored = format_ansi_lines_with_tag_and_body(
+                time.hour,
+                time.minute,
+                time.second,
+                level,
+                tag,
+                message,
+                body_ansi,
+            );
             colored.as_str()
         } else {
             text.as_str()
@@ -266,10 +269,21 @@ fn write_with_body(level: LogLevel, message: &str, body: Option<&str>) {
 }
 
 /// 供 AppleChu 独立 Api 使用的日志 ABI
-pub(crate) unsafe extern "C" fn standalone_logger(level: LogLevel, message: *const c_char) {
+pub(crate) unsafe extern "C" fn standalone_logger(
+    level: LogLevel,
+    tag: *const c_char,
+    message: *const c_char,
+) {
     if message.is_null() {
         return;
     }
+    let tag_owned;
+    let tag = if tag.is_null() {
+        TAG_APPLECHU_AMDAEMON
+    } else {
+        tag_owned = CStr::from_ptr(tag).to_string_lossy();
+        tag_owned.as_ref()
+    };
     let message = CStr::from_ptr(message).to_string_lossy();
-    write(level, &message);
+    write_tagged(level, tag, &message, None);
 }

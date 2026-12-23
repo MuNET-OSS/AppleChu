@@ -4,6 +4,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use once_cell::sync::OnceCell;
 
+#[cfg(target_arch = "x86")]
+use super::logging::TAG_APPLECHU;
 use super::logging::LogLevel;
 
 pub use chu_abi::{ChuModAPI, ChuModInfo};
@@ -30,7 +32,8 @@ unsafe impl Sync for Api {}
 pub static API: OnceCell<Api> = OnceCell::new();
 static STANDALONE_LOGGER: AtomicUsize = AtomicUsize::new(0);
 
-pub type StandaloneLogger = unsafe extern "C" fn(LogLevel, *const c_char);
+/// 独立模式日志回调：依次传入 `(level, tag, message)`，`tag` 为空指针时按代理默认标签处理。
+pub type StandaloneLogger = unsafe extern "C" fn(LogLevel, *const c_char, *const c_char);
 
 impl Api {
     /// 从 loader 提供的 ABI 指针创建 API 句柄
@@ -92,15 +95,27 @@ impl Api {
     }
 
     pub fn log_info(&self, msg: &str) {
-        self.log(LogLevel::Info, msg, |api| api.log_info);
+        self.log_tagged(LogLevel::Info, None, msg);
     }
 
     pub fn log_warn(&self, msg: &str) {
-        self.log(LogLevel::Warn, msg, |api| api.log_warn);
+        self.log_tagged(LogLevel::Warn, None, msg);
     }
 
     pub fn log_error(&self, msg: &str) {
-        self.log(LogLevel::Error, msg, |api| api.log_error);
+        self.log_tagged(LogLevel::Error, None, msg);
+    }
+
+    pub fn log_info_tagged(&self, tag: &str, msg: &str) {
+        self.log_tagged(LogLevel::Info, Some(tag), msg);
+    }
+
+    pub fn log_warn_tagged(&self, tag: &str, msg: &str) {
+        self.log_tagged(LogLevel::Warn, Some(tag), msg);
+    }
+
+    pub fn log_error_tagged(&self, tag: &str, msg: &str) {
+        self.log_tagged(LogLevel::Error, Some(tag), msg);
     }
 
     pub fn aob_scan(&self, start: usize, size: u32, pattern: &[u8], mask: &str) -> usize {
@@ -301,24 +316,26 @@ impl Api {
         self.raw.map(|raw| unsafe { raw.as_ref() })
     }
 
-    fn log(
-        &self,
-        level: LogLevel,
-        msg: &str,
-        select: impl FnOnce(&ChuModAPI) -> Option<unsafe extern "C" fn(*const c_char)>,
-    ) {
-        if let Some(api) = self.raw() {
-            if let Some(func) = select(api) {
-                if let Ok(msg) = CString::new(msg) {
-                    unsafe { func(msg.as_ptr()) };
-                }
-            }
+    fn log_tagged(&self, level: LogLevel, tag: Option<&str>, msg: &str) {
+        if self.raw.is_some() {
+            #[cfg(target_arch = "x86")]
+            crate::proxy::loader::log::log_tagged(level, tag.unwrap_or(TAG_APPLECHU), msg);
+            #[cfg(not(target_arch = "x86"))]
+            let _ = (level, tag, msg);
             return;
         }
         let Ok(msg) = CString::new(msg) else { return };
+        let tag_c = tag.and_then(|value| CString::new(value).ok());
+        let tag_ptr = tag_c.as_ref().map_or(std::ptr::null(), |s| s.as_ptr());
         let logger = STANDALONE_LOGGER.load(Ordering::Acquire);
         if logger != 0 {
-            unsafe { std::mem::transmute::<usize, StandaloneLogger>(logger)(level, msg.as_ptr()) };
+            unsafe {
+                std::mem::transmute::<usize, StandaloneLogger>(logger)(
+                    level,
+                    tag_ptr,
+                    msg.as_ptr(),
+                )
+            };
         }
     }
 }

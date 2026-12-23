@@ -7,7 +7,7 @@
 mod api_impl;
 mod d3d9;
 mod entry_pe;
-mod loader;
+pub(crate) mod loader;
 mod x86_decoder;
 
 use std::ffi::c_void;
