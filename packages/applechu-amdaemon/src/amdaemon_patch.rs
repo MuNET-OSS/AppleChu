@@ -1,6 +1,7 @@
 use applechu::config::Config;
 use applechu::patch_engine::{apply_patch, PatchVariant, VersionedPatch};
 use applechu::util::api::Api;
+use applechu::util::memory::{PatchMemory, PatchResult};
 
 const LOCALHOST_TEXT_ON: &str = "30 2F 38 00 31 32 37 2F 38 00 00 00 32 34 30 2F";
 const LOCALHOST_TEXT_OFF: &str = "31 32 37 2F 38 00 00 00 32 34 30 2F";
@@ -13,6 +14,16 @@ const CREDIT_FIELD: &str =
     "28 7C 4A 28 39 05 ?? ?? ?? ?? 74 05 0F B6 44 4A 29 88 84 11 C0 03 00 00";
 const CREDIT_FIELD_ON: &str =
     "08 7C 4A 28 39 05 ?? ?? ?? ?? 74 05 0F B6 44 4A 29 88 84 11 C0 03 00 00";
+// aimelib 5.00.3（2.55）在发往 AimeDB 前新增了 card_kind != 0 拦截，非 0/3 开头卡号
+// 在 MIFARE 读块兜底分支被置为 0 后会直接报错；将其改为 1（Aime）即可放行并跳过哈希校验
+const MIFARE_ANY_PREFIX_255_OFF: &str = "44 88 AF 98 A4 00 00 EB 08 48 8B 75 C7 4C 8B 75 CF";
+const MIFARE_ANY_PREFIX_255_ON: &str = "C6 87 98 A4 00 00 01 EB 08 48 8B 75 C7 4C 8B 75 CF";
+const MIFARE_ANY_PREFIX_250_OFF: &str = "40 88 B3 90 A3 00 00 EB 04 48 8B 75 DF 41 39 75 00";
+const MIFARE_ANY_PREFIX_250_ON: &str = "C6 83 90 A3 00 00 01 EB 04 48 8B 75 DF 41 39 75 00";
+const MIFARE_ANY_PREFIX_255_EXPECTED: &[u8] = &[0x44, 0x88, 0xAF, 0x98, 0xA4, 0x00, 0x00];
+const MIFARE_ANY_PREFIX_255_PATCH: &[u8] = &[0xC6, 0x87, 0x98, 0xA4, 0x00, 0x00, 0x01];
+const MIFARE_ANY_PREFIX_250_EXPECTED: &[u8] = &[0x40, 0x88, 0xB3, 0x90, 0xA3, 0x00, 0x00];
+const MIFARE_ANY_PREFIX_250_PATCH: &[u8] = &[0xC6, 0x83, 0x90, 0xA3, 0x00, 0x00, 0x01];
 
 pub(crate) fn apply_pre_tls() {
     let base_dir = crate::startup::executable_base_dir();
@@ -29,6 +40,7 @@ pub(crate) fn apply_pre_tls() {
     if config.gameplay.credit_freeze {
         apply_credit_freeze(&api);
     }
+    apply_mifare_any_prefix(&api);
 }
 
 fn apply_localhost(api: &Api) {
@@ -123,10 +135,96 @@ fn parse_pattern(pattern: &str) -> Option<(Vec<u8>, String)> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
     use super::{
-        is_valid_localhost_stub, parse_pattern, CREDIT_FIELD, LOCALHOST_STUB_V2,
-        LOCALHOST_STUB_V2_OFFSET,
+        apply_mifare_any_prefix, is_valid_localhost_stub, parse_pattern, CREDIT_FIELD,
+        LOCALHOST_STUB_V2, LOCALHOST_STUB_V2_OFFSET, MIFARE_ANY_PREFIX_250_PATCH,
+        MIFARE_ANY_PREFIX_255_PATCH,
     };
+    use applechu::util::memory::{PatchMemory, PatchResult};
+
+    struct MockMemory {
+        base: usize,
+        bytes: RefCell<Vec<u8>>,
+    }
+
+    impl MockMemory {
+        fn new(bytes: Vec<u8>) -> Self {
+            Self {
+                base: 0x1000,
+                bytes: RefCell::new(bytes),
+            }
+        }
+
+        fn snapshot(&self) -> Vec<u8> {
+            self.bytes.borrow().clone()
+        }
+    }
+
+    impl PatchMemory for MockMemory {
+        fn game_base(&self) -> usize {
+            self.base
+        }
+
+        fn game_size(&self) -> u32 {
+            self.bytes.borrow().len() as u32
+        }
+
+        fn aob_scan(&self, start: usize, size: u32, pattern: &[u8], mask: &str) -> usize {
+            let bytes = self.bytes.borrow();
+            let Some(offset) = start.checked_sub(self.base) else {
+                return 0;
+            };
+            let end = offset.saturating_add(size as usize).min(bytes.len());
+            if offset >= end || pattern.is_empty() || pattern.len() != mask.len() {
+                return 0;
+            }
+            let mask_bytes = mask.as_bytes();
+            let slice = &bytes[offset..end];
+            if slice.len() < pattern.len() {
+                return 0;
+            }
+            for i in 0..=slice.len() - pattern.len() {
+                let matched = pattern
+                    .iter()
+                    .zip(mask_bytes.iter())
+                    .enumerate()
+                    .all(|(j, (&b, &m))| m == b'?' || slice[i + j] == b);
+                if matched {
+                    return start + i;
+                }
+            }
+            0
+        }
+
+        fn mem_read(&self, addr: usize, buf: &mut [u8]) -> bool {
+            let bytes = self.bytes.borrow();
+            let Some(offset) = addr.checked_sub(self.base) else {
+                return false;
+            };
+            let Some(src) = bytes.get(offset..offset + buf.len()) else {
+                return false;
+            };
+            buf.copy_from_slice(src);
+            true
+        }
+
+        fn mem_write(&self, addr: usize, data: &[u8]) -> bool {
+            let mut bytes = self.bytes.borrow_mut();
+            let Some(offset) = addr.checked_sub(self.base) else {
+                return false;
+            };
+            let Some(dst) = bytes.get_mut(offset..offset + data.len()) else {
+                return false;
+            };
+            dst.copy_from_slice(data);
+            true
+        }
+
+        fn log_info(&self, _message: &str) {}
+        fn log_warn(&self, _message: &str) {}
+    }
 
     #[test]
     fn credit_signature_targets_field_byte() {
@@ -161,6 +259,89 @@ mod tests {
             .unwrap();
         assert!(is_valid_localhost_stub(&stub));
     }
+
+    #[test]
+    fn mifare_any_prefix_patches_255_and_is_idempotent() {
+        // 2.55 VA 0x140363a64 真实字节序列（含前后保护字节）
+        let mut image = vec![0x90, 0x90];
+        let target_offset = image.len();
+        image.extend_from_slice(&[
+            0x44, 0x88, 0xAF, 0x98, 0xA4, 0x00, 0x00, 0xEB, 0x08, 0x48, 0x8B, 0x75, 0xC7, 0x4C,
+            0x8B, 0x75, 0xCF, 0xCC,
+        ]);
+        let mem = MockMemory::new(image.clone());
+
+        assert_eq!(apply_mifare_any_prefix(&mem), PatchResult::Applied);
+        let after = mem.snapshot();
+        assert_eq!(&after[..target_offset], &image[..target_offset]);
+        assert_eq!(
+            &after[target_offset..target_offset + 7],
+            MIFARE_ANY_PREFIX_255_PATCH
+        );
+        assert_eq!(&after[target_offset + 7..], &image[target_offset + 7..]);
+        assert_eq!(apply_mifare_any_prefix(&mem), PatchResult::AlreadyPatched);
+    }
+
+    #[test]
+    fn mifare_any_prefix_patches_250_and_is_idempotent() {
+        // 2.45/2.50 VA 0x14034c04c 真实字节序列（含前后保护字节）
+        let mut image = vec![0x90, 0x90];
+        let target_offset = image.len();
+        image.extend_from_slice(&[
+            0x40, 0x88, 0xB3, 0x90, 0xA3, 0x00, 0x00, 0xEB, 0x04, 0x48, 0x8B, 0x75, 0xDF, 0x41,
+            0x39, 0x75, 0x00, 0xCC,
+        ]);
+        let mem = MockMemory::new(image.clone());
+
+        assert_eq!(apply_mifare_any_prefix(&mem), PatchResult::Applied);
+        let after = mem.snapshot();
+        assert_eq!(&after[..target_offset], &image[..target_offset]);
+        assert_eq!(
+            &after[target_offset..target_offset + 7],
+            MIFARE_ANY_PREFIX_250_PATCH
+        );
+        assert_eq!(&after[target_offset + 7..], &image[target_offset + 7..]);
+        assert_eq!(apply_mifare_any_prefix(&mem), PatchResult::AlreadyPatched);
+    }
+}
+
+fn apply_mifare_any_prefix<M: PatchMemory>(api: &M) -> PatchResult {
+    apply_patch(
+        api,
+        &VersionedPatch {
+            name: "AM Daemon MIFARE any-prefix card",
+            variants: &[
+                PatchVariant {
+                    pattern: Some(MIFARE_ANY_PREFIX_255_OFF),
+                    pattern_offset: 0,
+                    known_offsets: &[0x362E64],
+                    expected: MIFARE_ANY_PREFIX_255_EXPECTED,
+                    patch: MIFARE_ANY_PREFIX_255_PATCH,
+                },
+                PatchVariant {
+                    pattern: Some(MIFARE_ANY_PREFIX_255_ON),
+                    pattern_offset: 0,
+                    known_offsets: &[0x362E64],
+                    expected: MIFARE_ANY_PREFIX_255_PATCH,
+                    patch: MIFARE_ANY_PREFIX_255_PATCH,
+                },
+                PatchVariant {
+                    pattern: Some(MIFARE_ANY_PREFIX_250_OFF),
+                    pattern_offset: 0,
+                    known_offsets: &[0x34B44C],
+                    expected: MIFARE_ANY_PREFIX_250_EXPECTED,
+                    patch: MIFARE_ANY_PREFIX_250_PATCH,
+                },
+                PatchVariant {
+                    pattern: Some(MIFARE_ANY_PREFIX_250_ON),
+                    pattern_offset: 0,
+                    known_offsets: &[0x34B44C],
+                    expected: MIFARE_ANY_PREFIX_250_PATCH,
+                    patch: MIFARE_ANY_PREFIX_250_PATCH,
+                },
+            ],
+        },
+    )
 }
 
 fn apply_credit_freeze(api: &Api) {
