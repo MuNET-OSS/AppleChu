@@ -48,7 +48,7 @@ pub(super) unsafe fn load(base_dir: &str, info: &ChuModInfo, api: *mut ChuModAPI
             continue;
         }
 
-        let mut display_name = mod_name.clone();
+        let mut display_name = default_display_name(&mod_name);
         let name_fn_ptr = GetProcAddress(mod_handle, b"chumod_name\0".as_ptr());
         if let Some(name_fn) = name_fn_ptr {
             let name_fn: ChuModNameFunc = std::mem::transmute(name_fn);
@@ -62,6 +62,11 @@ pub(super) unsafe fn load(base_dir: &str, info: &ChuModInfo, api: *mut ChuModAPI
         if !should_load_metadata(&display_name, &metadata) {
             FreeLibrary(mod_handle);
             continue;
+        }
+        if crate::util::debug_output::install_for_module(mod_handle, &display_name) {
+            log_info(&format!(
+                "External module debug output capture enabled: {display_name}"
+            ));
         }
         if let Some(version) = &metadata.version {
             log_info(&format!("External module: {display_name} v{version}"));
@@ -88,12 +93,7 @@ pub(super) unsafe fn load(base_dir: &str, info: &ChuModInfo, api: *mut ChuModAPI
             let init_fn: ChuModInitFunc = std::mem::transmute(init_fn);
             let config_dir = format!("{base_dir}\\mods\\config");
             let log_dir = format!("{base_dir}\\mods\\log");
-            let mod_stem = mod_name
-                .strip_suffix(".dll")
-                .or_else(|| mod_name.strip_suffix(".DLL"))
-                .or_else(|| mod_name.strip_suffix(".asi"))
-                .or_else(|| mod_name.strip_suffix(".ASI"))
-                .unwrap_or(&mod_name);
+            let mod_stem = default_display_name(&mod_name);
             let mod_log_path = format!("{log_dir}\\{mod_stem}.log");
             let mod_log_path_c = std::ffi::CString::new(mod_log_path.clone()).unwrap_or_default();
             let toml_config_path = format!("{config_dir}\\{mod_stem}.toml");
@@ -133,6 +133,7 @@ pub(super) unsafe fn load(base_dir: &str, info: &ChuModInfo, api: *mut ChuModAPI
                         "External module initialization failed: {display_name}, result={ret}"
                     ));
                 }
+                crate::util::debug_output::uninstall(mod_handle);
                 FreeLibrary(mod_handle);
                 continue;
             }
@@ -163,6 +164,16 @@ pub(super) unsafe fn load(base_dir: &str, info: &ChuModInfo, api: *mut ChuModAPI
 
 fn should_load_external_mod(name: &str) -> bool {
     !name.eq_ignore_ascii_case("AppleChu.dll")
+}
+
+pub(super) fn default_display_name(file_name: &str) -> String {
+    file_name
+        .strip_suffix(".dll")
+        .or_else(|| file_name.strip_suffix(".DLL"))
+        .or_else(|| file_name.strip_suffix(".asi"))
+        .or_else(|| file_name.strip_suffix(".ASI"))
+        .unwrap_or(file_name)
+        .to_owned()
 }
 
 #[cfg(test)]

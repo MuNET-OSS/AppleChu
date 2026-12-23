@@ -137,6 +137,7 @@ pub unsafe fn unload_mods() {
             call_mod_shutdown(&m.name, shutdown);
         }
         if !m.handle.is_null() {
+            crate::util::debug_output::uninstall(m.handle);
             FreeLibrary(m.handle);
         }
     }
