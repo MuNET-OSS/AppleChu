@@ -10,7 +10,7 @@ mod runtime;
 
 pub use launch::{
     append_config_args, config_files, hide_window, install_command_line_hooks,
-    install_wgetmainargs_hook, INHERIT_CONSOLE_ENV,
+    install_wgetmainargs_hook, LOG_PIPE_HANDLE_ENV,
 };
 pub use process::{auto_start, stop_auto_started};
 #[cfg(windows)]

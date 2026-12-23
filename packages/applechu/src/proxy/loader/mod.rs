@@ -125,25 +125,28 @@ pub unsafe fn load_mods() {
 pub unsafe fn unload_mods() {
     hot_reload::stop_monitor();
     frame_hook::stop();
-    let mut state = STATE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    while let Some(m) = state.mods.pop() {
-        write_log_inner(
-            &mut state,
-            &format!("Unloading external module: {}", m.name),
-        );
+    let (mods, builtin_loaded) = {
+        let mut state = STATE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mods: Vec<_> = state.mods.drain(..).rev().collect();
+        state.loaded = false;
+        let builtin_loaded = state.builtin_loaded;
+        state.builtin_loaded = false;
+        (mods, builtin_loaded)
+    };
+
+    // 释放 STATE 锁后再执行模块卸载回调，避免 shutdown 中调用日志或 OutputDebugString 死锁
+    for m in mods {
+        log_info(&format!("Unloading external module: {}", m.name));
         if let Some(shutdown) = m.shutdown {
             call_mod_shutdown(&m.name, shutdown);
         }
         if !m.handle.is_null() {
+            crate::util::debug_output::uninstall(m.handle);
             FreeLibrary(m.handle);
         }
     }
-    state.loaded = false;
-    let builtin_loaded = state.builtin_loaded;
-    state.builtin_loaded = false;
-    drop(state);
 
     if builtin_loaded {
         crate::chumod_shutdown();

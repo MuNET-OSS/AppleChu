@@ -2350,7 +2350,10 @@ mod tests {
         let ctx = egui::Context::default();
         for (idx, snapshot) in cases.iter().enumerate() {
             let input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(760.0, 560.0))),
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(760.0, 560.0),
+                )),
                 ..Default::default()
             };
             let mut bounds = None;

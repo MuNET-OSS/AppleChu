@@ -28,6 +28,7 @@ mod netenv;
 mod nusec;
 mod openssl;
 mod startup;
+mod stdio_capture;
 
 use windows_sys::Win32::Foundation::{BOOL, HMODULE, TRUE};
 use windows_sys::Win32::System::LibraryLoader::DisableThreadLibraryCalls;

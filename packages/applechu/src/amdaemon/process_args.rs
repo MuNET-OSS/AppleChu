@@ -1,4 +1,4 @@
-use super::launch::INHERIT_CONSOLE_ENV;
+use super::launch::LOG_PIPE_HANDLE_ENV;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 
@@ -48,11 +48,11 @@ pub(crate) fn quote_windows_arg(value: &str) -> String {
     quoted
 }
 
-pub(super) fn wide_environment() -> Vec<u16> {
+pub(super) fn wide_environment(log_pipe_handle: usize) -> Vec<u16> {
     let mut entries = std::env::vars_os()
         .filter(|(key, _)| {
             !key.to_string_lossy()
-                .eq_ignore_ascii_case(INHERIT_CONSOLE_ENV)
+                .eq_ignore_ascii_case(LOG_PIPE_HANDLE_ENV)
         })
         .map(|(key, value)| {
             let mut entry = key;
@@ -61,9 +61,9 @@ pub(super) fn wide_environment() -> Vec<u16> {
             entry
         })
         .collect::<Vec<_>>();
-    let mut inherit_console = OsStr::new(INHERIT_CONSOLE_ENV).to_os_string();
-    inherit_console.push("=1");
-    entries.push(inherit_console);
+    let mut log_pipe = OsStr::new(LOG_PIPE_HANDLE_ENV).to_os_string();
+    log_pipe.push(format!("={log_pipe_handle}"));
+    entries.push(log_pipe);
     let mut environment = Vec::new();
     for entry in entries {
         environment.extend(entry.encode_wide());

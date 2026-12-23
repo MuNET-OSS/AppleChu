@@ -100,6 +100,7 @@ unsafe fn reload_mod_by_name_inner(name: &str) -> i32 {
         call_mod_shutdown(&old_mod.name, shutdown);
     }
     if !old_mod.handle.is_null() {
+        crate::util::debug_output::uninstall(old_mod.handle);
         FreeLibrary(old_mod.handle);
     }
 
@@ -143,11 +144,18 @@ unsafe fn load_replacement(file_name: &str, full_path: &str) -> Option<LoadedMod
         return None;
     }
 
-    let display_name = read_display_name(mod_handle).unwrap_or_else(|| file_name.to_string());
+    let display_name = read_display_name(mod_handle)
+        .unwrap_or_else(|| super::external::default_display_name(file_name));
+    if crate::util::debug_output::install_for_module(mod_handle, &display_name) {
+        log_info(&format!(
+            "External module debug output capture enabled: {display_name}"
+        ));
+    }
     let init_fn_ptr = GetProcAddress(mod_handle, b"chumod_init\0".as_ptr());
     if let Some(init_fn) = init_fn_ptr {
         let init_fn: ChuModInitFunc = std::mem::transmute(init_fn);
         if call_reloaded_init(file_name, &display_name, init_fn) != Some(0) {
+            crate::util::debug_output::uninstall(mod_handle);
             FreeLibrary(mod_handle);
             return None;
         }
@@ -203,7 +211,7 @@ unsafe fn call_reloaded_init(
         rdata_size,
     };
 
-    let mod_stem = file_stem(file_name);
+    let mod_stem = super::external::default_display_name(file_name);
     let config_dir = format!("{}\\mods\\config", base_dir);
     CreateDirectoryA(format!("{}\0", config_dir).as_ptr(), std::ptr::null());
     let log_dir = format!("{}\\mods\\log", base_dir);
@@ -253,20 +261,14 @@ unsafe fn read_display_name(handle: *mut std::ffi::c_void) -> Option<String> {
 fn mod_matches(loaded: &LoadedMod, wanted: &str) -> bool {
     normalize_name(&loaded.name) == wanted
         || normalize_name(&loaded.file_name) == wanted
-        || normalize_name(&file_stem(&loaded.file_name)) == wanted
+        || normalize_name(&super::external::default_display_name(&loaded.file_name)) == wanted
 }
 
 fn normalize_name(name: &str) -> String {
     name.trim()
         .trim_end_matches(".dll")
         .trim_end_matches(".DLL")
+        .trim_end_matches(".asi")
+        .trim_end_matches(".ASI")
         .to_ascii_lowercase()
-}
-
-fn file_stem(file_name: &str) -> String {
-    file_name
-        .strip_suffix(".dll")
-        .or_else(|| file_name.strip_suffix(".DLL"))
-        .unwrap_or(file_name)
-        .to_string()
 }

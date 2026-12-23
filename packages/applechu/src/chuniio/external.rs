@@ -2,7 +2,7 @@ mod debug_output;
 
 use std::ffi::c_void;
 
-use windows_sys::Win32::Foundation::HMODULE;
+use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 
 fn string_to_wide(value: &str) -> Vec<u16> {
@@ -82,8 +82,15 @@ impl ExternalChuniIo {
         if module.is_null() {
             return Err(format!("LoadLibraryW failed for {path}"));
         }
-        debug_output::install(module);
 
+        let loaded = Self::load_from_module(module);
+        if loaded.is_err() {
+            FreeLibrary(module);
+        }
+        loaded
+    }
+
+    unsafe fn load_from_module(module: HMODULE) -> Result<Self, String> {
         let api_version = resolve_any(
             module,
             &[
@@ -166,6 +173,9 @@ impl ExternalChuniIo {
         } else {
             None
         };
+
+        // 仅在 API 版本与必需导出均校验通过后才占用共享调试输出槽位
+        debug_output::install(module);
 
         Ok(Self {
             api_version,

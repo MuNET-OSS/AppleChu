@@ -261,9 +261,10 @@ impl UpdateManager {
         editor_dir: Option<PathBuf>,
         repaint: Arc<dyn Fn() + Send + Sync>,
     ) {
-        let Some(targets) =
-            resolve_update_targets(std::env::current_exe().ok().as_deref(), editor_dir.as_deref())
-        else {
+        let Some(targets) = resolve_update_targets(
+            std::env::current_exe().ok().as_deref(),
+            editor_dir.as_deref(),
+        ) else {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             guard.download_error = Some("无法获取当前程序路径".to_owned());
             return;
@@ -578,10 +579,8 @@ mod tests {
 
     #[test]
     fn resolves_update_targets_for_installer_and_installed_game_dir() {
-        let root = std::env::temp_dir().join(format!(
-            "applechu-updater-targets-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("applechu-updater-targets-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let download_dir = root.join("downloads");
         let game_dir = root.join("game");
@@ -648,10 +647,8 @@ mod tests {
 
     #[test]
     fn leftover_paths_and_remove_files_once_clean_expected_files() {
-        let dir = std::env::temp_dir().join(format!(
-            "applechu-updater-cleanup-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("applechu-updater-cleanup-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let exe = dir.join("AppleChuConfig.exe");

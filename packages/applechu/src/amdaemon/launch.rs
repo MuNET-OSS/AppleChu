@@ -10,7 +10,7 @@ const STANDARD_CONFIG_ORDER: [&str; 6] = [
     "config_hook.json",
 ];
 
-pub const INHERIT_CONSOLE_ENV: &str = "APPLECHU_AMDAEMON_INHERIT_CONSOLE";
+pub const LOG_PIPE_HANDLE_ENV: &str = "APPLECHU_AMDAEMON_LOG_PIPE";
 
 pub fn config_files(base_dir: &str) -> Vec<String> {
     let config = crate::config::Config::global(base_dir);

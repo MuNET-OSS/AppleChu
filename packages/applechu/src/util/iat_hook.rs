@@ -260,14 +260,11 @@ unsafe fn hook_import(
     func_name: &str,
     new_func: *const (),
 ) -> Option<*const ()> {
-    let lookup_rva = if import.original_first_thunk != 0 {
-        import.original_first_thunk
-    } else {
-        import.first_thunk
-    };
-    if lookup_rva == 0 || import.first_thunk == 0 {
+    // 已加载模块的 FirstThunk 已被覆写为函数 VA，缺少 OriginalFirstThunk 时无法按名查找
+    if import.original_first_thunk == 0 || import.first_thunk == 0 {
         return None;
     }
+    let lookup_rva = import.original_first_thunk;
 
     let mut lookup = (module_base + lookup_rva as usize) as *const usize;
     let mut iat = (module_base + import.first_thunk as usize) as *mut usize;
