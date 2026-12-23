@@ -62,6 +62,7 @@ pub struct AimeConfig {
 pub struct AimeReader {
     config: AimeConfig,
     aime_id: Option<[u8; 10]>,
+    mifare_block: Option<[u8; 32]>,
     felica_id: Option<u64>,
     radio_on: bool,
     update_mode: bool,
@@ -72,6 +73,7 @@ impl AimeReader {
         Self {
             config,
             aime_id: None,
+            mifare_block: None,
             felica_id: None,
             radio_on: true,
             update_mode: false,
@@ -81,6 +83,7 @@ impl AimeReader {
     /// 刷新一次卡片存在状态
     pub fn poll(&mut self) -> i32 {
         self.aime_id = None;
+        self.mifare_block = None;
         self.felica_id = None;
         if !self.radio_on {
             return iohook::S_OK;
@@ -95,10 +98,13 @@ impl AimeReader {
             if status < 0 {
                 return status;
             }
-            // SG NFC 先识别 FeliCa，再识别传统 Aime
+            // SG NFC 按 FeliCa -> 传统 Aime -> 旧版 MIFARE 块（Banapass）的顺序识别
             self.felica_id = unsafe { external.get_felica_id() };
             if self.felica_id.is_none() {
                 self.aime_id = unsafe { external.get_aime_id() };
+            }
+            if self.felica_id.is_none() && self.aime_id.is_none() {
+                self.mifare_block = unsafe { external.get_mifare_block() };
             }
             return iohook::S_OK;
         }
@@ -131,6 +137,10 @@ impl AimeReader {
 
     pub fn aime_id(&self) -> Option<[u8; 10]> {
         self.aime_id
+    }
+
+    pub fn mifare_block(&self) -> Option<[u8; 32]> {
+        self.mifare_block
     }
 
     pub fn felica_id(&self) -> Option<u64> {

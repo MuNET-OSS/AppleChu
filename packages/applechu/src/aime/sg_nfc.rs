@@ -221,6 +221,12 @@ impl SgNfcDevice {
             return Ok(response(addr, seq, cmd, 0, &payload));
         }
 
+        if let Some(block) = reader.mifare_block() {
+            self.populate_mifare_blocks(&block);
+            let payload = [1, 0x10, 4, 1, 2, 3, 4];
+            return Ok(response(addr, seq, cmd, 0, &payload));
+        }
+
         Ok(response(addr, seq, cmd, 0, &[0]))
     }
 
@@ -354,6 +360,13 @@ impl SgNfcDevice {
         }
         self.mifare[0][2][6..16].copy_from_slice(luid);
         Ok(())
+    }
+
+    fn populate_mifare_blocks(&mut self, block: &[u8; 32]) {
+        self.mifare = [[[0; 16]; 4]; 16];
+        // block 1 存放 Banapass 校验数据，block 2 存放卡号
+        self.mifare[0][1].copy_from_slice(&block[..16]);
+        self.mifare[0][2].copy_from_slice(&block[16..32]);
     }
 
     fn read_authdata_block(&self, block_no: u8, block: &mut [u8; 16]) -> Result<(), ()> {
@@ -550,4 +563,71 @@ fn read_be_u64(req: &[u8], pos: &mut usize) -> Result<u64, ()> {
         *byte = read_u8(req, pos)?;
     }
     Ok(u64::from_be_bytes(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::{SgNfcConfig, SgNfcDevice, CMD_MIFARE_READ_BLOCK};
+    use crate::aime::{AimeConfig, AimeReader};
+
+    fn test_reader() -> AimeReader {
+        AimeReader::new(AimeConfig {
+            cvt_port: 4,
+            sp_port: 4,
+            high_baudrate: true,
+            aime_path: PathBuf::from("aime.txt"),
+            felica_path: PathBuf::from("felica.txt"),
+            authdata_path: PathBuf::from("authdata.bin"),
+            aime_gen: false,
+            felica_gen: false,
+            scan_key: 0,
+            gen: 2,
+            proxy_flag: 2,
+        })
+    }
+
+    #[test]
+    fn populate_mifare_blocks_writes_block_1_and_2_and_clears_previous_card() {
+        let mut device = SgNfcDevice::new(SgNfcConfig {
+            gen: 2,
+            proxy_flag: 2,
+            authdata_path: PathBuf::from("authdata.bin"),
+        });
+        let reader = test_reader();
+
+        // 先写入一张普通 Aime 卡，确认后续 populate_mifare_blocks 会彻底清空旧数据
+        device
+            .populate_aime_card(&[0x12, 0x34, 0x56, 0x78, 0x90, 0x12, 0x34, 0x56, 0x78, 0x90])
+            .expect("valid BCD Aime ID");
+
+        let mut raw = [0u8; 32];
+        // block 1: 模拟 Banapass 校验数据
+        raw[..16].copy_from_slice(&[
+            0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
+            0x99, 0x01,
+        ]);
+        // block 2: 模拟 0x30 开头的 Banapass 卡号
+        raw[16..32].copy_from_slice(&[
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x30, 0x12, 0x34, 0x56, 0x78, 0x90, 0x12, 0x34,
+            0x56, 0x78,
+        ]);
+
+        device.populate_mifare_blocks(&raw);
+
+        let read_block = |block_no: u8| {
+            let payload = [1, 2, 3, 4, block_no];
+            let res = device
+                .cmd_mifare_read_block(&reader, 0, 1, CMD_MIFARE_READ_BLOCK, &payload)
+                .expect("read block succeeds");
+            assert_eq!(res[4], 0);
+            assert_eq!(res[5], 16);
+            res[6..22].to_vec()
+        };
+
+        assert_eq!(read_block(0), vec![0u8; 16]);
+        assert_eq!(read_block(1), raw[..16].to_vec());
+        assert_eq!(read_block(2), raw[16..32].to_vec());
+    }
 }

@@ -14,6 +14,7 @@ type GetApiVersionFn = unsafe extern "C" fn() -> u16;
 type InitFn = unsafe extern "C" fn() -> i32;
 type NfcPollFn = unsafe extern "C" fn(u8) -> i32;
 type NfcGetAimeIdFn = unsafe extern "C" fn(u8, *mut u8, usize) -> i32;
+type NfcGetMifareBlockFn = unsafe extern "C" fn(u8, *mut u8, usize) -> i32;
 type NfcGetFelicaIdFn = unsafe extern "C" fn(u8, *mut u64) -> i32;
 type NfcGetMifareUidFn = unsafe extern "C" fn(u8, *mut u8, usize) -> i32;
 type NfcMifareSelectFn = unsafe extern "C" fn(u8, *const u8, usize) -> i32;
@@ -52,6 +53,7 @@ pub struct ExternalAimeIo {
     init: InitFn,
     nfc_poll: NfcPollFn,
     nfc_get_aime_id: NfcGetAimeIdFn,
+    nfc_get_mifare_block: Option<NfcGetMifareBlockFn>,
     nfc_get_felica_id: Option<NfcGetFelicaIdFn>,
     nfc_get_mifare_uid: Option<NfcGetMifareUidFn>,
     nfc_mifare_select: Option<NfcMifareSelectFn>,
@@ -103,6 +105,12 @@ impl ExternalAimeIo {
             resolve(module, b"aime_io_nfc_get_aime_id\0")
                 .ok_or("missing aime_io_nfc_get_aime_id")?,
         );
+        // 新版 AimeIO API (>= 0x0101) 已通过完整的 MIFARE 读块透传覆盖 Banapass 校验
+        let nfc_get_mifare_block = if api_version < 0x0101 {
+            resolve(module, b"aime_io_nfc_get_mifare_block\0").map(|proc| std::mem::transmute(proc))
+        } else {
+            None
+        };
         let nfc_get_felica_id =
             resolve(module, b"aime_io_nfc_get_felica_id\0").map(|proc| std::mem::transmute(proc));
         let nfc_get_mifare_uid =
@@ -137,6 +145,7 @@ impl ExternalAimeIo {
             init,
             nfc_poll,
             nfc_get_aime_id,
+            nfc_get_mifare_block,
             nfc_get_felica_id,
             nfc_get_mifare_uid,
             nfc_mifare_select,
@@ -174,6 +183,16 @@ impl ExternalAimeIo {
         let mut luid = [0u8; 10];
         if (self.nfc_get_aime_id)(0, luid.as_mut_ptr(), luid.len()) == S_OK {
             return Some(luid);
+        }
+        None
+    }
+
+    pub unsafe fn get_mifare_block(&self) -> Option<[u8; 32]> {
+        self.ensure_init();
+        let func = self.nfc_get_mifare_block?;
+        let mut block = [0u8; 32];
+        if func(0, block.as_mut_ptr(), block.len()) == S_OK {
+            return Some(block);
         }
         None
     }
