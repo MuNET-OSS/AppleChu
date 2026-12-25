@@ -1,5 +1,12 @@
 use super::*;
 
+const D3DCREATE_PUREDEVICE: u32 = 0x0000_0010;
+
+fn sanitize_behavior_flags(behavior_flags: u32) -> u32 {
+    // 移除 PUREDEVICE 以允许 OSD 与外部 Mod 使用 StateBlock 保存和恢复渲染状态
+    behavior_flags & !D3DCREATE_PUREDEVICE
+}
+
 pub unsafe fn install_early(game_base: usize) {
     if HOOK_INSTALLED.swap(true, Ordering::SeqCst) {
         return;
@@ -92,6 +99,7 @@ unsafe extern "system" fn hooked_create_device(
             "gfx: requested adapter {configured_adapter}, but adapter count is {adapter_count}; using adapter 0"
         ));
     }
+    let behavior_flags = sanitize_behavior_flags(behavior_flags);
     let original: CreateDeviceFn = std::mem::transmute(addr);
     let result = original(
         this,
@@ -198,6 +206,19 @@ mod tests {
         _returned_device_interface: *mut *mut c_void,
     ) -> i32 {
         0
+    }
+
+    #[test]
+    fn sanitize_behavior_flags_strips_puredevice_only() {
+        // Given: 游戏传入包含 PUREDEVICE 的硬件顶点处理标志
+        let flags = 0x0000_0040 | 0x0000_0004 | D3DCREATE_PUREDEVICE;
+
+        // When: 过滤创建设备标志
+        let sanitized = sanitize_behavior_flags(flags);
+
+        // Then: 仅移除 PUREDEVICE，其余行为标志保持不变
+        assert_eq!(sanitized, 0x0000_0040 | 0x0000_0004);
+        assert_eq!(sanitized & D3DCREATE_PUREDEVICE, 0);
     }
 
     #[test]
