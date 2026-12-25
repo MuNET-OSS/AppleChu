@@ -31,6 +31,16 @@ const MIFARE_BANAPASS_AS_AIME_ON: &str = "C0 F8 04 24 0F 3C FF 0F 85 ?? ?? 00 00
 const MIFARE_BANAPASS_AS_AIME_OFFSET: isize = 5;
 const MIFARE_BANAPASS_AS_AIME_EXPECTED: &[u8] = &[0x3C, 0x03];
 const MIFARE_BANAPASS_AS_AIME_PATCH: &[u8] = &[0x3C, 0xFF];
+// sbga程序员坏坏
+// alwAuthPhaseDnsLan 在域名解析成功后仍硬编码等待 20000 ms (0x4E20) 才推进状态
+// 通过域名字符串交叉引用与 .pdata 边界定位函数体，避免依赖固定寄存器分配与跳转距离
+const DNS_LAN_TENPO_HOST: &[u8] = b"tenporouter.loc\0";
+const DNS_LAN_MOBI_HOST: &[u8] = b"mobirouter.loc\0";
+const DNS_LAN_DWELL_MS_BYTES: [u8; 4] = 20_000_u32.to_le_bytes();
+const IMAGE_DOS_MAGIC: u16 = 0x5A4D;
+const IMAGE_NT_MAGIC: u32 = 0x0000_4550;
+const IMAGE_OPT_PE64_MAGIC: u16 = 0x020B;
+const IMAGE_SCN_MEM_EXECUTE: u32 = 0x2000_0000;
 
 pub(crate) fn apply_pre_tls() {
     let base_dir = crate::startup::executable_base_dir();
@@ -51,6 +61,7 @@ pub(crate) fn apply_pre_tls() {
     if should_treat_banapass_as_aime(config) {
         apply_mifare_banapass_as_aime(&api);
     }
+    apply_dns_lan_fast_pass(&api);
 }
 
 fn should_treat_banapass_as_aime(config: &Config) -> bool {
@@ -147,15 +158,338 @@ fn parse_pattern(pattern: &str) -> Option<(Vec<u8>, String)> {
     (!bytes.is_empty()).then_some((bytes, mask))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DnsLanPatchSite {
+    offset: usize,
+    len: usize,
+    patch: [u8; 6],
+    already_patched: bool,
+}
+
+struct Pe64Layout {
+    pdata_rva: u32,
+    pdata_size: u32,
+    exec_sections: Vec<(u32, u32)>,
+}
+
+fn read_u16_le(bytes: &[u8], offset: usize) -> Option<u16> {
+    let slice = bytes.get(offset..offset + 2)?;
+    Some(u16::from_le_bytes([slice[0], slice[1]]))
+}
+
+fn read_u32_le(bytes: &[u8], offset: usize) -> Option<u32> {
+    let slice = bytes.get(offset..offset + 4)?;
+    Some(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
+}
+
+fn read_i32_le(bytes: &[u8], offset: usize) -> Option<i32> {
+    let slice = bytes.get(offset..offset + 4)?;
+    Some(i32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
+}
+
+fn parse_pe64_layout<M: PatchMemory>(api: &M) -> Option<Pe64Layout> {
+    let base = api.game_base();
+    if base == 0 {
+        return None;
+    }
+
+    let mut dos = [0_u8; 64];
+    if !api.mem_read(base, &mut dos) || read_u16_le(&dos, 0)? != IMAGE_DOS_MAGIC {
+        return None;
+    }
+    let lfanew = usize::try_from(read_i32_le(&dos, 0x3C)?).ok()?;
+
+    let mut nt_head = [0_u8; 24];
+    if !api.mem_read(base.checked_add(lfanew)?, &mut nt_head)
+        || read_u32_le(&nt_head, 0)? != IMAGE_NT_MAGIC
+    {
+        return None;
+    }
+    let num_sections = usize::from(read_u16_le(&nt_head, 6)?);
+    let opt_size = usize::from(read_u16_le(&nt_head, 20)?);
+    if opt_size < 144 {
+        return None;
+    }
+
+    let opt_addr = base.checked_add(lfanew)?.checked_add(24)?;
+    let mut opt = vec![0_u8; opt_size];
+    if !api.mem_read(opt_addr, &mut opt) || read_u16_le(&opt, 0)? != IMAGE_OPT_PE64_MAGIC {
+        return None;
+    }
+    let num_dirs = read_u32_le(&opt, 108)?;
+    if num_dirs <= 3 {
+        return None;
+    }
+    // DataDirectory[3] 为 x64 PE 异常表 (.pdata)
+    let pdata_rva = read_u32_le(&opt, 112 + 3 * 8)?;
+    let pdata_size = read_u32_le(&opt, 112 + 3 * 8 + 4)?;
+    if pdata_rva == 0 || pdata_size < 12 {
+        return None;
+    }
+
+    let sec_addr = opt_addr.checked_add(opt_size)?;
+    let mut sec_buf = vec![0_u8; num_sections.checked_mul(40)?];
+    if !api.mem_read(sec_addr, &mut sec_buf) {
+        return None;
+    }
+
+    let mut exec_sections = Vec::new();
+    for idx in 0..num_sections {
+        let off = idx * 40;
+        let vsize = read_u32_le(&sec_buf, off + 8)?;
+        let rva = read_u32_le(&sec_buf, off + 12)?;
+        let raw_size = read_u32_le(&sec_buf, off + 16)?;
+        let chars = read_u32_le(&sec_buf, off + 36)?;
+        let size = vsize.max(raw_size);
+        if (chars & IMAGE_SCN_MEM_EXECUTE) != 0 && rva != 0 && size != 0 {
+            exec_sections.push((rva, size));
+        }
+    }
+
+    Some(Pe64Layout {
+        pdata_rva,
+        pdata_size,
+        exec_sections,
+    })
+}
+
+fn find_rip_lea_xrefs(code: &[u8], code_rva: u32, target_rva: u32) -> Vec<u32> {
+    let mut hits = Vec::new();
+    if code.len() < 7 {
+        return hits;
+    }
+    for i in 3..code.len() - 3 {
+        // 匹配 REX.W (48/4C) + LEA (8D) + RIP 相对寻址 ModRM (mod=00, rm=101)
+        if !matches!(code[i - 3], 0x48 | 0x4C)
+            || code[i - 2] != 0x8D
+            || (code[i - 1] & 0xC7) != 0x05
+        {
+            continue;
+        }
+        let disp = i32::from_le_bytes([code[i], code[i + 1], code[i + 2], code[i + 3]]);
+        let next_rva = i64::from(code_rva) + i as i64 + 4;
+        if next_rva + i64::from(disp) == i64::from(target_rva) {
+            hits.push(code_rva + (i - 3) as u32);
+        }
+    }
+    hits
+}
+
+fn find_pdata_function(pdata: &[u8], rva: u32) -> Option<(u32, u32)> {
+    for entry in pdata.as_chunks::<12>().0 {
+        let begin = u32::from_le_bytes([entry[0], entry[1], entry[2], entry[3]]);
+        let end = u32::from_le_bytes([entry[4], entry[5], entry[6], entry[7]]);
+        if begin == 0 && end == 0 {
+            break;
+        }
+        if begin <= rva && rva < end {
+            return Some((begin, end));
+        }
+    }
+    None
+}
+
+fn has_preceding_elapsed_calc(func: &[u8], cmp_start: usize) -> bool {
+    let win_start = cmp_start.saturating_sub(20);
+    let prefix = &func[win_start..cmp_start];
+    for (idx, &byte) in prefix.iter().enumerate() {
+        // call rel32 (E8) 之后必须紧跟减法指令 (sub: 2B/29) 计算 now - start
+        if byte == 0xE8 && idx + 5 < prefix.len() {
+            let after_call = &prefix[idx + 5..];
+            if after_call.contains(&0x2B) || after_call.contains(&0x29) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn find_dns_lan_dwell_patches(func: &[u8]) -> Option<Vec<DnsLanPatchSite>> {
+    let mut sites = Vec::new();
+    if func.len() < 8 {
+        return None;
+    }
+
+    for i in 1..=func.len() - 4 {
+        if func[i..i + 4] != DNS_LAN_DWELL_MS_BYTES {
+            continue;
+        }
+        let cmp_start = if i >= 3
+            && func[i - 3] == 0x41
+            && func[i - 2] == 0x81
+            && (0xF8..=0xFF).contains(&func[i - 1])
+        {
+            i - 3
+        } else if i >= 2 && func[i - 2] == 0x81 && (0xF8..=0xFF).contains(&func[i - 1]) {
+            i - 2
+        } else if func[i - 1] == 0x3D {
+            i - 1
+        } else {
+            continue;
+        };
+
+        if !has_preceding_elapsed_calc(func, cmp_start) {
+            continue;
+        }
+
+        let branch = i + 4;
+        let rest = &func[branch..];
+        let site = if rest.len() >= 2 && rest[0] == 0x76 {
+            // jbe rel8 -> nop; nop
+            DnsLanPatchSite {
+                offset: branch,
+                len: 2,
+                patch: [0x90, 0x90, 0, 0, 0, 0],
+                already_patched: false,
+            }
+        } else if rest.len() >= 6 && rest[0] == 0x0F && rest[1] == 0x86 {
+            // jbe rel32 -> 6x nop
+            DnsLanPatchSite {
+                offset: branch,
+                len: 6,
+                patch: [0x90; 6],
+                already_patched: false,
+            }
+        } else if rest.len() >= 2 && rest[0] == 0x77 {
+            // ja rel8 -> jmp rel8
+            DnsLanPatchSite {
+                offset: branch,
+                len: 2,
+                patch: [0xEB, rest[1], 0, 0, 0, 0],
+                already_patched: false,
+            }
+        } else if rest.len() >= 6 && rest[0] == 0x0F && rest[1] == 0x87 {
+            // ja rel32 -> nop; jmp rel32
+            DnsLanPatchSite {
+                offset: branch,
+                len: 6,
+                patch: [0x90, 0xE9, rest[2], rest[3], rest[4], rest[5]],
+                already_patched: false,
+            }
+        } else if rest.len() >= 2 && rest[0] == 0x90 && rest[1] == 0x90 {
+            DnsLanPatchSite {
+                offset: branch,
+                len: 2,
+                patch: [0x90, 0x90, 0, 0, 0, 0],
+                already_patched: true,
+            }
+        } else if rest.len() >= 2 && rest[0] == 0xEB {
+            DnsLanPatchSite {
+                offset: branch,
+                len: 2,
+                patch: [0xEB, rest[1], 0, 0, 0, 0],
+                already_patched: true,
+            }
+        } else if rest.len() >= 6 && rest[0] == 0x90 && rest[1] == 0xE9 {
+            DnsLanPatchSite {
+                offset: branch,
+                len: 6,
+                patch: [0x90, 0xE9, rest[2], rest[3], rest[4], rest[5]],
+                already_patched: true,
+            }
+        } else {
+            continue;
+        };
+
+        sites.push(site);
+    }
+
+    // 仅当函数体内恰好存在两处 20000 ms 等待分支时才放行，避免误改其他定时逻辑
+    (sites.len() == 2).then_some(sites)
+}
+
+fn locate_dns_lan_function<M: PatchMemory>(api: &M) -> Option<(u32, u32)> {
+    let base = api.game_base();
+    let size = api.game_size();
+    let layout = parse_pe64_layout(api)?;
+
+    let tenpo_mask = "x".repeat(DNS_LAN_TENPO_HOST.len());
+    let mobi_mask = "x".repeat(DNS_LAN_MOBI_HOST.len());
+    let tenpo_addr = api.aob_scan(base, size, DNS_LAN_TENPO_HOST, &tenpo_mask);
+    let mobi_addr = api.aob_scan(base, size, DNS_LAN_MOBI_HOST, &mobi_mask);
+    if tenpo_addr == 0 || mobi_addr == 0 {
+        return None;
+    }
+    let tenpo_rva = u32::try_from(tenpo_addr.checked_sub(base)?).ok()?;
+    let mobi_rva = u32::try_from(mobi_addr.checked_sub(base)?).ok()?;
+
+    let mut pdata = vec![0_u8; layout.pdata_size as usize];
+    if !api.mem_read(base.checked_add(layout.pdata_rva as usize)?, &mut pdata) {
+        return None;
+    }
+
+    for (sec_rva, sec_size) in layout.exec_sections {
+        let mut code = vec![0_u8; sec_size as usize];
+        if !api.mem_read(base.checked_add(sec_rva as usize)?, &mut code) {
+            continue;
+        }
+        let tenpo_xrefs = find_rip_lea_xrefs(&code, sec_rva, tenpo_rva);
+        if tenpo_xrefs.is_empty() {
+            continue;
+        }
+        let mobi_xrefs = find_rip_lea_xrefs(&code, sec_rva, mobi_rva);
+        for xref in tenpo_xrefs {
+            if let Some((begin, end)) = find_pdata_function(&pdata, xref) {
+                if mobi_xrefs.iter().any(|&m| begin <= m && m < end) {
+                    return Some((begin, end));
+                }
+            }
+        }
+    }
+
+    None
+}
+
+fn apply_dns_lan_fast_pass<M: PatchMemory>(api: &M) -> PatchResult {
+    let Some((begin, end)) = locate_dns_lan_function(api) else {
+        api.log_warn("Patch signature mismatch: AM Daemon DNS(LAN) skip 20s dwell");
+        return PatchResult::Mismatch;
+    };
+    let func_len = end.saturating_sub(begin) as usize;
+    let Some(func_addr) = api.game_base().checked_add(begin as usize) else {
+        return PatchResult::Mismatch;
+    };
+    let mut func_bytes = vec![0_u8; func_len];
+    if !api.mem_read(func_addr, &mut func_bytes) {
+        api.log_warn("Patch signature mismatch: AM Daemon DNS(LAN) skip 20s dwell");
+        return PatchResult::Mismatch;
+    }
+
+    let Some(sites) = find_dns_lan_dwell_patches(&func_bytes) else {
+        api.log_warn("Patch signature mismatch: AM Daemon DNS(LAN) skip 20s dwell");
+        return PatchResult::Mismatch;
+    };
+
+    if sites.iter().all(|site| site.already_patched) {
+        return PatchResult::AlreadyPatched;
+    }
+
+    for site in &sites {
+        if site.already_patched {
+            continue;
+        }
+        let Some(addr) = func_addr.checked_add(site.offset) else {
+            return PatchResult::Mismatch;
+        };
+        if !api.mem_write(addr, &site.patch[..site.len]) {
+            api.log_warn("Patch write failed: AM Daemon DNS(LAN) skip 20s dwell");
+            return PatchResult::Mismatch;
+        }
+    }
+
+    api.log_info("Patch applied: AM Daemon DNS(LAN) skip 20s dwell");
+    PatchResult::Applied
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
 
     use super::{
-        apply_mifare_any_prefix, apply_mifare_banapass_as_aime, is_valid_localhost_stub,
-        parse_pattern, should_treat_banapass_as_aime, CREDIT_FIELD, LOCALHOST_STUB_V2,
-        LOCALHOST_STUB_V2_OFFSET, MIFARE_ANY_PREFIX_250_PATCH, MIFARE_ANY_PREFIX_255_PATCH,
-        MIFARE_BANAPASS_AS_AIME_PATCH,
+        apply_dns_lan_fast_pass, apply_mifare_any_prefix, apply_mifare_banapass_as_aime,
+        find_dns_lan_dwell_patches, is_valid_localhost_stub, parse_pattern,
+        should_treat_banapass_as_aime, CREDIT_FIELD, LOCALHOST_STUB_V2, LOCALHOST_STUB_V2_OFFSET,
+        MIFARE_ANY_PREFIX_250_PATCH, MIFARE_ANY_PREFIX_255_PATCH, MIFARE_BANAPASS_AS_AIME_PATCH,
     };
     use applechu::config::Config;
     use applechu::util::memory::{PatchMemory, PatchResult};
@@ -386,6 +720,99 @@ mod tests {
         assert!(!should_treat_banapass_as_aime(&parse("\"com\"")));
         assert!(!should_treat_banapass_as_aime(&parse("\"COM5\"")));
         assert!(!should_treat_banapass_as_aime(&parse("\"aimeio.dll\"")));
+    }
+
+    #[test]
+    fn dns_lan_dwell_scanner_handles_varied_registers_and_branches() {
+        let mut func = vec![0x90; 8];
+        // sub eax, [rsi+disp32] + cmp eax, 20000 + jbe rel8
+        func.extend_from_slice(&[
+            0xE8, 0x15, 0x01, 0xFF, 0xFF, 0x2B, 0x86, 0x7C, 0x81, 0x06, 0x00, 0x3D, 0x20, 0x4E,
+            0x00, 0x00, 0x76, 0x0A, 0xBB, 0x07, 0x00, 0x00, 0x00,
+        ]);
+        // sub eax, [rbp+disp32] + cmp r8d, 20000 + jbe rel32
+        func.extend_from_slice(&[
+            0xE8, 0x3F, 0xFD, 0xFE, 0xFF, 0x2B, 0x85, 0x7C, 0x81, 0x06, 0x00, 0x41, 0x81, 0xF8,
+            0x20, 0x4E, 0x00, 0x00, 0x0F, 0x86, 0x10, 0x00, 0x00, 0x00,
+        ]);
+
+        let sites = find_dns_lan_dwell_patches(&func).expect("应匹配两处 20000ms 等待");
+        assert_eq!(sites.len(), 2);
+        assert_eq!(sites[0].len, 2);
+        assert_eq!(&sites[0].patch[..2], &[0x90, 0x90]);
+        assert_eq!(sites[1].len, 6);
+        assert_eq!(&sites[1].patch[..6], &[0x90; 6]);
+    }
+
+    #[test]
+    fn dns_lan_fast_pass_locates_via_pe_pdata_and_is_idempotent() {
+        // 构造最小 PE64 镜像：.text (0x1000) / .rdata (0x2000) / .pdata (0x3000)
+        let mut image = vec![0_u8; 0x3100];
+        image[0..2].copy_from_slice(&0x5A4D_u16.to_le_bytes());
+        image[0x3C..0x40].copy_from_slice(&0x80_u32.to_le_bytes());
+        image[0x80..0x84].copy_from_slice(&0x0000_4550_u32.to_le_bytes());
+        // NumberOfSections = 3, SizeOfOptionalHeader = 0xF0
+        image[0x86..0x88].copy_from_slice(&3_u16.to_le_bytes());
+        image[0x94..0x96].copy_from_slice(&0xF0_u16.to_le_bytes());
+        let opt = 0x98;
+        image[opt..opt + 2].copy_from_slice(&0x020B_u16.to_le_bytes());
+        image[opt + 108..opt + 112].copy_from_slice(&16_u32.to_le_bytes());
+        // Exception DataDirectory[3] -> RVA 0x3000, size 24
+        image[opt + 136..opt + 140].copy_from_slice(&0x3000_u32.to_le_bytes());
+        image[opt + 140..opt + 144].copy_from_slice(&24_u32.to_le_bytes());
+
+        let secs = opt + 0xF0;
+        let write_sec = |buf: &mut [u8], idx: usize, vsize: u32, rva: u32, chars: u32| {
+            let off = secs + idx * 40;
+            buf[off + 8..off + 12].copy_from_slice(&vsize.to_le_bytes());
+            buf[off + 12..off + 16].copy_from_slice(&rva.to_le_bytes());
+            buf[off + 16..off + 20].copy_from_slice(&vsize.to_le_bytes());
+            buf[off + 36..off + 40].copy_from_slice(&chars.to_le_bytes());
+        };
+        write_sec(&mut image, 0, 0x200, 0x1000, 0x6000_0020);
+        write_sec(&mut image, 1, 0x100, 0x2000, 0x4000_0040);
+        write_sec(&mut image, 2, 0x100, 0x3000, 0x4000_0040);
+
+        // .rdata 写入域名字符串
+        image[0x2000..0x2010].copy_from_slice(b"tenporouter.loc\0");
+        image[0x2020..0x202F].copy_from_slice(b"mobirouter.loc\0");
+
+        // .text 构造目标函数 (0x1010..0x1090)
+        let mut cursor = 0x1010_usize;
+        // lea rdx, [rip + disp] -> 0x2000
+        let disp_tenpo = (0x2000_i64 - (cursor as i64 + 7)) as i32;
+        image[cursor..cursor + 3].copy_from_slice(&[0x48, 0x8D, 0x15]);
+        image[cursor + 3..cursor + 7].copy_from_slice(&disp_tenpo.to_le_bytes());
+        cursor += 7;
+        // lea rdx, [rip + disp] -> 0x2020
+        let disp_mobi = (0x2020_i64 - (cursor as i64 + 7)) as i32;
+        image[cursor..cursor + 3].copy_from_slice(&[0x48, 0x8D, 0x15]);
+        image[cursor + 3..cursor + 7].copy_from_slice(&disp_mobi.to_le_bytes());
+        cursor += 7;
+
+        let branch1 = cursor + 16;
+        image[cursor..cursor + 23].copy_from_slice(&[
+            0xE8, 0x10, 0x00, 0x00, 0x00, 0x2B, 0x86, 0x7C, 0x81, 0x06, 0x00, 0x3D, 0x20, 0x4E,
+            0x00, 0x00, 0x76, 0x0A, 0xBB, 0x07, 0x00, 0x00, 0x00,
+        ]);
+        cursor += 23;
+
+        let branch2 = cursor + 16;
+        image[cursor..cursor + 23].copy_from_slice(&[
+            0xE8, 0x20, 0x00, 0x00, 0x00, 0x2B, 0x85, 0x7C, 0x81, 0x06, 0x00, 0x3D, 0x20, 0x4E,
+            0x00, 0x00, 0x77, 0x0A, 0xBB, 0x0E, 0x00, 0x00, 0x00,
+        ]);
+
+        // .pdata 注册该函数区间 [0x1010, 0x1090)
+        image[0x3000..0x3004].copy_from_slice(&0x1010_u32.to_le_bytes());
+        image[0x3004..0x3008].copy_from_slice(&0x1090_u32.to_le_bytes());
+
+        let mem = MockMemory::new(image);
+        assert_eq!(apply_dns_lan_fast_pass(&mem), PatchResult::Applied);
+        let after = mem.snapshot();
+        assert_eq!(&after[branch1..branch1 + 2], &[0x90, 0x90]);
+        assert_eq!(&after[branch2..branch2 + 2], &[0xEB, 0x0A]);
+        assert_eq!(apply_dns_lan_fast_pass(&mem), PatchResult::AlreadyPatched);
     }
 }
 
