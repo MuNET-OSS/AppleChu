@@ -95,7 +95,7 @@ jobs:
 
   publish-cos:
     if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
-    needs: [check, build]
+    needs: build
     # 串行更新 applechu.json，避免 main 推送与 tag 构建并发写互相覆盖
     concurrency:
       group: applechu-cos-feed

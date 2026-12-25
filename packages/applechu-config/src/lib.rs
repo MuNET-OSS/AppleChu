@@ -2,6 +2,7 @@
 
 mod build_id;
 mod meta;
+mod card;
 mod migrate;
 mod render;
 mod schema;
@@ -28,6 +29,11 @@ pub use version::{
 pub use meta::{
     extract_config_meta_from_bytes, CONFIG_META_ARRAY, CONFIG_META_BLOB, CONFIG_META_HEADER_LEN,
     CONFIG_META_JSON, CONFIG_META_LEN, CONFIG_META_MAGIC, CONFIG_META_VERSION,
+
+pub use card::{
+    find_aime_card, find_felica_card, is_blank_card_file, parse_aime_id, parse_felica_id,
+    replace_aime_card, ParsedCard,
+
 };
 pub use migrate::migrate_v1_to_v2;
 pub use render::{render_example_toml, render_full_toml, render_initial_toml, render_user_toml};

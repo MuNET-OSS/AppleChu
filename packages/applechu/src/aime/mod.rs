@@ -117,20 +117,16 @@ impl AimeReader {
             return iohook::S_OK;
         }
 
-        self.aime_id = read_or_generate_id(&self.config.aime_path, 10, self.config.aime_gen)
-            .and_then(|bytes| bytes.try_into().ok());
+        self.aime_id =
+            read_or_generate_id(&self.config.aime_path, CardKind::Aime, self.config.aime_gen)
+                .and_then(|bytes| bytes.try_into().ok());
         if self.aime_id.is_none() {
-            self.felica_id =
-                read_or_generate_id(&self.config.felica_path, 8, self.config.felica_gen).and_then(
-                    |bytes| {
-                        let bytes: [u8; 8] = bytes.try_into().ok()?;
-                        Some(
-                            bytes
-                                .into_iter()
-                                .fold(0u64, |acc, byte| (acc << 8) | u64::from(byte)),
-                        )
-                    },
-                );
+            self.felica_id = read_or_generate_id(
+                &self.config.felica_path,
+                CardKind::Felica,
+                self.config.felica_gen,
+            )
+            .and_then(|bytes| <[u8; 8]>::try_from(bytes).ok().map(u64::from_be_bytes));
         }
         iohook::S_OK
     }
@@ -494,25 +490,45 @@ pub fn vfd_set_state(state: &AimeIoVfdState) {
     }
 }
 
-fn read_or_generate_id(path: &Path, len: usize, generate: bool) -> Option<Vec<u8>> {
-    if let Ok(text) = fs::read_to_string(path) {
-        if let Some(bytes) = parse_hex_id(&text, len) {
-            return Some(bytes);
-        }
-    }
-    generate.then(|| generate_id_file(path, len))?
+#[derive(Clone, Copy)]
+enum CardKind {
+    Aime,
+    Felica,
 }
 
-fn parse_hex_id(text: &str, len: usize) -> Option<Vec<u8>> {
-    let digits: String = text.chars().filter(|ch| ch.is_ascii_hexdigit()).collect();
-    if digits.len() != len * 2 {
-        return None;
+impl CardKind {
+    fn byte_len(self) -> usize {
+        match self {
+            Self::Aime => 10,
+            Self::Felica => 8,
+        }
     }
-    let mut id = vec![0; len];
-    for (idx, byte) in id.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&digits[idx * 2..idx * 2 + 2], 16).ok()?;
+
+    fn parse(self, bytes: &[u8]) -> Option<Vec<u8>> {
+        match self {
+            Self::Aime => applechu_config::parse_aime_id(bytes).map(|id| id.to_vec()),
+            Self::Felica => applechu_config::parse_felica_id(bytes).map(|id| id.to_vec()),
+        }
     }
-    Some(id)
+}
+
+fn read_or_generate_id(path: &Path, kind: CardKind, generate: bool) -> Option<Vec<u8>> {
+    match fs::read(path) {
+        Ok(bytes) => {
+            if let Some(id) = kind.parse(&bytes) {
+                return Some(id);
+            }
+            // 仅在文件为空时自动生成，避免用户全部注释或写错卡号时被覆盖
+            if generate && applechu_config::is_blank_card_file(&bytes) {
+                return generate_id_file(path, kind.byte_len());
+            }
+            None
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            generate.then(|| generate_id_file(path, kind.byte_len()))?
+        }
+        Err(_) => None,
+    }
 }
 
 fn generate_id_file(path: &Path, len: usize) -> Option<Vec<u8>> {
@@ -561,7 +577,8 @@ fn is_scan_key_down(_vk: i32) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::reader_generation;
+    use super::{read_or_generate_id, reader_generation, CardKind};
+    use std::fs;
 
     #[test]
     fn default_card_files_use_device_directory() {
@@ -581,5 +598,46 @@ mod tests {
         assert_eq!(reader_generation(1, true), 1);
         assert_eq!(reader_generation(2, true), 2);
         assert_eq!(reader_generation(3, false), 3);
+    }
+
+    #[test]
+    fn read_or_generate_id_handles_multiline_and_preserves_non_blank_files() {
+        let dir = std::env::temp_dir().join(format!("applechu-aime-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("aime.txt");
+
+        // 多行文件取第一条有效卡号，跳过注释与备用卡号
+        fs::write(
+            &path,
+            "# 主卡\r\n01234567890123456789\r\n98765432109876543210\r\n",
+        )
+        .unwrap();
+        assert_eq!(
+            read_or_generate_id(&path, CardKind::Aime, true),
+            Some(vec![
+                0x01, 0x23, 0x45, 0x67, 0x89, 0x01, 0x23, 0x45, 0x67, 0x89
+            ])
+        );
+
+        // 非空但无有效卡号（如全部注释）时不覆盖原文件
+        let commented = b"# 01234567890123456789\r\n// disabled\r\n";
+        fs::write(&path, commented).unwrap();
+        assert_eq!(read_or_generate_id(&path, CardKind::Aime, true), None);
+        assert_eq!(fs::read(&path).unwrap(), commented);
+
+        // 空文件在允许生成时自动写入新卡号
+        fs::write(&path, b"\xEF\xBB\xBF  \r\n").unwrap();
+        assert!(read_or_generate_id(&path, CardKind::Aime, true).is_some());
+        assert!(applechu_config::parse_aime_id(&fs::read(&path).unwrap()).is_some());
+
+        // 缺失文件按 generate 决定是否创建
+        let missing = dir.join("missing_aime.txt");
+        assert_eq!(read_or_generate_id(&missing, CardKind::Aime, false), None);
+        assert!(!missing.exists());
+        assert!(read_or_generate_id(&missing, CardKind::Aime, true).is_some());
+        assert!(missing.exists());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

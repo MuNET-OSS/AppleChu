@@ -106,8 +106,9 @@ pub fn pick_file(
 }
 
 pub fn read_aime_card(path: &Path) -> String {
-    fs::read_to_string(path)
-        .map(|text| text.trim().to_owned())
+    fs::read(path)
+        .ok()
+        .and_then(|bytes| applechu_config::find_aime_card(&bytes).map(|card| card.text))
         .unwrap_or_default()
 }
 
@@ -115,6 +116,11 @@ pub fn write_aime_card(path: &Path, card: &str) -> Result<(), std::io::Error> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)?;
+        }
+    }
+    if let Ok(existing) = fs::read(path) {
+        if let Some(updated) = applechu_config::replace_aime_card(&existing, card) {
+            return fs::write(path, updated);
         }
     }
     fs::write(path, format!("{card}\r\n"))
@@ -845,6 +851,28 @@ mod tests {
 
         let found = scan_local_dlls(&dir);
         assert_eq!(found, vec!["aimeio.dll", "chuniio.dll"]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_and_write_aime_card_preserve_comments_and_backup_lines() {
+        let dir = std::env::temp_dir().join(format!("applechu-gui-card-rw-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("aime.txt");
+
+        let initial =
+            "\u{feff}# 备注\r\n01234567890123456789 # 主卡\r\n98765432109876543210 # 副卡\r\n";
+        fs::write(&path, initial).unwrap();
+        assert_eq!(read_aime_card(&path), "01234567890123456789");
+
+        write_aime_card(&path, "11112222333344445555").unwrap();
+        let after = fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            after,
+            "\u{feff}# 备注\r\n11112222333344445555 # 主卡\r\n98765432109876543210 # 副卡\r\n"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
