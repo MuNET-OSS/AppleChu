@@ -1,6 +1,7 @@
 //! AppleChu v2 配置单一真相源：强类型定义、解析校验、自动推导、规范化渲染与 v1 迁移。
 
 mod build_id;
+mod meta;
 mod migrate;
 mod render;
 mod schema;
@@ -24,6 +25,10 @@ pub use version::{
     SEMVER_CSTR, VERSION,
 };
 
+pub use meta::{
+    extract_config_meta_from_bytes, CONFIG_META_ARRAY, CONFIG_META_BLOB, CONFIG_META_HEADER_LEN,
+    CONFIG_META_JSON, CONFIG_META_LEN, CONFIG_META_MAGIC, CONFIG_META_VERSION,
+};
 pub use migrate::migrate_v1_to_v2;
 pub use render::{render_example_toml, render_full_toml, render_initial_toml, render_user_toml};
 pub use schema::{

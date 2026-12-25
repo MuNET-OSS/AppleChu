@@ -10,3 +10,7 @@ path = "src/bin/gen_config.rs"
 
 [dependencies]
 toml.workspace = true
+
+[build-dependencies]
+quote = "1"
+syn = { version = "2", features = ["full"] }

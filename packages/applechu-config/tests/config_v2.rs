@@ -1,9 +1,9 @@
 use applechu_config::{
-    compare_build_ids, extract_build_id_from_bytes, is_valid_keychip, parse_build_id,
-    render_example_toml, render_full_toml, render_initial_toml, verify_dll_consistency,
-    verify_dll_consistency_with_embedded, AimeMode, CabinetMode, ControllerMode, DiagnosticLevel,
-    DllStatus, DllVersionRelation, LoadedConfig, ParsedBuildId, VirtualKey, BUILD_ID,
-    BUILD_MARKER_BYTES,
+    compare_build_ids, extract_build_id_from_bytes, extract_config_meta_from_bytes,
+    is_valid_keychip, parse_build_id, render_example_toml, render_full_toml, render_initial_toml,
+    verify_dll_consistency, verify_dll_consistency_with_embedded, AimeMode, CabinetMode,
+    ControllerMode, DiagnosticLevel, DllStatus, DllVersionRelation, LoadedConfig, ParsedBuildId,
+    VirtualKey, BUILD_ID, BUILD_MARKER_BYTES, CONFIG_META_BLOB, CONFIG_META_JSON,
 };
 
 const TEST_KEYCHIP: &str = "A69E-01A88888888";
@@ -518,4 +518,77 @@ fn validate_preserves_parse_errors_and_ascii_symbols_and_merges_unknown_sections
     let rendered = merged.to_toml();
     assert!(rendered.contains("#~ NewKey = 1"));
     assert!(rendered.contains("#~ OldKey = 2"));
+}
+
+#[test]
+fn config_meta_blob_roundtrips_and_covers_all_full_toml_keys() {
+    let mut fake_pe = vec![0u8; 96];
+    fake_pe.extend_from_slice(CONFIG_META_BLOB);
+    fake_pe.extend_from_slice(&[0u8; 64]);
+
+    let extracted = extract_config_meta_from_bytes(&fake_pe).expect("应能从字节中提取元数据");
+    assert_eq!(extracted, CONFIG_META_JSON.replace("\r\n", "\n"));
+    assert_eq!(extract_config_meta_from_bytes(b"no meta here"), None);
+
+    let mut corrupted = fake_pe.clone();
+    let last_payload_idx = 96 + CONFIG_META_BLOB.len() - 1;
+    corrupted[last_payload_idx] ^= 0xFF;
+    assert_eq!(extract_config_meta_from_bytes(&corrupted), None);
+
+    let full = render_full_toml();
+    for raw_line in full.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with("##") {
+            continue;
+        }
+        if let Some(sec) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            let needle = format!("\"id\": \"{sec}\"");
+            assert!(
+                extracted.contains(&needle),
+                "config_meta.json 缺少 section: {sec}"
+            );
+            continue;
+        }
+        let body = line.strip_prefix('#').unwrap_or(line).trim();
+        if let Some((key, _)) = body.split_once('=') {
+            let key = key.trim();
+            if key == "ConfigVersion" {
+                continue;
+            }
+            let needle = format!("\"key\": \"{key}\"");
+            assert!(
+                extracted.contains(&needle),
+                "config_meta.json 缺少配置项: {key}"
+            );
+        }
+    }
+
+    for expected in [
+        "\"id\": \"server\"",
+        "\"id\": \"cabinet\"",
+        "\"id\": \"input\"",
+        "\"id\": \"display\"",
+        "\"id\": \"audio\"",
+        "\"id\": \"gameplay\"",
+        "\"id\": \"unlocker\"",
+        "\"id\": \"debug\"",
+        "\"id\": \"advanced\"",
+        "\"id\": \"do_not_disable\"",
+        "\"Advanced.Io4\"",
+        "\"Advanced.LedOutput\"",
+        "\"Advanced.MapSelectTimer\"",
+        "\"Advanced.CourseSelectTimer\"",
+        "\"zh\": \"服务器地址\"",
+        "\"zh\": \"读卡器\"",
+        "\"zh\": \"控制器\"",
+        "\"zh\": \"硬件仿真覆盖\"",
+        "\"zh\": \"选单计时器覆盖\"",
+        "\"derivedRule\": \"sp_and_controller_not_native\"",
+        "\"derivedRule\": \"led15093_or_slider\"",
+    ] {
+        assert!(
+            extracted.contains(expected),
+            "自动提取的元数据缺少预期项: {expected}"
+        );
+    }
 }
