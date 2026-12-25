@@ -862,7 +862,8 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("aime.txt");
 
-        let initial = "\u{feff}# 备注\r\n01234567890123456789 # 主卡\r\n98765432109876543210 # 副卡\r\n";
+        let initial =
+            "\u{feff}# 备注\r\n01234567890123456789 # 主卡\r\n98765432109876543210 # 副卡\r\n";
         fs::write(&path, initial).unwrap();
         assert_eq!(read_aime_card(&path), "01234567890123456789");
 

@@ -117,8 +117,9 @@ impl AimeReader {
             return iohook::S_OK;
         }
 
-        self.aime_id = read_or_generate_id(&self.config.aime_path, CardKind::Aime, self.config.aime_gen)
-            .and_then(|bytes| bytes.try_into().ok());
+        self.aime_id =
+            read_or_generate_id(&self.config.aime_path, CardKind::Aime, self.config.aime_gen)
+                .and_then(|bytes| bytes.try_into().ok());
         if self.aime_id.is_none() {
             self.felica_id = read_or_generate_id(
                 &self.config.felica_path,
@@ -607,10 +608,16 @@ mod tests {
         let path = dir.join("aime.txt");
 
         // 多行文件取第一条有效卡号，跳过注释与备用卡号
-        fs::write(&path, "# 主卡\r\n01234567890123456789\r\n98765432109876543210\r\n").unwrap();
+        fs::write(
+            &path,
+            "# 主卡\r\n01234567890123456789\r\n98765432109876543210\r\n",
+        )
+        .unwrap();
         assert_eq!(
             read_or_generate_id(&path, CardKind::Aime, true),
-            Some(vec![0x01, 0x23, 0x45, 0x67, 0x89, 0x01, 0x23, 0x45, 0x67, 0x89])
+            Some(vec![
+                0x01, 0x23, 0x45, 0x67, 0x89, 0x01, 0x23, 0x45, 0x67, 0x89
+            ])
         );
 
         // 非空但无有效卡号（如全部注释）时不覆盖原文件

@@ -49,8 +49,7 @@ pub fn parse_felica_id(bytes: &[u8]) -> Option<[u8; 8]> {
 /// 原地替换文件中的第一条有效 Aime 卡号，保留 BOM、行尾、注释、非 UTF-8 字节及其他备用卡号行。
 pub fn replace_aime_card(existing: &[u8], new_card: &str) -> Option<Vec<u8>> {
     let card = find_aime_card(existing)?;
-    let mut out =
-        Vec::with_capacity(existing.len() - card.span.len() + new_card.len());
+    let mut out = Vec::with_capacity(existing.len() - card.span.len() + new_card.len());
     out.extend_from_slice(&existing[..card.span.start]);
     out.extend_from_slice(new_card.as_bytes());
     out.extend_from_slice(&existing[card.span.end..]);
@@ -227,9 +226,7 @@ mod tests {
 
     #[test]
     fn supports_full_line_and_inline_comments() {
-        let input = format!(
-            "# {CARD1}\n// 主卡注释\n; {CARD1}\n-- {CARD1}\n   {CARD2}#紧贴注释\n"
-        );
+        let input = format!("# {CARD1}\n// 主卡注释\n; {CARD1}\n-- {CARD1}\n   {CARD2}#紧贴注释\n");
         assert_eq!(find_aime_card(input.as_bytes()).unwrap().text, CARD2);
 
         for marker in ["#", "//", ";", "--"] {
