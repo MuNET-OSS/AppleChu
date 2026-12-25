@@ -1,15 +1,30 @@
+use std::collections::{HashMap, VecDeque};
 use std::ffi::{c_char, c_void, CStr};
 use std::ptr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use crate::iohook::hook_table::{hook_table_apply, null_module, HookSymbol};
-use crate::platform::winapi;
-use windows_sys::Win32::Foundation::HMODULE;
+use crate::platform::{vfs, winapi};
+use windows_sys::Win32::Foundation::{SetLastError, ERROR_NO_MORE_FILES, FILETIME, HMODULE};
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_ATTRIBUTE_DIRECTORY, WIN32_FIND_DATAA, WIN32_FIND_DATAW,
+};
 
 const INVALID_FILE_ATTRIBUTES: u32 = u32::MAX;
 const INVALID_HANDLE_VALUE: usize = usize::MAX;
 const KERNEL32_DLL: &str = "kernel32.dll";
 const SHLWAPI_DLL: &str = "shlwapi.dll";
+// 虚拟目录项固定时间戳，避免调用方把零时间戳视为无效目录
+const VIRTUAL_DIR_FILETIME: FILETIME = FILETIME {
+    dwLowDateTime: 0xD53E_8000,
+    dwHighDateTime: 0x01DB_5D00,
+};
+
+struct VirtualFindState {
+    is_synthetic: bool,
+    pending: VecDeque<String>,
+}
 
 type PathTransform = fn(&str) -> Option<String>;
 
@@ -27,6 +42,9 @@ type FindFirstFileExAFn =
     unsafe extern "system" fn(*const c_char, u32, *mut c_void, u32, *mut c_void, u32) -> usize;
 type FindFirstFileExWFn =
     unsafe extern "system" fn(*const u16, u32, *mut c_void, u32, *mut c_void, u32) -> usize;
+type FindNextFileAFn = unsafe extern "system" fn(usize, *mut c_void) -> i32;
+type FindNextFileWFn = unsafe extern "system" fn(usize, *mut c_void) -> i32;
+type FindCloseFn = unsafe extern "system" fn(usize) -> i32;
 type PathFileExistsAFn = unsafe extern "system" fn(*const c_char) -> i32;
 type PathFileExistsWFn = unsafe extern "system" fn(*const u16) -> i32;
 type CreateDirectoryAFn = unsafe extern "system" fn(*const c_char, *const c_void) -> i32;
@@ -93,6 +111,9 @@ type GetPrivateProfileSectionWFn =
 
 static CALLBACKS: Mutex<Vec<PathTransform>> = Mutex::new(Vec::new());
 static INIT_LOCK: Mutex<bool> = Mutex::new(false);
+static VIRTUAL_FIND_STATES: once_cell::sync::Lazy<Mutex<HashMap<usize, VirtualFindState>>> =
+    once_cell::sync::Lazy::new(|| Mutex::new(HashMap::new()));
+static SYNTHETIC_FIND_SEQ: AtomicUsize = AtomicUsize::new(0);
 
 static mut NEXT_CREATE_FILE_A: *const () = ptr::null();
 static mut NEXT_CREATE_FILE_W: *const () = ptr::null();
@@ -104,6 +125,9 @@ static mut NEXT_FIND_FIRST_FILE_A: *const () = ptr::null();
 static mut NEXT_FIND_FIRST_FILE_W: *const () = ptr::null();
 static mut NEXT_FIND_FIRST_FILE_EX_A: *const () = ptr::null();
 static mut NEXT_FIND_FIRST_FILE_EX_W: *const () = ptr::null();
+static mut NEXT_FIND_NEXT_FILE_A: *const () = ptr::null();
+static mut NEXT_FIND_NEXT_FILE_W: *const () = ptr::null();
+static mut NEXT_FIND_CLOSE: *const () = ptr::null();
 static mut NEXT_PATH_FILE_EXISTS_A: *const () = ptr::null();
 static mut NEXT_PATH_FILE_EXISTS_W: *const () = ptr::null();
 static mut NEXT_CREATE_DIRECTORY_A: *const () = ptr::null();
@@ -169,7 +193,7 @@ pub unsafe fn apply_hooks(module: HMODULE) -> usize {
     patched
 }
 
-unsafe fn kernel_symbols() -> [HookSymbol; 33] {
+unsafe fn kernel_symbols() -> [HookSymbol; 36] {
     [
         HookSymbol {
             name: "CreateFileA",
@@ -220,6 +244,21 @@ unsafe fn kernel_symbols() -> [HookSymbol; 33] {
             name: "FindFirstFileExW",
             patch: hooked_find_first_file_ex_w as *const (),
             original: ptr::addr_of_mut!(NEXT_FIND_FIRST_FILE_EX_W),
+        },
+        HookSymbol {
+            name: "FindNextFileA",
+            patch: hooked_find_next_file_a as *const (),
+            original: ptr::addr_of_mut!(NEXT_FIND_NEXT_FILE_A),
+        },
+        HookSymbol {
+            name: "FindNextFileW",
+            patch: hooked_find_next_file_w as *const (),
+            original: ptr::addr_of_mut!(NEXT_FIND_NEXT_FILE_W),
+        },
+        HookSymbol {
+            name: "FindClose",
+            patch: hooked_find_close as *const (),
+            original: ptr::addr_of_mut!(NEXT_FIND_CLOSE),
         },
         HookSymbol {
             name: "CreateDirectoryA",
@@ -486,22 +525,46 @@ unsafe extern "system" fn hooked_find_first_file_a(
     let Some(next) = cast_next::<FindFirstFileAFn>(NEXT_FIND_FIRST_FILE_A) else {
         return INVALID_HANDLE_VALUE;
     };
-    if let Some(transformed) = transform_path_a(path) {
-        let path = winapi::to_cstring_lossy(&transformed);
-        return next(path.as_ptr(), data);
+    let orig = winapi::cstr_to_string(path);
+    let virtual_match = orig.as_deref().and_then(vfs::option_root_virtual_matches);
+    if let Some((packs, true)) = virtual_match {
+        return start_synthetic_find_a(packs, data);
     }
-    next(path, data)
+
+    let handle = if let Some(transformed) = orig.as_deref().and_then(transform_path) {
+        let path = winapi::to_cstring_lossy(&transformed);
+        next(path.as_ptr(), data)
+    } else {
+        next(path, data)
+    };
+
+    if let Some((packs, false)) = virtual_match {
+        return attach_virtual_find_a(handle, packs, data);
+    }
+    handle
 }
 
 unsafe extern "system" fn hooked_find_first_file_w(path: *const u16, data: *mut c_void) -> usize {
     let Some(next) = cast_next::<FindFirstFileWFn>(NEXT_FIND_FIRST_FILE_W) else {
         return INVALID_HANDLE_VALUE;
     };
-    if let Some(transformed) = transform_path_w(path) {
-        let path = winapi::string_to_wide(&transformed);
-        return next(path.as_ptr(), data);
+    let orig = winapi::wide_to_string(path);
+    let virtual_match = orig.as_deref().and_then(vfs::option_root_virtual_matches);
+    if let Some((packs, true)) = virtual_match {
+        return start_synthetic_find_w(packs, data);
     }
-    next(path, data)
+
+    let handle = if let Some(transformed) = orig.as_deref().and_then(transform_path) {
+        let path = winapi::string_to_wide(&transformed);
+        next(path.as_ptr(), data)
+    } else {
+        next(path, data)
+    };
+
+    if let Some((packs, false)) = virtual_match {
+        return attach_virtual_find_w(handle, packs, data);
+    }
+    handle
 }
 
 unsafe extern "system" fn hooked_find_first_file_ex_a(
@@ -515,11 +578,23 @@ unsafe extern "system" fn hooked_find_first_file_ex_a(
     let Some(next) = cast_next::<FindFirstFileExAFn>(NEXT_FIND_FIRST_FILE_EX_A) else {
         return INVALID_HANDLE_VALUE;
     };
-    if let Some(transformed) = transform_path_a(path) {
-        let path = winapi::to_cstring_lossy(&transformed);
-        return next(path.as_ptr(), info_level, found, search_op, filter, flags);
+    let orig = winapi::cstr_to_string(path);
+    let virtual_match = orig.as_deref().and_then(vfs::option_root_virtual_matches);
+    if let Some((packs, true)) = virtual_match {
+        return start_synthetic_find_a(packs, found);
     }
-    next(path, info_level, found, search_op, filter, flags)
+
+    let handle = if let Some(transformed) = orig.as_deref().and_then(transform_path) {
+        let path = winapi::to_cstring_lossy(&transformed);
+        next(path.as_ptr(), info_level, found, search_op, filter, flags)
+    } else {
+        next(path, info_level, found, search_op, filter, flags)
+    };
+
+    if let Some((packs, false)) = virtual_match {
+        return attach_virtual_find_a(handle, packs, found);
+    }
+    handle
 }
 
 unsafe extern "system" fn hooked_find_first_file_ex_w(
@@ -533,11 +608,299 @@ unsafe extern "system" fn hooked_find_first_file_ex_w(
     let Some(next) = cast_next::<FindFirstFileExWFn>(NEXT_FIND_FIRST_FILE_EX_W) else {
         return INVALID_HANDLE_VALUE;
     };
-    if let Some(transformed) = transform_path_w(path) {
-        let path = winapi::string_to_wide(&transformed);
-        return next(path.as_ptr(), info_level, found, search_op, filter, flags);
+    let orig = winapi::wide_to_string(path);
+    let virtual_match = orig.as_deref().and_then(vfs::option_root_virtual_matches);
+    if let Some((packs, true)) = virtual_match {
+        return start_synthetic_find_w(packs, found);
     }
-    next(path, info_level, found, search_op, filter, flags)
+
+    let handle = if let Some(transformed) = orig.as_deref().and_then(transform_path) {
+        let path = winapi::string_to_wide(&transformed);
+        next(path.as_ptr(), info_level, found, search_op, filter, flags)
+    } else {
+        next(path, info_level, found, search_op, filter, flags)
+    };
+
+    if let Some((packs, false)) = virtual_match {
+        return attach_virtual_find_w(handle, packs, found);
+    }
+    handle
+}
+
+unsafe extern "system" fn hooked_find_next_file_a(handle: usize, data: *mut c_void) -> i32 {
+    let Some(next) = cast_next::<FindNextFileAFn>(NEXT_FIND_NEXT_FILE_A) else {
+        return 0;
+    };
+    if !vfs::has_virtual_option_packs() {
+        return next(handle, data);
+    }
+
+    if let Some(is_synthetic) = lookup_virtual_find_synthetic(handle) {
+        if is_synthetic {
+            return yield_virtual_find_a(handle, data);
+        }
+        let result = next(handle, data);
+        if result != 0 {
+            if let Some(real_name) = read_find_name_a(data) {
+                remove_pending_virtual(handle, &real_name);
+            }
+            return result;
+        }
+        return yield_virtual_find_a(handle, data);
+    }
+    next(handle, data)
+}
+
+unsafe extern "system" fn hooked_find_next_file_w(handle: usize, data: *mut c_void) -> i32 {
+    let Some(next) = cast_next::<FindNextFileWFn>(NEXT_FIND_NEXT_FILE_W) else {
+        return 0;
+    };
+    if !vfs::has_virtual_option_packs() {
+        return next(handle, data);
+    }
+
+    if let Some(is_synthetic) = lookup_virtual_find_synthetic(handle) {
+        if is_synthetic {
+            return yield_virtual_find_w(handle, data);
+        }
+        let result = next(handle, data);
+        if result != 0 {
+            if let Some(real_name) = read_find_name_w(data) {
+                remove_pending_virtual(handle, &real_name);
+            }
+            return result;
+        }
+        return yield_virtual_find_w(handle, data);
+    }
+    next(handle, data)
+}
+
+unsafe extern "system" fn hooked_find_close(handle: usize) -> i32 {
+    if vfs::has_virtual_option_packs() {
+        let is_synthetic = VIRTUAL_FIND_STATES
+            .lock()
+            .ok()
+            .and_then(|mut states| states.remove(&handle))
+            .is_some_and(|state| state.is_synthetic);
+        if is_synthetic {
+            return 1;
+        }
+    }
+    let Some(next) = cast_next::<FindCloseFn>(NEXT_FIND_CLOSE) else {
+        return 0;
+    };
+    next(handle)
+}
+
+fn allocate_synthetic_find_handle() -> usize {
+    // 落在 Windows 顶端 64KB 保留保护区且为奇数，不会与真实堆句柄或 INVALID_HANDLE_VALUE 冲突
+    let seq = SYNTHETIC_FIND_SEQ.fetch_add(1, Ordering::Relaxed) % 0x7FFF;
+    0xFFFF_0001usize | (seq << 1)
+}
+
+unsafe fn start_synthetic_find_a(packs: Vec<String>, data: *mut c_void) -> usize {
+    let mut pending: VecDeque<String> = packs.into();
+    let Some(first) = pending.pop_front() else {
+        return INVALID_HANDLE_VALUE;
+    };
+    write_virtual_dir_data_a(data, &first);
+    let handle = allocate_synthetic_find_handle();
+    if let Ok(mut states) = VIRTUAL_FIND_STATES.lock() {
+        states.insert(
+            handle,
+            VirtualFindState {
+                is_synthetic: true,
+                pending,
+            },
+        );
+    }
+    SetLastError(0);
+    handle
+}
+
+unsafe fn start_synthetic_find_w(packs: Vec<String>, data: *mut c_void) -> usize {
+    let mut pending: VecDeque<String> = packs.into();
+    let Some(first) = pending.pop_front() else {
+        return INVALID_HANDLE_VALUE;
+    };
+    write_virtual_dir_data_w(data, &first);
+    let handle = allocate_synthetic_find_handle();
+    if let Ok(mut states) = VIRTUAL_FIND_STATES.lock() {
+        states.insert(
+            handle,
+            VirtualFindState {
+                is_synthetic: true,
+                pending,
+            },
+        );
+    }
+    SetLastError(0);
+    handle
+}
+
+unsafe fn attach_virtual_find_a(handle: usize, packs: Vec<String>, data: *mut c_void) -> usize {
+    if handle == INVALID_HANDLE_VALUE {
+        return start_synthetic_find_a(packs, data);
+    }
+    let mut pending: VecDeque<String> = packs.into();
+    if let Some(real_name) = read_find_name_a(data) {
+        pending.retain(|item| !item.eq_ignore_ascii_case(&real_name));
+    }
+    if !pending.is_empty() {
+        if let Ok(mut states) = VIRTUAL_FIND_STATES.lock() {
+            states.insert(
+                handle,
+                VirtualFindState {
+                    is_synthetic: false,
+                    pending,
+                },
+            );
+        }
+    }
+    handle
+}
+
+unsafe fn attach_virtual_find_w(handle: usize, packs: Vec<String>, data: *mut c_void) -> usize {
+    if handle == INVALID_HANDLE_VALUE {
+        return start_synthetic_find_w(packs, data);
+    }
+    let mut pending: VecDeque<String> = packs.into();
+    if let Some(real_name) = read_find_name_w(data) {
+        pending.retain(|item| !item.eq_ignore_ascii_case(&real_name));
+    }
+    if !pending.is_empty() {
+        if let Ok(mut states) = VIRTUAL_FIND_STATES.lock() {
+            states.insert(
+                handle,
+                VirtualFindState {
+                    is_synthetic: false,
+                    pending,
+                },
+            );
+        }
+    }
+    handle
+}
+
+fn lookup_virtual_find_synthetic(handle: usize) -> Option<bool> {
+    VIRTUAL_FIND_STATES
+        .lock()
+        .ok()?
+        .get(&handle)
+        .map(|state| state.is_synthetic)
+}
+
+fn remove_pending_virtual(handle: usize, real_name: &str) {
+    if let Ok(mut states) = VIRTUAL_FIND_STATES.lock() {
+        if let Some(state) = states.get_mut(&handle) {
+            state
+                .pending
+                .retain(|item| !item.eq_ignore_ascii_case(real_name));
+        }
+    }
+}
+
+fn pop_pending_virtual(handle: usize) -> Option<String> {
+    VIRTUAL_FIND_STATES
+        .lock()
+        .ok()?
+        .get_mut(&handle)?
+        .pending
+        .pop_front()
+}
+
+unsafe fn yield_virtual_find_a(handle: usize, data: *mut c_void) -> i32 {
+    if let Some(name) = pop_pending_virtual(handle) {
+        write_virtual_dir_data_a(data, &name);
+        SetLastError(0);
+        return 1;
+    }
+    SetLastError(ERROR_NO_MORE_FILES);
+    0
+}
+
+unsafe fn yield_virtual_find_w(handle: usize, data: *mut c_void) -> i32 {
+    if let Some(name) = pop_pending_virtual(handle) {
+        write_virtual_dir_data_w(data, &name);
+        SetLastError(0);
+        return 1;
+    }
+    SetLastError(ERROR_NO_MORE_FILES);
+    0
+}
+
+unsafe fn write_virtual_dir_data_a(data: *mut c_void, name: &str) {
+    if data.is_null() {
+        return;
+    }
+    let out = data.cast::<WIN32_FIND_DATAA>();
+    ptr::write_bytes(out, 0, 1);
+    let record = &mut *out;
+    record.dwFileAttributes = FILE_ATTRIBUTE_DIRECTORY;
+    record.ftCreationTime = VIRTUAL_DIR_FILETIME;
+    record.ftLastAccessTime = VIRTUAL_DIR_FILETIME;
+    record.ftLastWriteTime = VIRTUAL_DIR_FILETIME;
+
+    let bytes = name.as_bytes();
+    let max_len = record.cFileName.len().saturating_sub(1);
+    let copy_len = bytes.len().min(max_len);
+    for (dst, src) in record.cFileName[..copy_len]
+        .iter_mut()
+        .zip(&bytes[..copy_len])
+    {
+        *dst = *src as i8;
+    }
+    record.cFileName[copy_len] = 0;
+
+    if bytes.len() <= 12 {
+        for (dst, src) in record.cAlternateFileName[..bytes.len()]
+            .iter_mut()
+            .zip(bytes)
+        {
+            *dst = *src as i8;
+        }
+        record.cAlternateFileName[bytes.len()] = 0;
+    }
+}
+
+unsafe fn write_virtual_dir_data_w(data: *mut c_void, name: &str) {
+    if data.is_null() {
+        return;
+    }
+    let out = data.cast::<WIN32_FIND_DATAW>();
+    ptr::write_bytes(out, 0, 1);
+    let record = &mut *out;
+    record.dwFileAttributes = FILE_ATTRIBUTE_DIRECTORY;
+    record.ftCreationTime = VIRTUAL_DIR_FILETIME;
+    record.ftLastAccessTime = VIRTUAL_DIR_FILETIME;
+    record.ftLastWriteTime = VIRTUAL_DIR_FILETIME;
+
+    let wide: Vec<u16> = name.encode_utf16().collect();
+    let max_len = record.cFileName.len().saturating_sub(1);
+    let copy_len = wide.len().min(max_len);
+    record.cFileName[..copy_len].copy_from_slice(&wide[..copy_len]);
+    record.cFileName[copy_len] = 0;
+
+    if wide.len() <= 12 {
+        record.cAlternateFileName[..wide.len()].copy_from_slice(&wide);
+        record.cAlternateFileName[wide.len()] = 0;
+    }
+}
+
+unsafe fn read_find_name_a(data: *const c_void) -> Option<String> {
+    if data.is_null() {
+        return None;
+    }
+    let record = &*data.cast::<WIN32_FIND_DATAA>();
+    winapi::cstr_to_string(record.cFileName.as_ptr().cast())
+}
+
+unsafe fn read_find_name_w(data: *const c_void) -> Option<String> {
+    if data.is_null() {
+        return None;
+    }
+    let record = &*data.cast::<WIN32_FIND_DATAW>();
+    winapi::wide_to_string(record.cFileName.as_ptr())
 }
 
 unsafe extern "system" fn hooked_path_file_exists_a(path: *const c_char) -> i32 {

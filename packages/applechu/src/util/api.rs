@@ -296,6 +296,15 @@ impl Api {
             .is_some_and(|func| unsafe { func(fps) == 0 })
     }
 
+    pub fn register_service(&self, name: &str, ptr: *mut c_void) -> bool {
+        let Ok(name) = CString::new(name) else {
+            return false;
+        };
+        self.raw()
+            .and_then(|api| api.register_service)
+            .is_some_and(|func| unsafe { func(name.as_ptr(), ptr) == 0 })
+    }
+
     pub fn game_base(&self) -> usize {
         self.info.game_base
     }
