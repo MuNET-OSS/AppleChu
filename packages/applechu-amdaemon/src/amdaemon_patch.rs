@@ -61,7 +61,9 @@ pub(crate) fn apply_pre_tls() {
     if should_treat_banapass_as_aime(config) {
         apply_mifare_banapass_as_aime(&api);
     }
-    apply_dns_lan_fast_pass(&api);
+    if config.advanced.skip_dns_lan_dwell {
+        apply_dns_lan_fast_pass(&api);
+    }
 }
 
 fn should_treat_banapass_as_aime(config: &Config) -> bool {

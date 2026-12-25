@@ -1462,6 +1462,9 @@ impl ConfigEditor {
             changed |= ui.checkbox(&mut a.bypass_1080p, "绕过 1080P").changed();
             changed |= ui.checkbox(&mut a.bypass_120hz, "绕过 120Hz").changed();
             changed |= ui.checkbox(&mut a.bypass_appuser, "绕过 AppUser").changed();
+            changed |= ui
+                .checkbox(&mut a.skip_dns_lan_dwell, "跳过 DNS(LAN) 20 秒等待")
+                .changed();
         });
         section_card(ui, None, |ui| {
             changed |= ui.checkbox(&mut a.vfs, "VFS").changed();
@@ -1642,6 +1645,10 @@ impl ConfigEditor {
         exp.set(
             "Advanced.BypassAppUser",
             cfg.advanced.bypass_appuser != def.advanced.bypass_appuser,
+        );
+        exp.set(
+            "Advanced.SkipDnsLanDwell",
+            cfg.advanced.skip_dns_lan_dwell != def.advanced.skip_dns_lan_dwell,
         );
         exp.set("Advanced.Vfs", cfg.advanced.vfs != def.advanced.vfs);
         exp.set("Advanced.Pcbid", cfg.advanced.pcbid != def.advanced.pcbid);

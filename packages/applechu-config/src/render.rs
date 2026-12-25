@@ -300,6 +300,12 @@ fn render(cfg: &Config, mode: Mode<'_>) -> String {
     w.bool("Advanced", "Bypass1080p", cfg.advanced.bypass_1080p, "");
     w.bool("Advanced", "Bypass120hz", cfg.advanced.bypass_120hz, "");
     w.bool("Advanced", "BypassAppUser", cfg.advanced.bypass_appuser, "");
+    w.bool(
+        "Advanced",
+        "SkipDnsLanDwell",
+        cfg.advanced.skip_dns_lan_dwell,
+        "跳过 AMDaemon DNS(LAN) 20 秒等待",
+    );
     w.comment("平台兼容模拟（默认开启；真机/segaboot 环境按需关闭）");
     w.bool("Advanced", "Vfs", cfg.advanced.vfs, "");
     w.bool("Advanced", "Pcbid", cfg.advanced.pcbid, "");
