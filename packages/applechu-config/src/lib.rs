@@ -1,6 +1,7 @@
 //! AppleChu v2 配置单一真相源：强类型定义、解析校验、自动推导、规范化渲染与 v1 迁移。
 
 mod build_id;
+mod card;
 mod migrate;
 mod render;
 mod schema;
@@ -24,6 +25,10 @@ pub use version::{
     SEMVER_CSTR, VERSION,
 };
 
+pub use card::{
+    find_aime_card, find_felica_card, is_blank_card_file, parse_aime_id, parse_felica_id,
+    replace_aime_card, ParsedCard,
+};
 pub use migrate::migrate_v1_to_v2;
 pub use render::{render_example_toml, render_full_toml, render_initial_toml, render_user_toml};
 pub use schema::{
