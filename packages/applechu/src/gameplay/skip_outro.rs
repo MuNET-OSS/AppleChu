@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
 use crate::util::api::Api;
+use crate::util::pattern;
 
 const PENDING_STATE_OFFSET: usize = 0x14;
 
@@ -14,8 +15,7 @@ const BUTTON_ID_SKIP_RIGHT: i32 = 0x12;
 const SKIP_BUTTON_SE_ID: u32 = 0x91;
 
 struct PlayFinishUpdateSpec {
-    pattern: &'static [u8],
-    mask: &'static str,
+    pattern: &'static str,
     play_mgr_slot_off: usize,
     is_tutorial_rel_off: usize,
     bgm_handle_off_disp: usize,
@@ -23,35 +23,30 @@ struct PlayFinishUpdateSpec {
 }
 
 struct PlayFinishEnterSpec {
-    pattern: &'static [u8],
-    mask: &'static str,
+    pattern: &'static str,
     stop_bgm_rel_off: usize,
 }
 
 struct ButtonGetObjectSpec {
-    pattern: &'static [u8],
-    mask: &'static str,
+    pattern: &'static str,
     type_id_slot_off: usize,
     view_mgr_slot_off: usize,
     get_obj_rel_off: usize,
 }
 
 struct ButtonPollSpec {
-    pattern: &'static [u8],
-    mask: &'static str,
+    pattern: &'static str,
     poll_rel_off: usize,
 }
 
 struct ButtonSeAnimSpec {
-    pattern: &'static [u8],
-    mask: &'static str,
+    pattern: &'static str,
     play_se_rel_off: usize,
     anim_rel_off: usize,
 }
 
 struct ButtonShowHideSpec {
-    pattern: &'static [u8],
-    mask: &'static str,
+    pattern: &'static str,
     preset_rel_off: usize,
     show_rel_off: usize,
     hide_rel_off: usize,
@@ -60,27 +55,14 @@ struct ButtonShowHideSpec {
 // 兼容带帧指针 (EBP) 与省略帧指针 (FPO/ESP) 两套编译器代码生成形态
 const PLAY_FINISH_UPDATE_SPECS: &[PlayFinishUpdateSpec] = &[
     PlayFinishUpdateSpec {
-        // 51 57 6A 01 8B F9 E8 ?? ?? ?? ??
-        // 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 84 C0 74 16
-        // 8B 4F 70 E8 ?? ?? ?? ?? 84 C0 75 3F
-        // 8B 4F 70 E8 ?? ?? ?? ?? EB 31
-        // 80 BF ?? ?? ?? ?? 00 75 2C
-        // 8D 44 24 04 C7 44 24 04 00 00 00 00 50 8D 87 ?? ?? ?? ?? 50 E8 ?? ?? ?? ??
-        pattern: &[
-            0x51, 0x57, 0x6A, 0x01, 0x8B, 0xF9, 0xE8, 0, 0, 0, 0, 0x8B, 0x0D, 0, 0, 0, 0, 0xE8, 0,
-            0, 0, 0, 0x84, 0xC0, 0x74, 0x16, 0x8B, 0x4F, 0x70, 0xE8, 0, 0, 0, 0, 0x84, 0xC0, 0x75,
-            0x3F, 0x8B, 0x4F, 0x70, 0xE8, 0, 0, 0, 0, 0xEB, 0x31, 0x80, 0xBF, 0, 0, 0, 0, 0x00,
-            0x75, 0x2C, 0x8D, 0x44, 0x24, 0x04, 0xC7, 0x44, 0x24, 0x04, 0x00, 0x00, 0x00, 0x00,
-            0x50, 0x8D, 0x87, 0, 0, 0, 0, 0x50, 0xE8, 0, 0, 0, 0,
-        ],
-        mask: concat!(
-            "xxxxxxx????",
-            "xx????x????xxxx",
-            "xxxx????xxxx",
-            "xxxx????xx",
-            "xx????xxx",
-            "xxxxxxxxxxxxx",
-            "xx????xx????",
+        pattern: concat!(
+            "51 57 6A 01 8B F9 E8 ?? ?? ?? ?? ",
+            "8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 84 C0 74 16 ",
+            "8B 4F 70 E8 ?? ?? ?? ?? 84 C0 75 3F ",
+            "8B 4F 70 E8 ?? ?? ?? ?? EB 31 ",
+            "80 BF ?? ?? ?? ?? 00 75 2C ",
+            "8D 44 24 04 C7 44 24 04 00 00 00 00 50 ",
+            "8D 87 ?? ?? ?? ?? 50 E8 ?? ?? ?? ??",
         ),
         play_mgr_slot_off: 13,
         is_tutorial_rel_off: 18,
@@ -88,21 +70,14 @@ const PLAY_FINISH_UPDATE_SPECS: &[PlayFinishUpdateSpec] = &[
         is_bgm_playing_rel_off: 78,
     },
     PlayFinishUpdateSpec {
-        // 8D 44 24 04 50 8D 87 ?? ?? ?? ?? 50 C7 44 24 0C 00 00 00 00 E8 ?? ?? ?? ??
-        pattern: &[
-            0x51, 0x57, 0x6A, 0x01, 0x8B, 0xF9, 0xE8, 0, 0, 0, 0, 0x8B, 0x0D, 0, 0, 0, 0, 0xE8, 0,
-            0, 0, 0, 0x84, 0xC0, 0x74, 0x16, 0x8B, 0x4F, 0x70, 0xE8, 0, 0, 0, 0, 0x84, 0xC0, 0x75,
-            0x3F, 0x8B, 0x4F, 0x70, 0xE8, 0, 0, 0, 0, 0xEB, 0x31, 0x80, 0xBF, 0, 0, 0, 0, 0x00,
-            0x75, 0x2C, 0x8D, 0x44, 0x24, 0x04, 0x50, 0x8D, 0x87, 0, 0, 0, 0, 0x50, 0xC7, 0x44,
-            0x24, 0x0C, 0x00, 0x00, 0x00, 0x00, 0xE8, 0, 0, 0, 0,
-        ],
-        mask: concat!(
-            "xxxxxxx????",
-            "xx????x????xxxx",
-            "xxxx????xxxx",
-            "xxxx????xx",
-            "xx????xxx",
-            "xxxxxxx????xxxxxxxxxx????",
+        pattern: concat!(
+            "51 57 6A 01 8B F9 E8 ?? ?? ?? ?? ",
+            "8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 84 C0 74 16 ",
+            "8B 4F 70 E8 ?? ?? ?? ?? 84 C0 75 3F ",
+            "8B 4F 70 E8 ?? ?? ?? ?? EB 31 ",
+            "80 BF ?? ?? ?? ?? 00 75 2C ",
+            "8D 44 24 04 50 8D 87 ?? ?? ?? ?? 50 ",
+            "C7 44 24 0C 00 00 00 00 E8 ?? ?? ?? ??",
         ),
         play_mgr_slot_off: 13,
         is_tutorial_rel_off: 18,
@@ -113,36 +88,20 @@ const PLAY_FINISH_UPDATE_SPECS: &[PlayFinishUpdateSpec] = &[
 
 const PLAY_FINISH_ENTER_SPECS: &[PlayFinishEnterSpec] = &[
     PlayFinishEnterSpec {
-        // 53 56 57 8B F9 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ??
-        // 8B 4F 6C 8B F0 6A 04 E8 ?? ?? ?? ??
-        // 8A 9F ?? ?? ?? ?? 8B CE E8 ?? ?? ?? ?? 3C 01 75 39 68 ?? ?? ?? ?? E8 ?? ?? ?? ??
-        pattern: &[
-            0x53, 0x56, 0x57, 0x8B, 0xF9, 0x8B, 0x0D, 0, 0, 0, 0, 0xE8, 0, 0, 0, 0, 0x8B, 0x4F,
-            0x6C, 0x8B, 0xF0, 0x6A, 0x04, 0xE8, 0, 0, 0, 0, 0x8A, 0x9F, 0, 0, 0, 0, 0x8B, 0xCE,
-            0xE8, 0, 0, 0, 0, 0x3C, 0x01, 0x75, 0x39, 0x68, 0, 0, 0, 0, 0xE8, 0, 0, 0, 0,
-        ],
-        mask: concat!(
-            "xxxxxxx????x????",
-            "xxxxxxxx????",
-            "xx????xxx????xxxx",
-            "x????x????",
+        pattern: concat!(
+            "53 56 57 8B F9 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? ",
+            "8B 4F 6C 8B F0 6A 04 E8 ?? ?? ?? ?? ",
+            "8A 9F ?? ?? ?? ?? 8B CE E8 ?? ?? ?? ?? 3C 01 75 39 ",
+            "68 ?? ?? ?? ?? E8 ?? ?? ?? ??",
         ),
         stop_bgm_rel_off: 51,
     },
     PlayFinishEnterSpec {
-        // 56 57 8B F9 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ??
-        // 8B 4F 6C 6A 04 8B F0 E8 ?? ?? ?? ??
-        // 8B CE E8 ?? ?? ?? ?? 3C 01 75 17 68 ?? ?? ?? ?? E8 ?? ?? ?? ??
-        pattern: &[
-            0x56, 0x57, 0x8B, 0xF9, 0x8B, 0x0D, 0, 0, 0, 0, 0xE8, 0, 0, 0, 0, 0x8B, 0x4F, 0x6C,
-            0x6A, 0x04, 0x8B, 0xF0, 0xE8, 0, 0, 0, 0, 0x8B, 0xCE, 0xE8, 0, 0, 0, 0, 0x3C, 0x01,
-            0x75, 0x17, 0x68, 0, 0, 0, 0, 0xE8, 0, 0, 0, 0,
-        ],
-        mask: concat!(
-            "xxxxxx????x????",
-            "xxxxxxxx????",
-            "xxx????xxxx",
-            "x????x????",
+        pattern: concat!(
+            "56 57 8B F9 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? ",
+            "8B 4F 6C 6A 04 8B F0 E8 ?? ?? ?? ?? ",
+            "8B CE E8 ?? ?? ?? ?? 3C 01 75 17 ",
+            "68 ?? ?? ?? ?? E8 ?? ?? ?? ??",
         ),
         stop_bgm_rel_off: 44,
     },
@@ -152,21 +111,19 @@ const PLAY_FINISH_ENTER_SPECS: &[PlayFinishEnterSpec] = &[
 //   push [g_buttonObjectTypeId]; mov ecx, [g_viewManager]; call ViewManager::getObject
 const BUTTON_GET_OBJECT_SPECS: &[ButtonGetObjectSpec] = &[
     ButtonGetObjectSpec {
-        pattern: &[
-            0xFF, 0x35, 0, 0, 0, 0, 0x8B, 0x0D, 0, 0, 0, 0, 0xE8, 0, 0, 0, 0, 0x8D, 0x4D, 0xD4,
-            0x89, 0x46, 0x68, 0xC7, 0x45, 0xD4, 0x27, 0x00, 0x00, 0x00,
-        ],
-        mask: "xx????xx????x????xxxxxxxxxxxxx",
+        pattern: concat!(
+            "FF 35 ?? ?? ?? ?? 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? ",
+            "8D 4D D4 89 46 68 C7 45 D4 27 00 00 00",
+        ),
         type_id_slot_off: 2,
         view_mgr_slot_off: 8,
         get_obj_rel_off: 13,
     },
     ButtonGetObjectSpec {
-        pattern: &[
-            0xFF, 0x35, 0, 0, 0, 0, 0x8B, 0x0D, 0, 0, 0, 0, 0xE8, 0, 0, 0, 0, 0x8D, 0x4C, 0x24,
-            0x08, 0x89, 0x46, 0x68, 0xC7, 0x44, 0x24, 0x08, 0x27, 0x00, 0x00, 0x00,
-        ],
-        mask: "xx????xx????x????xxxxxxxxxxxxxxx",
+        pattern: concat!(
+            "FF 35 ?? ?? ?? ?? 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? ",
+            "8D 4C 24 08 89 46 68 C7 44 24 08 27 00 00 00",
+        ),
         type_id_slot_off: 2,
         view_mgr_slot_off: 8,
         get_obj_rel_off: 13,
@@ -176,25 +133,18 @@ const BUTTON_GET_OBJECT_SPECS: &[ButtonGetObjectSpec] = &[
 // PlayMusicTutorialObject 轮询 ButtonObject 触控输入
 const BUTTON_POLL_SPECS: &[ButtonPollSpec] = &[
     ButtonPollSpec {
-        pattern: &[
-            0x8B, 0x4B, 0x68, 0x85, 0xC0, 0x8D, 0x45, 0xDC, 0x50, 0x0F, 0x94, 0x45, 0xF3, 0xE8, 0,
-            0, 0, 0, 0xE8, 0, 0, 0, 0, 0x8B, 0x4D, 0xDC, 0x3B, 0xC8, 0x73, 0x6D, 0x83, 0xF9, 0x12,
-            0x7C, 0x68, 0x83, 0xF9, 0x13, 0x7E, 0x23, 0x83, 0xF9, 0x14, 0x75, 0x5E,
-        ],
-        mask: "xxxxxxxxxxxxxx????x????xxxxxxxxxxxxxxxxxxxxxx",
+        pattern: concat!(
+            "8B 4B 68 85 C0 8D 45 DC 50 0F 94 45 F3 E8 ?? ?? ?? ?? ",
+            "E8 ?? ?? ?? ?? 8B 4D DC 3B C8 73 6D ",
+            "83 F9 12 7C 68 83 F9 13 7E 23 83 F9 14 75 5E",
+        ),
         poll_rel_off: 14,
     },
     ButtonPollSpec {
-        pattern: &[
-            0x8B, 0x4D, 0x68, 0x85, 0xC0, 0x8D, 0x44, 0x24, 0, 0x50, 0x0F, 0x94, 0x44, 0x24, 0,
-            0xE8, 0, 0, 0, 0, 0xE8, 0, 0, 0, 0, 0x8B, 0x4C, 0x24, 0, 0x3B, 0xC8, 0x0F, 0x83, 0, 0,
-            0, 0, 0x83, 0xF9, 0x12, 0x0F, 0x8C, 0, 0, 0, 0, 0x83, 0xF9, 0x13, 0x7E, 0, 0x83, 0xF9,
-            0x14, 0x0F, 0x85, 0, 0, 0, 0,
-        ],
-        mask: concat!(
-            "xxxxxxxx?xxxxx?x????",
-            "x????xxx?xxxx????",
-            "xxxxx????xxxx?xxxxx????",
+        pattern: concat!(
+            "8B 4D 68 85 C0 8D 44 24 ?? 50 0F 94 44 24 ?? E8 ?? ?? ?? ?? ",
+            "E8 ?? ?? ?? ?? 8B 4C 24 ?? 3B C8 0F 83 ?? ?? ?? ?? ",
+            "83 F9 12 0F 8C ?? ?? ?? ?? 83 F9 13 7E ?? 83 F9 14 0F 85 ?? ?? ?? ??",
         ),
         poll_rel_off: 16,
     },
@@ -203,32 +153,21 @@ const BUTTON_POLL_SPECS: &[ButtonPollSpec] = &[
 // PlayMusicTutorialObject 播放按钮音效 (SE 0x91) 与按下动画
 const BUTTON_SE_AND_ANIM_SPECS: &[ButtonSeAnimSpec] = &[
     ButtonSeAnimSpec {
-        pattern: &[
-            0xC7, 0x45, 0xD4, 0x91, 0x00, 0x00, 0x00, 0x8B, 0x00, 0x6A, 0x01, 0x89, 0x45, 0xE8,
-            0x8D, 0x45, 0xD0, 0x6A, 0x00, 0x50, 0x8D, 0x45, 0xD4, 0xC7, 0x45, 0xD0, 0x00, 0x00,
-            0x00, 0x00, 0x50, 0x8D, 0x45, 0xC4, 0x50, 0xE8, 0, 0, 0, 0, 0x83, 0xC4, 0x14, 0x8B,
-            0x45, 0xE8, 0x3B, 0x83, 0, 0, 0, 0, 0x0F, 0x84, 0, 0, 0, 0, 0x8B, 0x4B, 0x68, 0x8D,
-            0x45, 0xDC, 0x6A, 0x01, 0x50, 0xE8, 0, 0, 0, 0,
-        ],
-        mask: concat!(
-            "xxxxxxxxxxxxxxxxxxxxxxx",
-            "xxxxxxxxxxxxx????xxx",
-            "xxxxx????xx????xxxxxxxxxx????",
+        pattern: concat!(
+            "C7 45 D4 91 00 00 00 8B 00 6A 01 89 45 E8 8D 45 D0 6A 00 50 8D 45 D4 ",
+            "C7 45 D0 00 00 00 00 50 8D 45 C4 50 E8 ?? ?? ?? ?? 83 C4 14 ",
+            "8B 45 E8 3B 83 ?? ?? ?? ?? 0F 84 ?? ?? ?? ?? ",
+            "8B 4B 68 8D 45 DC 6A 01 50 E8 ?? ?? ?? ??",
         ),
         play_se_rel_off: 36,
         anim_rel_off: 68,
     },
     ButtonSeAnimSpec {
-        pattern: &[
-            0xC7, 0x44, 0x24, 0, 0x00, 0x00, 0x00, 0x00, 0xC7, 0x44, 0x24, 0, 0x91, 0x00, 0x00,
-            0x00, 0x8D, 0x44, 0x24, 0, 0x50, 0xE8, 0, 0, 0, 0, 0x83, 0xC4, 0x14, 0x8B, 0x44, 0x24,
-            0, 0x3B, 0x07, 0x0F, 0x84, 0, 0, 0, 0, 0x8B, 0x4D, 0x68, 0x6A, 0x01, 0x8D, 0x44, 0x24,
-            0, 0x50, 0xE8, 0, 0, 0, 0,
-        ],
-        mask: concat!(
-            "xxx?xxxxxxx?xxxx",
-            "xxx?xx????xxx",
-            "xxx?xxxx????xxxxxxxx?xx????",
+        pattern: concat!(
+            "C7 44 24 ?? 00 00 00 00 C7 44 24 ?? 91 00 00 00 ",
+            "8D 44 24 ?? 50 E8 ?? ?? ?? ?? 83 C4 14 ",
+            "8B 44 24 ?? 3B 07 0F 84 ?? ?? ?? ?? ",
+            "8B 4D 68 6A 01 8D 44 24 ?? 50 E8 ?? ?? ?? ??",
         ),
         play_se_rel_off: 22,
         anim_rel_off: 52,
@@ -238,44 +177,26 @@ const BUTTON_SE_AND_ANIM_SPECS: &[ButtonSeAnimSpec] = &[
 // PlayMusicTutorialObject 查询 TutorialExitTable 预设并显示/隐藏右侧红色 SKIP 按钮
 const BUTTON_SHOW_HIDE_SPECS: &[ButtonShowHideSpec] = &[
     ButtonShowHideSpec {
-        pattern: &[
-            0x8D, 0x45, 0xE4, 0x50, 0x8D, 0x4D, 0xE8, 0xE8, 0, 0, 0, 0, 0x83, 0xBB, 0, 0, 0, 0,
-            0x00, 0x8B, 0x45, 0xE4, 0x75, 0x10, 0x83, 0xC9, 0xFF, 0x80, 0xBB, 0, 0, 0, 0, 0x00,
-            0x0F, 0x44, 0xC1, 0x89, 0x45, 0xE4, 0x39, 0x83, 0, 0, 0, 0, 0x89, 0x83, 0, 0, 0, 0,
-            0x0F, 0x95, 0xC1, 0x88, 0x8B, 0, 0, 0, 0, 0x85, 0xC0, 0x78, 0x23, 0xE8, 0, 0, 0, 0,
-            0x39, 0x45, 0xE4, 0x7D, 0x19, 0x8B, 0x4B, 0x68, 0x8D, 0x45, 0xD0, 0x50, 0x8D, 0x45,
-            0xE4, 0xC7, 0x45, 0xD0, 0x01, 0x00, 0x00, 0x00, 0x50, 0xE8, 0, 0, 0, 0, 0xEB, 0x11,
-            0x8B, 0x4B, 0x68, 0xE8, 0, 0, 0, 0,
-        ],
-        mask: concat!(
-            "xxxxxxxx????",
-            "xx????xxxxxxxxxxx????xxxxxxx",
-            "xx????xx????xxxxx????",
-            "xxxxx????xxxxx",
-            "xxxxxxxxxxxxxxxxxxx????",
-            "xxxxxx????",
+        pattern: concat!(
+            "8D 45 E4 50 8D 4D E8 E8 ?? ?? ?? ?? ",
+            "83 BB ?? ?? ?? ?? 00 8B 45 E4 75 10 83 C9 FF 80 BB ?? ?? ?? ?? 00 0F 44 C1 89 45 E4 ",
+            "39 83 ?? ?? ?? ?? 89 83 ?? ?? ?? ?? 0F 95 C1 88 8B ?? ?? ?? ?? ",
+            "85 C0 78 23 E8 ?? ?? ?? ?? 39 45 E4 7D 19 ",
+            "8B 4B 68 8D 45 D0 50 8D 45 E4 C7 45 D0 01 00 00 00 50 E8 ?? ?? ?? ?? ",
+            "EB 11 8B 4B 68 E8 ?? ?? ?? ??",
         ),
         preset_rel_off: 8,
         show_rel_off: 94,
         hide_rel_off: 104,
     },
     ButtonShowHideSpec {
-        pattern: &[
-            0x8D, 0x44, 0x24, 0, 0x50, 0x8D, 0x4C, 0x24, 0, 0xE8, 0, 0, 0, 0, 0x83, 0x3F, 0x00,
-            0x8B, 0x44, 0x24, 0, 0x75, 0x11, 0x83, 0xC9, 0xFF, 0x80, 0xBD, 0, 0, 0, 0, 0x00, 0x0F,
-            0x44, 0xC1, 0x89, 0x44, 0x24, 0, 0x39, 0x85, 0, 0, 0, 0, 0x89, 0x85, 0, 0, 0, 0, 0x0F,
-            0x95, 0xC1, 0x88, 0x8D, 0, 0, 0, 0, 0x85, 0xC0, 0x78, 0x27, 0xE8, 0, 0, 0, 0, 0x39,
-            0x44, 0x24, 0, 0x7D, 0x1C, 0x8B, 0x4D, 0x68, 0x8D, 0x44, 0x24, 0, 0x50, 0x8D, 0x44,
-            0x24, 0, 0x50, 0xC7, 0x44, 0x24, 0, 0x01, 0x00, 0x00, 0x00, 0xE8, 0, 0, 0, 0, 0xEB,
-            0x11, 0x8B, 0x4D, 0x68, 0xE8, 0, 0, 0, 0,
-        ],
-        mask: concat!(
-            "xxx?xxxx?x????",
-            "xxxxxx?xxxxxxx????xxxxxxx?",
-            "xx????xx????xxxxx????",
-            "xxxxx????xxx?xx",
-            "xxxxxx?xxxx?xxxx?xxxxx????",
-            "xxxxxx????",
+        pattern: concat!(
+            "8D 44 24 ?? 50 8D 4C 24 ?? E8 ?? ?? ?? ?? ",
+            "83 3F 00 8B 44 24 ?? 75 11 83 C9 FF 80 BD ?? ?? ?? ?? 00 0F 44 C1 89 44 24 ?? ",
+            "39 85 ?? ?? ?? ?? 89 85 ?? ?? ?? ?? 0F 95 C1 88 8D ?? ?? ?? ?? ",
+            "85 C0 78 27 E8 ?? ?? ?? ?? 39 44 24 ?? 7D 1C ",
+            "8B 4D 68 8D 44 24 ?? 50 8D 44 24 ?? 50 C7 44 24 ?? 01 00 00 00 E8 ?? ?? ?? ?? ",
+            "EB 11 8B 4D 68 E8 ?? ?? ?? ??",
         ),
         preset_rel_off: 10,
         show_rel_off: 98,
@@ -328,27 +249,27 @@ pub fn init(api: &Api) -> Result<(), String> {
 
     let (update_addr, update_spec) = PLAY_FINISH_UPDATE_SPECS
         .iter()
-        .find_map(|spec| scan_pattern(api, spec.pattern, spec.mask).map(|addr| (addr, spec)))
+        .find_map(|spec| scan_pattern(api, spec.pattern).map(|addr| (addr, spec)))
         .ok_or_else(|| "PlayFinish::update signature was not found".to_owned())?;
     let (enter_addr, enter_spec) = PLAY_FINISH_ENTER_SPECS
         .iter()
-        .find_map(|spec| scan_pattern(api, spec.pattern, spec.mask).map(|addr| (addr, spec)))
+        .find_map(|spec| scan_pattern(api, spec.pattern).map(|addr| (addr, spec)))
         .ok_or_else(|| "PlayFinish::enter signature was not found".to_owned())?;
     let (get_obj_addr, get_obj_spec) = BUTTON_GET_OBJECT_SPECS
         .iter()
-        .find_map(|spec| scan_pattern(api, spec.pattern, spec.mask).map(|addr| (addr, spec)))
+        .find_map(|spec| scan_pattern(api, spec.pattern).map(|addr| (addr, spec)))
         .ok_or_else(|| "ButtonObject ViewManager lookup signature was not found".to_owned())?;
     let (poll_addr, poll_spec) = BUTTON_POLL_SPECS
         .iter()
-        .find_map(|spec| scan_pattern(api, spec.pattern, spec.mask).map(|addr| (addr, spec)))
+        .find_map(|spec| scan_pattern(api, spec.pattern).map(|addr| (addr, spec)))
         .ok_or_else(|| "ButtonObject poll signature was not found".to_owned())?;
     let (se_anim_addr, se_anim_spec) = BUTTON_SE_AND_ANIM_SPECS
         .iter()
-        .find_map(|spec| scan_pattern(api, spec.pattern, spec.mask).map(|addr| (addr, spec)))
+        .find_map(|spec| scan_pattern(api, spec.pattern).map(|addr| (addr, spec)))
         .ok_or_else(|| "ButtonObject SE/anim signature was not found".to_owned())?;
     let (show_hide_addr, show_hide_spec) = BUTTON_SHOW_HIDE_SPECS
         .iter()
-        .find_map(|spec| scan_pattern(api, spec.pattern, spec.mask).map(|addr| (addr, spec)))
+        .find_map(|spec| scan_pattern(api, spec.pattern).map(|addr| (addr, spec)))
         .ok_or_else(|| "ButtonObject show/hide signature was not found".to_owned())?;
 
     let play_mgr_slot = read_u32(api, update_addr + update_spec.play_mgr_slot_off)
@@ -637,12 +558,12 @@ unsafe fn handle_play_finish_frame(this: *mut u8) {
     }
 }
 
-fn scan_pattern(api: &Api, pattern: &[u8], mask: &str) -> Option<usize> {
-    let text = api.aob_scan(api.text_base(), api.text_size(), pattern, mask);
+fn scan_pattern(api: &Api, pattern_str: &str) -> Option<usize> {
+    let text = pattern::scan_range(api, api.text_base(), api.text_size(), pattern_str);
     if text != 0 {
         return Some(text);
     }
-    let image = api.aob_scan(api.game_base(), api.game_size(), pattern, mask);
+    let image = pattern::scan(api, pattern_str);
     (image != 0).then_some(image)
 }
 
@@ -661,39 +582,52 @@ fn resolve_rel32_call(api: &Api, disp_addr: usize) -> Option<usize> {
 mod tests {
     use super::*;
 
+    fn parse_tokens(pattern_str: &str) -> Vec<Option<u8>> {
+        pattern_str
+            .split_whitespace()
+            .map(|token| {
+                if token == "??" || token == "?" {
+                    None
+                } else {
+                    Some(u8::from_str_radix(token, 16).expect("valid hex byte"))
+                }
+            })
+            .collect()
+    }
+
     #[test]
-    fn skip_outro_patterns_match_mask_lengths_and_offsets() {
+    fn skip_outro_patterns_parse_and_align_with_extracted_offsets() {
         for spec in PLAY_FINISH_UPDATE_SPECS {
-            assert_eq!(spec.pattern.len(), spec.mask.len());
-            assert_eq!(spec.pattern[spec.play_mgr_slot_off - 2], 0x8B);
-            assert_eq!(spec.pattern[spec.is_tutorial_rel_off - 1], 0xE8);
-            assert_eq!(spec.pattern[spec.bgm_handle_off_disp - 2], 0x8D);
-            assert_eq!(spec.pattern[spec.is_bgm_playing_rel_off - 1], 0xE8);
+            let bytes = parse_tokens(spec.pattern);
+            assert_eq!(bytes[spec.play_mgr_slot_off - 2], Some(0x8B));
+            assert_eq!(bytes[spec.is_tutorial_rel_off - 1], Some(0xE8));
+            assert_eq!(bytes[spec.bgm_handle_off_disp - 2], Some(0x8D));
+            assert_eq!(bytes[spec.is_bgm_playing_rel_off - 1], Some(0xE8));
         }
         for spec in PLAY_FINISH_ENTER_SPECS {
-            assert_eq!(spec.pattern.len(), spec.mask.len());
-            assert_eq!(spec.pattern[spec.stop_bgm_rel_off - 1], 0xE8);
+            let bytes = parse_tokens(spec.pattern);
+            assert_eq!(bytes[spec.stop_bgm_rel_off - 1], Some(0xE8));
         }
         for spec in BUTTON_GET_OBJECT_SPECS {
-            assert_eq!(spec.pattern.len(), spec.mask.len());
-            assert_eq!(spec.pattern[spec.type_id_slot_off - 2], 0xFF);
-            assert_eq!(spec.pattern[spec.view_mgr_slot_off - 2], 0x8B);
-            assert_eq!(spec.pattern[spec.get_obj_rel_off - 1], 0xE8);
+            let bytes = parse_tokens(spec.pattern);
+            assert_eq!(bytes[spec.type_id_slot_off - 2], Some(0xFF));
+            assert_eq!(bytes[spec.view_mgr_slot_off - 2], Some(0x8B));
+            assert_eq!(bytes[spec.get_obj_rel_off - 1], Some(0xE8));
         }
         for spec in BUTTON_POLL_SPECS {
-            assert_eq!(spec.pattern.len(), spec.mask.len());
-            assert_eq!(spec.pattern[spec.poll_rel_off - 1], 0xE8);
+            let bytes = parse_tokens(spec.pattern);
+            assert_eq!(bytes[spec.poll_rel_off - 1], Some(0xE8));
         }
         for spec in BUTTON_SE_AND_ANIM_SPECS {
-            assert_eq!(spec.pattern.len(), spec.mask.len());
-            assert_eq!(spec.pattern[spec.play_se_rel_off - 1], 0xE8);
-            assert_eq!(spec.pattern[spec.anim_rel_off - 1], 0xE8);
+            let bytes = parse_tokens(spec.pattern);
+            assert_eq!(bytes[spec.play_se_rel_off - 1], Some(0xE8));
+            assert_eq!(bytes[spec.anim_rel_off - 1], Some(0xE8));
         }
         for spec in BUTTON_SHOW_HIDE_SPECS {
-            assert_eq!(spec.pattern.len(), spec.mask.len());
-            assert_eq!(spec.pattern[spec.preset_rel_off - 1], 0xE8);
-            assert_eq!(spec.pattern[spec.show_rel_off - 1], 0xE8);
-            assert_eq!(spec.pattern[spec.hide_rel_off - 1], 0xE8);
+            let bytes = parse_tokens(spec.pattern);
+            assert_eq!(bytes[spec.preset_rel_off - 1], Some(0xE8));
+            assert_eq!(bytes[spec.show_rel_off - 1], Some(0xE8));
+            assert_eq!(bytes[spec.hide_rel_off - 1], Some(0xE8));
         }
     }
 }
