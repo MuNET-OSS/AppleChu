@@ -2,7 +2,7 @@
 mod autoplay;
 
 #[cfg(target_arch = "x86")]
-pub use autoplay::{is_enabled, was_used};
+pub use autoplay::{is_enabled, is_track_tainted, on_before_result_settle, was_used};
 
 #[cfg(not(target_arch = "x86"))]
 pub fn is_enabled() -> bool {
@@ -11,6 +11,11 @@ pub fn is_enabled() -> bool {
 
 #[cfg(not(target_arch = "x86"))]
 pub fn was_used() -> bool {
+    false
+}
+
+#[cfg(not(target_arch = "x86"))]
+pub fn is_track_tainted() -> bool {
     false
 }
 

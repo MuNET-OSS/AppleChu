@@ -1,13 +1,15 @@
 use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
+use crate::gameplay::upsert_symbols::{self, UpsertSymbols};
 use crate::util::api::Api;
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static RUNNING: AtomicBool = AtomicBool::new(false);
-static WAS_USED: AtomicBool = AtomicBool::new(false);
+static TRACK_TAINTED: AtomicBool = AtomicBool::new(false);
+static LEGACY_FALLBACK: AtomicBool = AtomicBool::new(false);
 static HOTKEY: AtomicI32 = AtomicI32::new(VK_HOME);
 
 static API_HANDLE: OnceLock<Api> = OnceLock::new();
@@ -34,6 +36,24 @@ struct DemoCheckerInfo {
     preset_off: u32,
     is_dword: bool,
 }
+type CtorUpsertDataFn = unsafe extern "thiscall" fn(*mut c_void) -> *mut c_void;
+type CopyUpsertDataFn = unsafe extern "thiscall" fn(*mut c_void, *const c_void) -> *mut c_void;
+type DtorUpsertDataFn = unsafe extern "thiscall" fn(*mut c_void);
+type ResultExitUpdateFn = unsafe extern "thiscall" fn(*mut c_void);
+type RequestSaveFn = unsafe extern "thiscall" fn(*mut c_void) -> u8;
+
+struct RollbackState {
+    syms: UpsertSymbols,
+    snapshot: Option<Vec<u64>>,
+}
+
+static ROLLBACK: Mutex<Option<RollbackState>> = Mutex::new(None);
+static RESULT_SETTLE_SUBSCRIBED: AtomicBool = AtomicBool::new(false);
+static RESULT_EXIT_ADDR: AtomicUsize = AtomicUsize::new(0);
+static RESULT_EXIT_ORIG: AtomicUsize = AtomicUsize::new(0);
+static REQ_SAVE_ADDR: AtomicUsize = AtomicUsize::new(0);
+static REQ_SAVE_ORIG: AtomicUsize = AtomicUsize::new(0);
+
 static JUDGE_ADDR: AtomicUsize = AtomicUsize::new(0);
 static ORIG_JUDGE: AtomicUsize = AtomicUsize::new(0);
 static UPSERT_ADDR: AtomicUsize = AtomicUsize::new(0);
@@ -153,11 +173,41 @@ pub fn is_enabled() -> bool {
 }
 
 pub fn was_used() -> bool {
-    WAS_USED.load(Ordering::Relaxed)
+    TRACK_TAINTED.load(Ordering::Acquire)
 }
 
-fn reset_was_used() {
-    WAS_USED.store(false, Ordering::Relaxed);
+pub fn is_track_tainted() -> bool {
+    if TRACK_TAINTED.load(Ordering::Acquire) {
+        return true;
+    }
+    if LEGACY_FALLBACK.load(Ordering::Acquire) && ENABLED.load(Ordering::Acquire) {
+        return true;
+    }
+    has_pending_snapshot()
+}
+
+pub fn on_before_result_settle() {
+    if has_pending_snapshot() {
+        unsafe { restore_snapshot_only("before_next_settle") };
+    }
+    if ENABLED.load(Ordering::Acquire) {
+        TRACK_TAINTED.store(true, Ordering::Release);
+    }
+    if !TRACK_TAINTED.load(Ordering::Acquire) {
+        return;
+    }
+    unsafe { take_user_data_snapshot() };
+}
+
+fn reset_track_tainted() {
+    TRACK_TAINTED.store(false, Ordering::Release);
+}
+
+fn has_pending_snapshot() -> bool {
+    ROLLBACK
+        .lock()
+        .ok()
+        .is_some_and(|guard| guard.as_ref().is_some_and(|st| st.snapshot.is_some()))
 }
 
 fn find_demo_checker(api: &Api, text_base: usize, text_size: u32) -> Option<DemoCheckerInfo> {
@@ -327,6 +377,7 @@ unsafe extern "fastcall" fn hooked_judge_check(
     input: u8,
 ) -> i32 {
     if ENABLED.load(Ordering::Relaxed) {
+        TRACK_TAINTED.store(true, Ordering::Release);
         write_demo_flags();
     }
 
@@ -360,8 +411,8 @@ unsafe extern "system" fn hotkey_thread(_: *mut c_void) -> u32 {
         if GetAsyncKeyState(HOTKEY.load(Ordering::Relaxed)) & 1 != 0 {
             let new_state = !ENABLED.load(Ordering::Relaxed);
             ENABLED.store(new_state, Ordering::Relaxed);
-            if new_state {
-                WAS_USED.store(true, Ordering::Relaxed);
+            if new_state && LEGACY_FALLBACK.load(Ordering::Acquire) {
+                TRACK_TAINTED.store(true, Ordering::Release);
             }
         }
         Sleep(50);
@@ -409,6 +460,115 @@ fn clear_demo_flag() {
 pub fn init_upload_guard(api: &Api) {
     let _ = API_HANDLE.set(*api);
 
+    match upsert_symbols::get_or_discover(api) {
+        Ok(syms) => match install_per_track_rollback(api, syms) {
+            Ok(()) => {
+                api.log_info(&format!(
+                    concat!(
+                        "Autoplay per-track rollback enabled: settle=0x{:08X}, exit=0x{:08X}, ",
+                        "req_save=0x{:08X}, ctor=0x{:08X}, copy=0x{:08X}, dtor=0x{:08X}, ",
+                        "udm=0x{:08X}+0x{:X}"
+                    ),
+                    syms.result_settle_enter,
+                    syms.result_exit_update,
+                    syms.req_save,
+                    syms.ctor_upsert_data,
+                    syms.copy_upsert_data,
+                    syms.dtor_upsert_data,
+                    syms.g_udm_ptr,
+                    syms.user_data_off,
+                ));
+                return;
+            }
+            Err(err) => {
+                api.log_warn(&format!(
+                    "Autoplay per-track rollback hook failed ({err}), falling back to legacy upload guard"
+                ));
+                cleanup_per_track_rollback(api);
+            }
+        },
+        Err(err) => {
+            api.log_warn(&format!(
+                "Autoplay per-track rollback symbols unavailable ({err}), falling back to legacy upload guard"
+            ));
+        }
+    }
+
+    init_legacy_upload_guard(api);
+}
+
+fn install_per_track_rollback(api: &Api, syms: UpsertSymbols) -> Result<(), String> {
+    if let Ok(mut guard) = ROLLBACK.lock() {
+        *guard = Some(RollbackState {
+            syms,
+            snapshot: None,
+        });
+    }
+
+    install_guard_hook(
+        api,
+        syms.result_exit_update,
+        hooked_result_exit_update as *const () as usize,
+        &RESULT_EXIT_ADDR,
+        &RESULT_EXIT_ORIG,
+        "PlayMusicResult::State1Update",
+    )?;
+    install_guard_hook(
+        api,
+        syms.req_save,
+        hooked_request_save as *const () as usize,
+        &REQ_SAVE_ADDR,
+        &REQ_SAVE_ORIG,
+        "UserDataManager::Impl::requestSave",
+    )?;
+    upsert_symbols::acquire_result_settle_hook(api, syms)?;
+    RESULT_SETTLE_SUBSCRIBED.store(true, Ordering::Release);
+    Ok(())
+}
+
+fn install_guard_hook(
+    api: &Api,
+    target: usize,
+    detour: usize,
+    target_slot: &AtomicUsize,
+    orig_slot: &AtomicUsize,
+    name: &str,
+) -> Result<(), String> {
+    let Some(trampoline) = api.hook_create(target, detour) else {
+        return Err(format!("{name} hook could not be created @ 0x{target:08X}"));
+    };
+    orig_slot.store(trampoline, Ordering::Release);
+    target_slot.store(target, Ordering::Release);
+    if !api.hook_enable(target) {
+        api.hook_remove(target);
+        target_slot.store(0, Ordering::Release);
+        orig_slot.store(0, Ordering::Release);
+        return Err(format!("{name} hook could not be enabled @ 0x{target:08X}"));
+    }
+    Ok(())
+}
+
+fn remove_guard_hook(api: &Api, target_slot: &AtomicUsize, orig_slot: &AtomicUsize) {
+    let target = target_slot.swap(0, Ordering::AcqRel);
+    if target != 0 {
+        api.hook_disable(target);
+        api.hook_remove(target);
+    }
+    orig_slot.store(0, Ordering::Release);
+}
+
+fn cleanup_per_track_rollback(api: &Api) {
+    if RESULT_SETTLE_SUBSCRIBED.swap(false, Ordering::AcqRel) {
+        upsert_symbols::release_result_settle_hook(api);
+    }
+    remove_guard_hook(api, &REQ_SAVE_ADDR, &REQ_SAVE_ORIG);
+    remove_guard_hook(api, &RESULT_EXIT_ADDR, &RESULT_EXIT_ORIG);
+    if let Ok(mut guard) = ROLLBACK.lock() {
+        *guard = None;
+    }
+}
+
+fn init_legacy_upload_guard(api: &Api) {
     let upsert = find_upsert_function(
         api,
         api.text_base(),
@@ -426,26 +586,124 @@ pub fn init_upload_guard(api: &Api) {
         return;
     };
     if !api.hook_enable(upsert) {
+        api.hook_remove(upsert);
         api.log_warn("Autoplay upload guard init failed: failed to enable UpsertUserAll hook");
         return;
     }
 
     UPSERT_ADDR.store(upsert, Ordering::Release);
     ORIG_UPSERT.store(trampoline, Ordering::Release);
+    LEGACY_FALLBACK.store(true, Ordering::Release);
     api.log_info(&format!(
-        "Autoplay upload guard enabled: UpsertUserAll @ 0x{upsert:08X}, scores blocked during autoplay"
+        "Autoplay legacy upload guard enabled: UpsertUserAll @ 0x{upsert:08X}, scores blocked during autoplay"
     ));
 }
 
 pub fn shutdown_upload_guard() {
     if let Some(api) = API_HANDLE.get() {
-        let upsert = UPSERT_ADDR.swap(0, Ordering::AcqRel);
-        if upsert != 0 {
-            api.hook_disable(upsert);
-            api.hook_remove(upsert);
-        }
+        cleanup_per_track_rollback(api);
+        remove_guard_hook(api, &UPSERT_ADDR, &ORIG_UPSERT);
         api.log_info("Autoplay upload guard cleaned up");
     }
+    LEGACY_FALLBACK.store(false, Ordering::Release);
+    reset_track_tainted();
+}
+
+unsafe fn take_user_data_snapshot() {
+    let syms = match ROLLBACK.lock() {
+        Ok(guard) => match guard.as_ref() {
+            Some(st) => st.syms,
+            None => return,
+        },
+        Err(_) => return,
+    };
+
+    let Some(user_data_ptr) = upsert_symbols::resolve_user_data_ptr(syms) else {
+        return;
+    };
+
+    // 8 字节对齐缓冲，容纳 UpsertUserAllData 深拷贝快照
+    let words = syms.upsert_buf_size.div_ceil(8);
+    let mut buf = vec![0u64; words];
+    let buf_ptr = buf.as_mut_ptr().cast::<c_void>();
+
+    let ctor: CtorUpsertDataFn = std::mem::transmute(syms.ctor_upsert_data);
+    let copy: CopyUpsertDataFn = std::mem::transmute(syms.copy_upsert_data);
+    ctor(buf_ptr);
+    copy(buf_ptr, user_data_ptr.cast_const());
+
+    let prev = match ROLLBACK.lock() {
+        Ok(mut guard) => {
+            if let Some(st) = guard.as_mut() {
+                st.snapshot.replace(buf)
+            } else {
+                Some(buf)
+            }
+        }
+        Err(_) => Some(buf),
+    };
+
+    if let Some(mut old_buf) = prev {
+        let dtor: DtorUpsertDataFn = std::mem::transmute(syms.dtor_upsert_data);
+        dtor(old_buf.as_mut_ptr().cast::<c_void>());
+    }
+
+    log_info("Autoplay: snapshotted UserData before tainted track settlement");
+}
+
+unsafe fn restore_snapshot_only(reason: &str) {
+    let taken = match ROLLBACK.lock() {
+        Ok(mut guard) => guard
+            .as_mut()
+            .and_then(|st| st.snapshot.take().map(|buf| (st.syms, buf))),
+        Err(_) => None,
+    };
+
+    let Some((syms, mut buf)) = taken else {
+        return;
+    };
+
+    if let Some(user_data_ptr) = upsert_symbols::resolve_user_data_ptr(syms) {
+        let copy: CopyUpsertDataFn = std::mem::transmute(syms.copy_upsert_data);
+        copy(user_data_ptr, buf.as_ptr().cast::<c_void>());
+        log_info(&format!(
+            "Autoplay: rolled back tainted track UserData ({reason})"
+        ));
+    }
+
+    let dtor: DtorUpsertDataFn = std::mem::transmute(syms.dtor_upsert_data);
+    dtor(buf.as_mut_ptr().cast::<c_void>());
+}
+
+unsafe fn restore_and_clear_track(reason: &str) {
+    restore_snapshot_only(reason);
+    reset_track_tainted();
+}
+
+unsafe extern "fastcall" fn hooked_result_exit_update(this: *mut c_void, _edx: *mut c_void) {
+    let orig_addr = RESULT_EXIT_ORIG.load(Ordering::Acquire);
+    if orig_addr == 0 {
+        return;
+    }
+    let orig: ResultExitUpdateFn = std::mem::transmute(orig_addr);
+    orig(this);
+
+    // StateMachine 待切状态位于 +0x14，为 2 时 PlayMusicResultAllObject 与结算 UI 已全部停止
+    let next_state = *(this.cast::<u8>().add(0x14) as *const u32);
+    if next_state == 2 {
+        restore_and_clear_track("result_exit");
+    }
+}
+
+unsafe extern "fastcall" fn hooked_request_save(this: *mut c_void, _edx: *mut c_void) -> u8 {
+    restore_and_clear_track("request_save");
+
+    let orig_addr = REQ_SAVE_ORIG.load(Ordering::Acquire);
+    if orig_addr == 0 {
+        return 0;
+    }
+    let orig: RequestSaveFn = std::mem::transmute(orig_addr);
+    orig(this)
 }
 
 unsafe extern "C" fn hooked_upsert(a: *mut c_void, b: *mut c_void, c: *mut c_void) {
@@ -453,7 +711,7 @@ unsafe extern "C" fn hooked_upsert(a: *mut c_void, b: *mut c_void, c: *mut c_voi
         if let Some(api) = API_HANDLE.get() {
             api.log_info("Autoplay upload guard: upload blocked because autoplay was used");
         }
-        reset_was_used();
+        reset_track_tainted();
         return;
     }
 

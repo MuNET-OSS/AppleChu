@@ -109,6 +109,8 @@ unsafe extern "fastcall" fn hooked_result_settle(this: *mut c_void, _edx: *mut c
         return;
     }
 
+    crate::autoplay::on_before_result_settle();
+
     let orig: ResultSettleFn = std::mem::transmute(orig_addr);
     orig(this);
 

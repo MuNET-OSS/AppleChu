@@ -237,8 +237,8 @@ pub(crate) fn on_after_result_settle() {
         return;
     }
 
-    if autoplay::is_enabled() || autoplay::was_used() {
-        log_info("ImmediateSave: skipped because autoplay was used");
+    if autoplay::is_track_tainted() {
+        log_info("ImmediateSave: skipped because autoplay was used on this track");
         return;
     }
 
@@ -291,11 +291,11 @@ unsafe extern "fastcall" fn hooked_client_update(this: *mut c_void, _edx: *mut c
         return ret;
     }
 
-    if autoplay::is_enabled() || autoplay::was_used() {
+    if autoplay::is_track_tainted() {
         if let Ok(mut state) = STATE.lock() {
             state.pending_trigger = false;
         }
-        log_info("ImmediateSave: cancelled pending save because autoplay was used");
+        log_info("ImmediateSave: cancelled pending save because autoplay was used on this track");
         return ret;
     }
 
