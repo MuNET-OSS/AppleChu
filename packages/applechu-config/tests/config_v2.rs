@@ -553,5 +553,9 @@ fn immediate_save_defaults_false_and_roundtrips() {
     .unwrap();
     assert!(enabled_cfg.is_valid());
     assert!(enabled_cfg.gameplay.immediate_save);
-    assert!(enabled_cfg.to_toml().contains("ImmediateSave = true"));
+    let rendered = enabled_cfg.to_toml();
+    assert!(rendered.contains("ImmediateSave = true"));
+    let reparsed = LoadedConfig::parse(".", &rendered).unwrap();
+    assert!(reparsed.is_valid());
+    assert!(reparsed.gameplay.immediate_save);
 }

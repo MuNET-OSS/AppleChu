@@ -1,6 +1,6 @@
 use std::ffi::c_void;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use crate::autoplay;
@@ -73,8 +73,8 @@ pub enum SaveStatus {
 
 static FPS_VISIBLE: AtomicBool = AtomicBool::new(false);
 static FPS_X10: AtomicU32 = AtomicU32::new(0);
-static SAVE_STATUS: AtomicU8 = AtomicU8::new(SaveStatus::Idle as u8);
-static SAVE_STATUS_MS: AtomicU64 = AtomicU64::new(0);
+// 低 2 位存 SaveStatus，高 62 位存毫秒时间戳，单次原子读写保证状态与时间戳一致
+static SAVE_STATE: AtomicU64 = AtomicU64::new(0);
 static TEXT_CACHE: OnceLock<Mutex<Vec<CachedTextTexture>>> = OnceLock::new();
 
 #[repr(C)]
@@ -174,10 +174,17 @@ pub fn set_fps_x10(fps_x10: u32) {
     FPS_X10.store(fps_x10, Ordering::Relaxed);
 }
 
+fn pack_save_state(status: SaveStatus, now_ms: u64) -> u64 {
+    (now_ms << 2) | (status as u64 & 0b11)
+}
+
+fn unpack_save_state(packed: u64) -> (u8, u64) {
+    ((packed & 0b11) as u8, packed >> 2)
+}
+
 pub fn set_save_status(status: SaveStatus) {
     let now = unsafe { GetTickCount64() };
-    SAVE_STATUS_MS.store(now, Ordering::Release);
-    SAVE_STATUS.store(status as u8, Ordering::Release);
+    SAVE_STATE.store(pack_save_state(status, now), Ordering::Release);
 }
 
 fn resolve_save_label(status: u8, updated_ms: u64, now_ms: u64) -> Option<&'static str> {
@@ -241,8 +248,7 @@ pub unsafe fn render(device: *mut c_void) {
         right_y += AUTOPLAY_HEIGHT + SAVE_GAP;
     }
 
-    let save_status = SAVE_STATUS.load(Ordering::Acquire);
-    let save_updated_ms = SAVE_STATUS_MS.load(Ordering::Acquire);
+    let (save_status, save_updated_ms) = unpack_save_state(SAVE_STATE.load(Ordering::Acquire));
     if let Some(text) = resolve_save_label(save_status, save_updated_ms, GetTickCount64()) {
         labels.push(Label {
             text: text.to_owned(),
@@ -855,5 +861,19 @@ mod tests {
             resolve_save_label(SaveStatus::Failed as u8, 100, 4100),
             None
         );
+    }
+
+    #[test]
+    fn pack_and_unpack_save_state_roundtrips_status_and_timestamp() {
+        let ts = 0x1234_5678_9ABCu64;
+        for status in [
+            SaveStatus::Idle,
+            SaveStatus::Saving,
+            SaveStatus::Saved,
+            SaveStatus::Failed,
+        ] {
+            let packed = pack_save_state(status, ts);
+            assert_eq!(unpack_save_state(packed), (status as u8, ts));
+        }
     }
 }

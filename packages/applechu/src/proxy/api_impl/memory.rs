@@ -71,7 +71,11 @@ pub unsafe extern "C" fn api_mem_read(addr: usize, buf: *mut c_void, size: u32) 
             &mut mbi,
             std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
         );
-        if queried == 0 || mbi.State != MEM_COMMIT || mbi.Protect & 0xFF == PAGE_NOACCESS {
+        if queried == 0
+            || mbi.State != MEM_COMMIT
+            || mbi.Protect & PAGE_GUARD != 0
+            || mbi.Protect & 0xFF == PAGE_NOACCESS
+        {
             return -1;
         }
         let region_end = (mbi.BaseAddress as usize).saturating_add(mbi.RegionSize);

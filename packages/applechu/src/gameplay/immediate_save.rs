@@ -803,6 +803,8 @@ unsafe extern "fastcall" fn hooked_result_settle(this: *mut c_void, _edx: *mut c
     if let Ok(mut state) = STATE.lock() {
         state.pending_trigger = true;
         state.pending_wait_frames = 0;
+        // 进入单曲结算代表上一局原生 GameOver 保存必定已结束，避免残留标记永久阻断后续保存
+        state.gameover_in_flight = false;
     }
 }
 
@@ -1127,13 +1129,13 @@ unsafe extern "fastcall" fn hooked_ucc_update(this: *mut c_void, _edx: *mut c_vo
     orig(this);
     let now_idle = read_system_state(syms) == Some(0);
 
-    // 原生请求由忙转闲表示整局保存（含内部重试）已结束，重置会话水位线
-    if was_busy && now_idle {
-        if let Ok(mut state) = STATE.lock() {
+    // 每次原生 update 返回后按实际空闲状态更新标记，避免首帧发包失败或中止时永久卡在 true
+    if let Ok(mut state) = STATE.lock() {
+        if was_busy && now_idle {
             state.uploaded_playlogs = 0;
             state.uploaded_nb_logs = 0;
-            state.gameover_in_flight = false;
         }
+        state.gameover_in_flight = !now_idle;
     }
 }
 
