@@ -115,7 +115,7 @@ pub struct ConfigEditor {
     aimedb_input: String,
     free_play_text_input: String,
     custom_version_input: String,
-    key_inputs: [String; 5],
+    key_inputs: [String; 6],
 }
 
 impl ConfigEditor {
@@ -166,6 +166,11 @@ impl ConfigEditor {
             loaded
                 .gameplay
                 .restart_song_key
+                .map(|k| k.display_name())
+                .unwrap_or_default(),
+            loaded
+                .gameplay
+                .skip_song_key
                 .map(|k| k.display_name())
                 .unwrap_or_default(),
         ];
@@ -469,6 +474,9 @@ impl ConfigEditor {
             KeySlot::RestartSong => {
                 self.loaded.config.gameplay.restart_song_key = key;
             }
+            KeySlot::SkipSong => {
+                self.loaded.config.gameplay.skip_song_key = key;
+            }
         }
         self.mark_changed();
     }
@@ -477,7 +485,10 @@ impl ConfigEditor {
         let idx = slot as usize;
         let text = self.key_inputs[idx].trim().to_owned();
         if text.is_empty() {
-            if matches!(slot, KeySlot::Autoplay | KeySlot::RestartSong) {
+            if matches!(
+                slot,
+                KeySlot::Autoplay | KeySlot::RestartSong | KeySlot::SkipSong
+            ) {
                 self.set_key(slot, None);
                 return Ok(true);
             }
@@ -1342,6 +1353,7 @@ impl ConfigEditor {
                 .show(ui, |ui| {
                     self.key_row(ui, "自动游玩热键", KeySlot::Autoplay, true, output);
                     self.key_row(ui, "重开歌曲热键", KeySlot::RestartSong, true, output);
+                    self.key_row(ui, "中途跳关热键", KeySlot::SkipSong, true, output);
                 });
         });
 
@@ -1610,6 +1622,7 @@ impl ConfigEditor {
             "Gameplay.RestartSongKey",
             cfg.gameplay.restart_song_key.is_some(),
         );
+        exp.set("Gameplay.SkipSongKey", cfg.gameplay.skip_song_key.is_some());
 
         exp.set(
             "Unlocker.Enable",

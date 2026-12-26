@@ -22,7 +22,7 @@ fn virtual_key_parses_all_forms_and_never_renders_decimal() {
 
     let cfg = LoadedConfig::parse(
         ".",
-        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n[Cabinet]\nTestKey = 0x70\nServiceKey = 113\nCoinKey = \"f3\"\n[Gameplay]\nAutoplayKey = 0x24\nRestartSongKey = 0xE2\n",
+        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n[Cabinet]\nTestKey = 0x70\nServiceKey = 113\nCoinKey = \"f3\"\n[Gameplay]\nAutoplayKey = 0x24\nRestartSongKey = 0xE2\nSkipSongKey = \"f6\"\n",
     )
     .unwrap();
     assert!(cfg.is_valid());
@@ -32,6 +32,7 @@ fn virtual_key_parses_all_forms_and_never_renders_decimal() {
     assert!(rendered.contains("CoinKey = \"F3\""));
     assert!(rendered.contains("AutoplayKey = \"Home\""));
     assert!(rendered.contains("RestartSongKey = \"0xE2\""));
+    assert!(rendered.contains("SkipSongKey = \"F6\""));
     assert!(!rendered.contains("= 112"));
     assert!(!rendered.contains("= 113"));
     assert!(!rendered.contains("= 36"));

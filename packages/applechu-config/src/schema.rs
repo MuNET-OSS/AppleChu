@@ -158,6 +158,7 @@ pub struct GameplayConfig {
     pub custom_version: Option<String>,
     pub autoplay_key: Option<VirtualKey>,
     pub restart_song_key: Option<VirtualKey>,
+    pub skip_song_key: Option<VirtualKey>,
 }
 
 #[derive(Clone, Debug)]
@@ -836,6 +837,7 @@ pub(crate) fn parse_v2(
         p.opt_nonempty_string("CustomVersion", &mut cfg.gameplay.custom_version);
         p.opt_vk("AutoplayKey", &mut cfg.gameplay.autoplay_key);
         p.opt_vk("RestartSongKey", &mut cfg.gameplay.restart_song_key);
+        p.opt_vk("SkipSongKey", &mut cfg.gameplay.skip_song_key);
         p.finish();
     }
 

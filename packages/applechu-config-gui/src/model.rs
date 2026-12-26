@@ -100,6 +100,7 @@ pub enum KeySlot {
     Coin,
     Autoplay,
     RestartSong,
+    SkipSong,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

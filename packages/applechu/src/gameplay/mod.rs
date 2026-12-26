@@ -1,7 +1,9 @@
 mod hotkeys;
 pub(crate) mod immediate_save;
+mod play_music_hook;
 mod restart_song;
 mod skip_outro;
+mod skip_song;
 mod skip_version_check;
 mod skip_warning;
 pub(crate) mod upsert_symbols;
@@ -12,6 +14,11 @@ use crate::util::api::Api;
 pub fn init(api: &Api, config: &Config) -> Result<(), String> {
     if let Some(hotkey) = config.gameplay.restart_song_key {
         restart_song::init(api, hotkey.code())?;
+    }
+    if let Some(hotkey) = config.gameplay.skip_song_key {
+        if let Err(error) = skip_song::init(api, hotkey.code()) {
+            api.log_warn(&format!("SkipSong init failed: {error}"));
+        }
     }
     if config.gameplay.skip_outro {
         if let Err(error) = skip_outro::init(api) {
@@ -37,5 +44,6 @@ pub fn shutdown_all() {
     skip_version_check::shutdown();
     skip_warning::shutdown();
     skip_outro::shutdown();
+    skip_song::shutdown();
     restart_song::shutdown();
 }

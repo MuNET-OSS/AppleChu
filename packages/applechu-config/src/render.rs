@@ -265,6 +265,8 @@ fn render(cfg: &Config, mode: Mode<'_>) -> String {
         cfg.gameplay.restart_song_key,
         "F5",
     );
+    w.comment("打歌中途热键跳关（取消注释即启用）");
+    w.opt_vk("Gameplay", "SkipSongKey", cfg.gameplay.skip_song_key, "F6");
     w.unknown_for("Gameplay");
 
     // [Unlocker]
