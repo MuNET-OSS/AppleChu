@@ -1,5 +1,5 @@
 mod fps_osd;
-mod osd;
+pub(crate) mod osd;
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -39,7 +39,7 @@ pub fn init_all(api: &Api, config: &Config) {
     let fps_enabled = config.display.show_fps;
     FPS_ENABLED.store(fps_enabled, Ordering::Relaxed);
     osd::set_fps_visible(fps_enabled);
-    if fps_enabled || crate::autoplay::is_config_enabled(config) {
+    if fps_enabled || crate::autoplay::is_config_enabled(config) || config.gameplay.immediate_save {
         if api.register_present_callback(on_present) {
             api.log_info("In-game overlay attached to the D3D9 frame callback");
         } else {
