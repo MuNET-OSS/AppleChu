@@ -1258,18 +1258,30 @@ impl ConfigEditor {
         let mut changed = false;
         section_card(ui, None, |ui| {
             let g = &mut self.loaded.config.gameplay;
-            changed |= ui.checkbox(&mut g.free_play, "免费游玩").changed();
-            changed |= ui.checkbox(&mut g.credit_freeze, "锁定投币数").changed();
-            changed |= ui.checkbox(&mut g.skip_warning, "跳过警告界面").changed();
-            changed |= ui
-                .checkbox(&mut g.skip_map_animation, "跳过地图动画")
-                .changed();
-            changed |= ui
-                .checkbox(&mut g.disable_song_timer, "关闭选歌倒计时")
-                .changed();
-            changed |= ui
-                .checkbox(&mut g.unlock_all_difficulty, "解锁全难度")
-                .changed();
+            egui::Grid::new(scope_id.with("gameplay_toggles_grid"))
+                .num_columns(2)
+                .spacing([36.0, 8.0])
+                .show(ui, |ui| {
+                    changed |= ui.checkbox(&mut g.free_play, "免费游玩").changed();
+                    changed |= ui.checkbox(&mut g.credit_freeze, "锁定投币数").changed();
+                    ui.end_row();
+                    changed |= ui.checkbox(&mut g.skip_warning, "跳过警告界面").changed();
+                    changed |= ui
+                        .checkbox(&mut g.skip_map_animation, "跳过地图动画")
+                        .changed();
+                    ui.end_row();
+                    changed |= ui
+                        .checkbox(&mut g.disable_song_timer, "关闭选歌倒计时")
+                        .changed();
+                    changed |= ui
+                        .checkbox(&mut g.unlock_all_difficulty, "解锁全难度")
+                        .changed();
+                    ui.end_row();
+                    changed |= ui
+                        .checkbox(&mut g.immediate_save, "打一首存一首（实验性）")
+                        .changed();
+                    ui.end_row();
+                });
         });
 
         section_card(ui, None, |ui| {
@@ -1574,6 +1586,10 @@ impl ConfigEditor {
         exp.set(
             "Gameplay.UnlockAllDifficulty",
             cfg.gameplay.unlock_all_difficulty != def.gameplay.unlock_all_difficulty,
+        );
+        exp.set(
+            "Gameplay.ImmediateSave",
+            cfg.gameplay.immediate_save != def.gameplay.immediate_save,
         );
         exp.set(
             "Gameplay.CustomVersion",
