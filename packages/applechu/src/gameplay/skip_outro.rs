@@ -4,9 +4,7 @@ use std::sync::OnceLock;
 
 use crate::util::api::Api;
 
-const CURRENT_STATE_OFFSET: usize = 0x10;
 const PENDING_STATE_OFFSET: usize = 0x14;
-const PLAY_FINISH_STATE: i32 = 0x12;
 
 // 音符全部打完进入 PlayFinish 后延迟 1s 再弹出右侧红色 SKIP 按钮，
 // 避免短尾奏曲目闪烁，同时给玩家抬起最后一颗右轨音符的手留出缓冲
@@ -15,122 +13,275 @@ const SHOW_DELAY_MS: u64 = 1000;
 const BUTTON_ID_SKIP_RIGHT: i32 = 0x12;
 const SKIP_BUTTON_SE_ID: u32 = 0x91;
 
-// PlayFinish::update:
-//   51 57 6A 01 8B F9 E8 ?? ?? ?? ??
-//   8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 84 C0 74 16
-//   8B 4F 70 E8 ?? ?? ?? ?? 84 C0 75 3F
-//   8B 4F 70 E8 ?? ?? ?? ?? EB 31
-//   80 BF ?? ?? ?? ?? 00 75 2C
-//   8D 44 24 04 C7 44 24 04 00 00 00 00 50
-//   8D 87 ?? ?? ?? ?? 50 E8 ?? ?? ?? ??
-const PLAY_FINISH_UPDATE_PATTERN: &[u8] = &[
-    0x51, 0x57, 0x6A, 0x01, 0x8B, 0xF9, 0xE8, 0, 0, 0, 0, 0x8B, 0x0D, 0, 0, 0, 0, 0xE8, 0, 0, 0, 0,
-    0x84, 0xC0, 0x74, 0x16, 0x8B, 0x4F, 0x70, 0xE8, 0, 0, 0, 0, 0x84, 0xC0, 0x75, 0x3F, 0x8B, 0x4F,
-    0x70, 0xE8, 0, 0, 0, 0, 0xEB, 0x31, 0x80, 0xBF, 0, 0, 0, 0, 0x00, 0x75, 0x2C, 0x8D, 0x44, 0x24,
-    0x04, 0xC7, 0x44, 0x24, 0x04, 0x00, 0x00, 0x00, 0x00, 0x50, 0x8D, 0x87, 0, 0, 0, 0, 0x50, 0xE8,
-    0, 0, 0, 0,
-];
-const PLAY_FINISH_UPDATE_MASK: &str = concat!(
-    "xxxxxxx????",
-    "xx????x????xxxx",
-    "xxxx????xxxx",
-    "xxxx????xx",
-    "xx????xxx",
-    "xxxxxxxxxxxxx",
-    "xx????xx????",
-);
-const PLAY_MGR_SLOT_OFF: usize = 13;
-const IS_TUTORIAL_REL_OFF: usize = 18;
-const BGM_HANDLE_OFF_DISP: usize = 72;
-const IS_BGM_PLAYING_REL_OFF: usize = 78;
+struct PlayFinishUpdateSpec {
+    pattern: &'static [u8],
+    mask: &'static str,
+    play_mgr_slot_off: usize,
+    is_tutorial_rel_off: usize,
+    bgm_handle_off_disp: usize,
+    is_bgm_playing_rel_off: usize,
+}
 
-// PlayFinish::enter:
-//   53 56 57 8B F9 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ??
-//   8B 4F 6C 8B F0 6A 04 E8 ?? ?? ?? ??
-//   8A 9F ?? ?? ?? ?? 8B CE E8 ?? ?? ?? ?? 3C 01 75 39
-//   68 ?? ?? ?? ?? E8 ?? ?? ?? ??
-const PLAY_FINISH_ENTER_PATTERN: &[u8] = &[
-    0x53, 0x56, 0x57, 0x8B, 0xF9, 0x8B, 0x0D, 0, 0, 0, 0, 0xE8, 0, 0, 0, 0, 0x8B, 0x4F, 0x6C, 0x8B,
-    0xF0, 0x6A, 0x04, 0xE8, 0, 0, 0, 0, 0x8A, 0x9F, 0, 0, 0, 0, 0x8B, 0xCE, 0xE8, 0, 0, 0, 0, 0x3C,
-    0x01, 0x75, 0x39, 0x68, 0, 0, 0, 0, 0xE8, 0, 0, 0, 0,
+struct PlayFinishEnterSpec {
+    pattern: &'static [u8],
+    mask: &'static str,
+    stop_bgm_rel_off: usize,
+}
+
+struct ButtonGetObjectSpec {
+    pattern: &'static [u8],
+    mask: &'static str,
+    type_id_slot_off: usize,
+    view_mgr_slot_off: usize,
+    get_obj_rel_off: usize,
+}
+
+struct ButtonPollSpec {
+    pattern: &'static [u8],
+    mask: &'static str,
+    poll_rel_off: usize,
+}
+
+struct ButtonSeAnimSpec {
+    pattern: &'static [u8],
+    mask: &'static str,
+    play_se_rel_off: usize,
+    anim_rel_off: usize,
+}
+
+struct ButtonShowHideSpec {
+    pattern: &'static [u8],
+    mask: &'static str,
+    preset_rel_off: usize,
+    show_rel_off: usize,
+    hide_rel_off: usize,
+}
+
+// 兼容带帧指针 (EBP) 与省略帧指针 (FPO/ESP) 两套编译器代码生成形态
+const PLAY_FINISH_UPDATE_SPECS: &[PlayFinishUpdateSpec] = &[
+    PlayFinishUpdateSpec {
+        // 51 57 6A 01 8B F9 E8 ?? ?? ?? ??
+        // 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 84 C0 74 16
+        // 8B 4F 70 E8 ?? ?? ?? ?? 84 C0 75 3F
+        // 8B 4F 70 E8 ?? ?? ?? ?? EB 31
+        // 80 BF ?? ?? ?? ?? 00 75 2C
+        // 8D 44 24 04 C7 44 24 04 00 00 00 00 50 8D 87 ?? ?? ?? ?? 50 E8 ?? ?? ?? ??
+        pattern: &[
+            0x51, 0x57, 0x6A, 0x01, 0x8B, 0xF9, 0xE8, 0, 0, 0, 0, 0x8B, 0x0D, 0, 0, 0, 0, 0xE8, 0,
+            0, 0, 0, 0x84, 0xC0, 0x74, 0x16, 0x8B, 0x4F, 0x70, 0xE8, 0, 0, 0, 0, 0x84, 0xC0, 0x75,
+            0x3F, 0x8B, 0x4F, 0x70, 0xE8, 0, 0, 0, 0, 0xEB, 0x31, 0x80, 0xBF, 0, 0, 0, 0, 0x00,
+            0x75, 0x2C, 0x8D, 0x44, 0x24, 0x04, 0xC7, 0x44, 0x24, 0x04, 0x00, 0x00, 0x00, 0x00,
+            0x50, 0x8D, 0x87, 0, 0, 0, 0, 0x50, 0xE8, 0, 0, 0, 0,
+        ],
+        mask: concat!(
+            "xxxxxxx????",
+            "xx????x????xxxx",
+            "xxxx????xxxx",
+            "xxxx????xx",
+            "xx????xxx",
+            "xxxxxxxxxxxxx",
+            "xx????xx????",
+        ),
+        play_mgr_slot_off: 13,
+        is_tutorial_rel_off: 18,
+        bgm_handle_off_disp: 72,
+        is_bgm_playing_rel_off: 78,
+    },
+    PlayFinishUpdateSpec {
+        // 8D 44 24 04 50 8D 87 ?? ?? ?? ?? 50 C7 44 24 0C 00 00 00 00 E8 ?? ?? ?? ??
+        pattern: &[
+            0x51, 0x57, 0x6A, 0x01, 0x8B, 0xF9, 0xE8, 0, 0, 0, 0, 0x8B, 0x0D, 0, 0, 0, 0, 0xE8, 0,
+            0, 0, 0, 0x84, 0xC0, 0x74, 0x16, 0x8B, 0x4F, 0x70, 0xE8, 0, 0, 0, 0, 0x84, 0xC0, 0x75,
+            0x3F, 0x8B, 0x4F, 0x70, 0xE8, 0, 0, 0, 0, 0xEB, 0x31, 0x80, 0xBF, 0, 0, 0, 0, 0x00,
+            0x75, 0x2C, 0x8D, 0x44, 0x24, 0x04, 0x50, 0x8D, 0x87, 0, 0, 0, 0, 0x50, 0xC7, 0x44,
+            0x24, 0x0C, 0x00, 0x00, 0x00, 0x00, 0xE8, 0, 0, 0, 0,
+        ],
+        mask: concat!(
+            "xxxxxxx????",
+            "xx????x????xxxx",
+            "xxxx????xxxx",
+            "xxxx????xx",
+            "xx????xxx",
+            "xxxxxxx????xxxxxxxxxx????",
+        ),
+        play_mgr_slot_off: 13,
+        is_tutorial_rel_off: 18,
+        bgm_handle_off_disp: 64,
+        is_bgm_playing_rel_off: 78,
+    },
 ];
-const PLAY_FINISH_ENTER_MASK: &str = concat!(
-    "xxxxxxx????x????",
-    "xxxxxxxx????",
-    "xx????xxx????xxxx",
-    "x????x????",
-);
-const STOP_BGM_REL_OFF: usize = 51;
+
+const PLAY_FINISH_ENTER_SPECS: &[PlayFinishEnterSpec] = &[
+    PlayFinishEnterSpec {
+        // 53 56 57 8B F9 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ??
+        // 8B 4F 6C 8B F0 6A 04 E8 ?? ?? ?? ??
+        // 8A 9F ?? ?? ?? ?? 8B CE E8 ?? ?? ?? ?? 3C 01 75 39 68 ?? ?? ?? ?? E8 ?? ?? ?? ??
+        pattern: &[
+            0x53, 0x56, 0x57, 0x8B, 0xF9, 0x8B, 0x0D, 0, 0, 0, 0, 0xE8, 0, 0, 0, 0, 0x8B, 0x4F,
+            0x6C, 0x8B, 0xF0, 0x6A, 0x04, 0xE8, 0, 0, 0, 0, 0x8A, 0x9F, 0, 0, 0, 0, 0x8B, 0xCE,
+            0xE8, 0, 0, 0, 0, 0x3C, 0x01, 0x75, 0x39, 0x68, 0, 0, 0, 0, 0xE8, 0, 0, 0, 0,
+        ],
+        mask: concat!(
+            "xxxxxxx????x????",
+            "xxxxxxxx????",
+            "xx????xxx????xxxx",
+            "x????x????",
+        ),
+        stop_bgm_rel_off: 51,
+    },
+    PlayFinishEnterSpec {
+        // 56 57 8B F9 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ??
+        // 8B 4F 6C 6A 04 8B F0 E8 ?? ?? ?? ??
+        // 8B CE E8 ?? ?? ?? ?? 3C 01 75 17 68 ?? ?? ?? ?? E8 ?? ?? ?? ??
+        pattern: &[
+            0x56, 0x57, 0x8B, 0xF9, 0x8B, 0x0D, 0, 0, 0, 0, 0xE8, 0, 0, 0, 0, 0x8B, 0x4F, 0x6C,
+            0x6A, 0x04, 0x8B, 0xF0, 0xE8, 0, 0, 0, 0, 0x8B, 0xCE, 0xE8, 0, 0, 0, 0, 0x3C, 0x01,
+            0x75, 0x17, 0x68, 0, 0, 0, 0, 0xE8, 0, 0, 0, 0,
+        ],
+        mask: concat!(
+            "xxxxxx????x????",
+            "xxxxxxxx????",
+            "xxx????xxxx",
+            "x????x????",
+        ),
+        stop_bgm_rel_off: 44,
+    },
+];
 
 // PlayMusicTutorialObject 获取全局 projView::ButtonObject:
-//   FF 35 ?? ?? ?? ??  push [g_buttonObjectTypeId]
-//   8B 0D ?? ?? ?? ??  mov ecx, [g_viewManager]
-//   E8 ?? ?? ?? ??     call ViewManager::getObject
-//   8D 4D D4 89 46 68 C7 45 D4 27 00 00 00
-const BUTTON_GET_OBJECT_PATTERN: &[u8] = &[
-    0xFF, 0x35, 0, 0, 0, 0, 0x8B, 0x0D, 0, 0, 0, 0, 0xE8, 0, 0, 0, 0, 0x8D, 0x4D, 0xD4, 0x89, 0x46,
-    0x68, 0xC7, 0x45, 0xD4, 0x27, 0x00, 0x00, 0x00,
+//   push [g_buttonObjectTypeId]; mov ecx, [g_viewManager]; call ViewManager::getObject
+const BUTTON_GET_OBJECT_SPECS: &[ButtonGetObjectSpec] = &[
+    ButtonGetObjectSpec {
+        pattern: &[
+            0xFF, 0x35, 0, 0, 0, 0, 0x8B, 0x0D, 0, 0, 0, 0, 0xE8, 0, 0, 0, 0, 0x8D, 0x4D, 0xD4,
+            0x89, 0x46, 0x68, 0xC7, 0x45, 0xD4, 0x27, 0x00, 0x00, 0x00,
+        ],
+        mask: "xx????xx????x????xxxxxxxxxxxxx",
+        type_id_slot_off: 2,
+        view_mgr_slot_off: 8,
+        get_obj_rel_off: 13,
+    },
+    ButtonGetObjectSpec {
+        pattern: &[
+            0xFF, 0x35, 0, 0, 0, 0, 0x8B, 0x0D, 0, 0, 0, 0, 0xE8, 0, 0, 0, 0, 0x8D, 0x4C, 0x24,
+            0x08, 0x89, 0x46, 0x68, 0xC7, 0x44, 0x24, 0x08, 0x27, 0x00, 0x00, 0x00,
+        ],
+        mask: "xx????xx????x????xxxxxxxxxxxxxxx",
+        type_id_slot_off: 2,
+        view_mgr_slot_off: 8,
+        get_obj_rel_off: 13,
+    },
 ];
-const BUTTON_GET_OBJECT_MASK: &str = "xx????xx????x????xxxxxxxxxxxxx";
-const BUTTON_TYPE_ID_SLOT_OFF: usize = 2;
-const VIEW_MGR_SLOT_OFF: usize = 8;
-const VIEW_MGR_GET_OBJ_REL_OFF: usize = 13;
 
-// PlayMusicTutorialObject 轮询 ButtonObject 触控输入:
-//   8B 4B 68 85 C0 8D 45 DC 50 0F 94 45 F3 E8 ?? ?? ?? ??
-//   E8 ?? ?? ?? ?? 8B 4D DC 3B C8 73 6D 83 F9 12 7C 68 83 F9 13 7E 23 83 F9 14 75 5E
-const BUTTON_POLL_PATTERN: &[u8] = &[
-    0x8B, 0x4B, 0x68, 0x85, 0xC0, 0x8D, 0x45, 0xDC, 0x50, 0x0F, 0x94, 0x45, 0xF3, 0xE8, 0, 0, 0, 0,
-    0xE8, 0, 0, 0, 0, 0x8B, 0x4D, 0xDC, 0x3B, 0xC8, 0x73, 0x6D, 0x83, 0xF9, 0x12, 0x7C, 0x68, 0x83,
-    0xF9, 0x13, 0x7E, 0x23, 0x83, 0xF9, 0x14, 0x75, 0x5E,
+// PlayMusicTutorialObject 轮询 ButtonObject 触控输入
+const BUTTON_POLL_SPECS: &[ButtonPollSpec] = &[
+    ButtonPollSpec {
+        pattern: &[
+            0x8B, 0x4B, 0x68, 0x85, 0xC0, 0x8D, 0x45, 0xDC, 0x50, 0x0F, 0x94, 0x45, 0xF3, 0xE8, 0,
+            0, 0, 0, 0xE8, 0, 0, 0, 0, 0x8B, 0x4D, 0xDC, 0x3B, 0xC8, 0x73, 0x6D, 0x83, 0xF9, 0x12,
+            0x7C, 0x68, 0x83, 0xF9, 0x13, 0x7E, 0x23, 0x83, 0xF9, 0x14, 0x75, 0x5E,
+        ],
+        mask: "xxxxxxxxxxxxxx????x????xxxxxxxxxxxxxxxxxxxxxx",
+        poll_rel_off: 14,
+    },
+    ButtonPollSpec {
+        pattern: &[
+            0x8B, 0x4D, 0x68, 0x85, 0xC0, 0x8D, 0x44, 0x24, 0, 0x50, 0x0F, 0x94, 0x44, 0x24, 0,
+            0xE8, 0, 0, 0, 0, 0xE8, 0, 0, 0, 0, 0x8B, 0x4C, 0x24, 0, 0x3B, 0xC8, 0x0F, 0x83, 0, 0,
+            0, 0, 0x83, 0xF9, 0x12, 0x0F, 0x8C, 0, 0, 0, 0, 0x83, 0xF9, 0x13, 0x7E, 0, 0x83, 0xF9,
+            0x14, 0x0F, 0x85, 0, 0, 0, 0,
+        ],
+        mask: concat!(
+            "xxxxxxxx?xxxxx?x????",
+            "x????xxx?xxxx????",
+            "xxxxx????xxxx?xxxxx????",
+        ),
+        poll_rel_off: 16,
+    },
 ];
-const BUTTON_POLL_MASK: &str = "xxxxxxxxxxxxxx????x????xxxxxxxxxxxxxxxxxxxxxx";
-const BUTTON_POLL_REL_OFF: usize = 14;
 
-// PlayMusicTutorialObject 播放按钮音效 (SE 0x91) 与按下动画:
-//   C7 45 D4 91 00 00 00 8B 00 6A 01 89 45 E8 8D 45 D0 6A 00 50 8D 45 D4
-//   C7 45 D0 00 00 00 00 50 8D 45 C4 50 E8 ?? ?? ?? ?? 83 C4 14
-//   8B 45 E8 3B 83 ?? ?? ?? ?? 0F 84 ?? ?? ?? ?? 8B 4B 68 8D 45 DC 6A 01 50 E8 ?? ?? ?? ??
-const BUTTON_SE_AND_ANIM_PATTERN: &[u8] = &[
-    0xC7, 0x45, 0xD4, 0x91, 0x00, 0x00, 0x00, 0x8B, 0x00, 0x6A, 0x01, 0x89, 0x45, 0xE8, 0x8D, 0x45,
-    0xD0, 0x6A, 0x00, 0x50, 0x8D, 0x45, 0xD4, 0xC7, 0x45, 0xD0, 0x00, 0x00, 0x00, 0x00, 0x50, 0x8D,
-    0x45, 0xC4, 0x50, 0xE8, 0, 0, 0, 0, 0x83, 0xC4, 0x14, 0x8B, 0x45, 0xE8, 0x3B, 0x83, 0, 0, 0, 0,
-    0x0F, 0x84, 0, 0, 0, 0, 0x8B, 0x4B, 0x68, 0x8D, 0x45, 0xDC, 0x6A, 0x01, 0x50, 0xE8, 0, 0, 0, 0,
+// PlayMusicTutorialObject 播放按钮音效 (SE 0x91) 与按下动画
+const BUTTON_SE_AND_ANIM_SPECS: &[ButtonSeAnimSpec] = &[
+    ButtonSeAnimSpec {
+        pattern: &[
+            0xC7, 0x45, 0xD4, 0x91, 0x00, 0x00, 0x00, 0x8B, 0x00, 0x6A, 0x01, 0x89, 0x45, 0xE8,
+            0x8D, 0x45, 0xD0, 0x6A, 0x00, 0x50, 0x8D, 0x45, 0xD4, 0xC7, 0x45, 0xD0, 0x00, 0x00,
+            0x00, 0x00, 0x50, 0x8D, 0x45, 0xC4, 0x50, 0xE8, 0, 0, 0, 0, 0x83, 0xC4, 0x14, 0x8B,
+            0x45, 0xE8, 0x3B, 0x83, 0, 0, 0, 0, 0x0F, 0x84, 0, 0, 0, 0, 0x8B, 0x4B, 0x68, 0x8D,
+            0x45, 0xDC, 0x6A, 0x01, 0x50, 0xE8, 0, 0, 0, 0,
+        ],
+        mask: concat!(
+            "xxxxxxxxxxxxxxxxxxxxxxx",
+            "xxxxxxxxxxxxx????xxx",
+            "xxxxx????xx????xxxxxxxxxx????",
+        ),
+        play_se_rel_off: 36,
+        anim_rel_off: 68,
+    },
+    ButtonSeAnimSpec {
+        pattern: &[
+            0xC7, 0x44, 0x24, 0, 0x00, 0x00, 0x00, 0x00, 0xC7, 0x44, 0x24, 0, 0x91, 0x00, 0x00,
+            0x00, 0x8D, 0x44, 0x24, 0, 0x50, 0xE8, 0, 0, 0, 0, 0x83, 0xC4, 0x14, 0x8B, 0x44, 0x24,
+            0, 0x3B, 0x07, 0x0F, 0x84, 0, 0, 0, 0, 0x8B, 0x4D, 0x68, 0x6A, 0x01, 0x8D, 0x44, 0x24,
+            0, 0x50, 0xE8, 0, 0, 0, 0,
+        ],
+        mask: concat!(
+            "xxx?xxxxxxx?xxxx",
+            "xxx?xx????xxx",
+            "xxx?xxxx????xxxxxxxx?xx????",
+        ),
+        play_se_rel_off: 22,
+        anim_rel_off: 52,
+    },
 ];
-const BUTTON_SE_AND_ANIM_MASK: &str = concat!(
-    "xxxxxxxxxxxxxxxxxxxxxxx",
-    "xxxxxxxxxxxxx????xxx",
-    "xxxxx????xx????xxxxxxxxxx????",
-);
-const PLAY_SE_REL_OFF: usize = 36;
-const BUTTON_ANIM_REL_OFF: usize = 68;
 
-// PlayMusicTutorialObject 查询 TutorialExitTable 预设并显示/隐藏右侧红色 SKIP 按钮:
-//   8D 45 E4 50 8D 4D E8 E8 ?? ?? ?? ??
-//   83 BB ?? ?? ?? ?? 00 8B 45 E4 75 10 83 C9 FF 80 BB ?? ?? ?? ?? 00 0F 44 C1 89 45 E4
-//   39 83 ?? ?? ?? ?? 89 83 ?? ?? ?? ?? 0F 95 C1 88 8B ?? ?? ?? ??
-//   85 C0 78 23 E8 ?? ?? ?? ?? 39 45 E4 7D 19
-//   8B 4B 68 8D 45 D0 50 8D 45 E4 C7 45 D0 01 00 00 00 50 E8 ?? ?? ?? ??
-//   EB 11 8B 4B 68 E8 ?? ?? ?? ??
-const BUTTON_SHOW_HIDE_PATTERN: &[u8] = &[
-    0x8D, 0x45, 0xE4, 0x50, 0x8D, 0x4D, 0xE8, 0xE8, 0, 0, 0, 0, 0x83, 0xBB, 0, 0, 0, 0, 0x00, 0x8B,
-    0x45, 0xE4, 0x75, 0x10, 0x83, 0xC9, 0xFF, 0x80, 0xBB, 0, 0, 0, 0, 0x00, 0x0F, 0x44, 0xC1, 0x89,
-    0x45, 0xE4, 0x39, 0x83, 0, 0, 0, 0, 0x89, 0x83, 0, 0, 0, 0, 0x0F, 0x95, 0xC1, 0x88, 0x8B, 0, 0,
-    0, 0, 0x85, 0xC0, 0x78, 0x23, 0xE8, 0, 0, 0, 0, 0x39, 0x45, 0xE4, 0x7D, 0x19, 0x8B, 0x4B, 0x68,
-    0x8D, 0x45, 0xD0, 0x50, 0x8D, 0x45, 0xE4, 0xC7, 0x45, 0xD0, 0x01, 0x00, 0x00, 0x00, 0x50, 0xE8,
-    0, 0, 0, 0, 0xEB, 0x11, 0x8B, 0x4B, 0x68, 0xE8, 0, 0, 0, 0,
+// PlayMusicTutorialObject 查询 TutorialExitTable 预设并显示/隐藏右侧红色 SKIP 按钮
+const BUTTON_SHOW_HIDE_SPECS: &[ButtonShowHideSpec] = &[
+    ButtonShowHideSpec {
+        pattern: &[
+            0x8D, 0x45, 0xE4, 0x50, 0x8D, 0x4D, 0xE8, 0xE8, 0, 0, 0, 0, 0x83, 0xBB, 0, 0, 0, 0,
+            0x00, 0x8B, 0x45, 0xE4, 0x75, 0x10, 0x83, 0xC9, 0xFF, 0x80, 0xBB, 0, 0, 0, 0, 0x00,
+            0x0F, 0x44, 0xC1, 0x89, 0x45, 0xE4, 0x39, 0x83, 0, 0, 0, 0, 0x89, 0x83, 0, 0, 0, 0,
+            0x0F, 0x95, 0xC1, 0x88, 0x8B, 0, 0, 0, 0, 0x85, 0xC0, 0x78, 0x23, 0xE8, 0, 0, 0, 0,
+            0x39, 0x45, 0xE4, 0x7D, 0x19, 0x8B, 0x4B, 0x68, 0x8D, 0x45, 0xD0, 0x50, 0x8D, 0x45,
+            0xE4, 0xC7, 0x45, 0xD0, 0x01, 0x00, 0x00, 0x00, 0x50, 0xE8, 0, 0, 0, 0, 0xEB, 0x11,
+            0x8B, 0x4B, 0x68, 0xE8, 0, 0, 0, 0,
+        ],
+        mask: concat!(
+            "xxxxxxxx????",
+            "xx????xxxxxxxxxxx????xxxxxxx",
+            "xx????xx????xxxxx????",
+            "xxxxx????xxxxx",
+            "xxxxxxxxxxxxxxxxxxx????",
+            "xxxxxx????",
+        ),
+        preset_rel_off: 8,
+        show_rel_off: 94,
+        hide_rel_off: 104,
+    },
+    ButtonShowHideSpec {
+        pattern: &[
+            0x8D, 0x44, 0x24, 0, 0x50, 0x8D, 0x4C, 0x24, 0, 0xE8, 0, 0, 0, 0, 0x83, 0x3F, 0x00,
+            0x8B, 0x44, 0x24, 0, 0x75, 0x11, 0x83, 0xC9, 0xFF, 0x80, 0xBD, 0, 0, 0, 0, 0x00, 0x0F,
+            0x44, 0xC1, 0x89, 0x44, 0x24, 0, 0x39, 0x85, 0, 0, 0, 0, 0x89, 0x85, 0, 0, 0, 0, 0x0F,
+            0x95, 0xC1, 0x88, 0x8D, 0, 0, 0, 0, 0x85, 0xC0, 0x78, 0x27, 0xE8, 0, 0, 0, 0, 0x39,
+            0x44, 0x24, 0, 0x7D, 0x1C, 0x8B, 0x4D, 0x68, 0x8D, 0x44, 0x24, 0, 0x50, 0x8D, 0x44,
+            0x24, 0, 0x50, 0xC7, 0x44, 0x24, 0, 0x01, 0x00, 0x00, 0x00, 0xE8, 0, 0, 0, 0, 0xEB,
+            0x11, 0x8B, 0x4D, 0x68, 0xE8, 0, 0, 0, 0,
+        ],
+        mask: concat!(
+            "xxx?xxxx?x????",
+            "xxxxxx?xxxxxxx????xxxxxxx?",
+            "xx????xx????xxxxx????",
+            "xxxxx????xxx?xx",
+            "xxxxxx?xxxx?xxxx?xxxxx????",
+            "xxxxxx????",
+        ),
+        preset_rel_off: 10,
+        show_rel_off: 98,
+        hide_rel_off: 108,
+    },
 ];
-const BUTTON_SHOW_HIDE_MASK: &str = concat!(
-    "xxxxxxxx????",
-    "xx????xxxxxxxxxxx????xxxxxxx",
-    "xx????xx????xxxxx????",
-    "xxxxx????xxxxx",
-    "xxxxxxxxxxxxxxxxxxx????",
-    "xxxxxx????",
-);
-const TUTORIAL_PRESET_REL_OFF: usize = 8;
-const BUTTON_SHOW_REL_OFF: usize = 94;
-const BUTTON_HIDE_REL_OFF: usize = 104;
 
 type UpdateFn = unsafe extern "thiscall" fn(*mut u8) -> *mut c_void;
 type IsTutorialFn = unsafe extern "thiscall" fn(*mut c_void) -> u8;
@@ -175,51 +326,64 @@ extern "system" {
 pub fn init(api: &Api) -> Result<(), String> {
     let _ = API.set(*api);
 
-    let update_addr = scan_pattern(api, PLAY_FINISH_UPDATE_PATTERN, PLAY_FINISH_UPDATE_MASK)
+    let (update_addr, update_spec) = PLAY_FINISH_UPDATE_SPECS
+        .iter()
+        .find_map(|spec| scan_pattern(api, spec.pattern, spec.mask).map(|addr| (addr, spec)))
         .ok_or_else(|| "PlayFinish::update signature was not found".to_owned())?;
-    let enter_addr = scan_pattern(api, PLAY_FINISH_ENTER_PATTERN, PLAY_FINISH_ENTER_MASK)
+    let (enter_addr, enter_spec) = PLAY_FINISH_ENTER_SPECS
+        .iter()
+        .find_map(|spec| scan_pattern(api, spec.pattern, spec.mask).map(|addr| (addr, spec)))
         .ok_or_else(|| "PlayFinish::enter signature was not found".to_owned())?;
-    let get_obj_addr = scan_pattern(api, BUTTON_GET_OBJECT_PATTERN, BUTTON_GET_OBJECT_MASK)
+    let (get_obj_addr, get_obj_spec) = BUTTON_GET_OBJECT_SPECS
+        .iter()
+        .find_map(|spec| scan_pattern(api, spec.pattern, spec.mask).map(|addr| (addr, spec)))
         .ok_or_else(|| "ButtonObject ViewManager lookup signature was not found".to_owned())?;
-    let poll_addr = scan_pattern(api, BUTTON_POLL_PATTERN, BUTTON_POLL_MASK)
+    let (poll_addr, poll_spec) = BUTTON_POLL_SPECS
+        .iter()
+        .find_map(|spec| scan_pattern(api, spec.pattern, spec.mask).map(|addr| (addr, spec)))
         .ok_or_else(|| "ButtonObject poll signature was not found".to_owned())?;
-    let se_anim_addr = scan_pattern(api, BUTTON_SE_AND_ANIM_PATTERN, BUTTON_SE_AND_ANIM_MASK)
+    let (se_anim_addr, se_anim_spec) = BUTTON_SE_AND_ANIM_SPECS
+        .iter()
+        .find_map(|spec| scan_pattern(api, spec.pattern, spec.mask).map(|addr| (addr, spec)))
         .ok_or_else(|| "ButtonObject SE/anim signature was not found".to_owned())?;
-    let show_hide_addr = scan_pattern(api, BUTTON_SHOW_HIDE_PATTERN, BUTTON_SHOW_HIDE_MASK)
+    let (show_hide_addr, show_hide_spec) = BUTTON_SHOW_HIDE_SPECS
+        .iter()
+        .find_map(|spec| scan_pattern(api, spec.pattern, spec.mask).map(|addr| (addr, spec)))
         .ok_or_else(|| "ButtonObject show/hide signature was not found".to_owned())?;
 
-    let play_mgr_slot = read_u32(api, update_addr + PLAY_MGR_SLOT_OFF)
+    let play_mgr_slot = read_u32(api, update_addr + update_spec.play_mgr_slot_off)
         .ok_or_else(|| "Failed to read PlayManager slot".to_owned())?
         as usize;
-    let is_tutorial = resolve_rel32_call(api, update_addr + IS_TUTORIAL_REL_OFF)
+    let is_tutorial = resolve_rel32_call(api, update_addr + update_spec.is_tutorial_rel_off)
         .ok_or_else(|| "Failed to resolve isTutorial target".to_owned())?;
-    let bgm_handle_off = read_u32(api, update_addr + BGM_HANDLE_OFF_DISP)
+    let bgm_handle_off = read_u32(api, update_addr + update_spec.bgm_handle_off_disp)
         .ok_or_else(|| "Failed to read BGM handle offset".to_owned())?
         as usize;
-    let is_bgm_playing = resolve_rel32_call(api, update_addr + IS_BGM_PLAYING_REL_OFF)
+    let is_bgm_playing = resolve_rel32_call(api, update_addr + update_spec.is_bgm_playing_rel_off)
         .ok_or_else(|| "Failed to resolve isBgmPlaying target".to_owned())?;
-    let stop_bgm = resolve_rel32_call(api, enter_addr + STOP_BGM_REL_OFF)
+    let stop_bgm = resolve_rel32_call(api, enter_addr + enter_spec.stop_bgm_rel_off)
         .ok_or_else(|| "Failed to resolve stopBgm target".to_owned())?;
 
-    let button_type_id_slot = read_u32(api, get_obj_addr + BUTTON_TYPE_ID_SLOT_OFF)
+    let button_type_id_slot = read_u32(api, get_obj_addr + get_obj_spec.type_id_slot_off)
         .ok_or_else(|| "Failed to read ButtonObject type id slot".to_owned())?
         as usize;
-    let view_mgr_slot = read_u32(api, get_obj_addr + VIEW_MGR_SLOT_OFF)
+    let view_mgr_slot = read_u32(api, get_obj_addr + get_obj_spec.view_mgr_slot_off)
         .ok_or_else(|| "Failed to read ViewManager slot".to_owned())?
         as usize;
-    let view_mgr_get_obj = resolve_rel32_call(api, get_obj_addr + VIEW_MGR_GET_OBJ_REL_OFF)
+    let view_mgr_get_obj = resolve_rel32_call(api, get_obj_addr + get_obj_spec.get_obj_rel_off)
         .ok_or_else(|| "Failed to resolve ViewManager::getObject target".to_owned())?;
-    let button_poll = resolve_rel32_call(api, poll_addr + BUTTON_POLL_REL_OFF)
+    let button_poll = resolve_rel32_call(api, poll_addr + poll_spec.poll_rel_off)
         .ok_or_else(|| "Failed to resolve ButtonObject::pollTouch target".to_owned())?;
-    let play_se = resolve_rel32_call(api, se_anim_addr + PLAY_SE_REL_OFF)
+    let play_se = resolve_rel32_call(api, se_anim_addr + se_anim_spec.play_se_rel_off)
         .ok_or_else(|| "Failed to resolve playSe target".to_owned())?;
-    let button_anim = resolve_rel32_call(api, se_anim_addr + BUTTON_ANIM_REL_OFF)
+    let button_anim = resolve_rel32_call(api, se_anim_addr + se_anim_spec.anim_rel_off)
         .ok_or_else(|| "Failed to resolve ButtonObject::playPressAnim target".to_owned())?;
-    let tutorial_preset = resolve_rel32_call(api, show_hide_addr + TUTORIAL_PRESET_REL_OFF)
-        .ok_or_else(|| "Failed to resolve TutorialExitTable preset lookup".to_owned())?;
-    let button_show = resolve_rel32_call(api, show_hide_addr + BUTTON_SHOW_REL_OFF)
+    let tutorial_preset =
+        resolve_rel32_call(api, show_hide_addr + show_hide_spec.preset_rel_off)
+            .ok_or_else(|| "Failed to resolve TutorialExitTable preset lookup".to_owned())?;
+    let button_show = resolve_rel32_call(api, show_hide_addr + show_hide_spec.show_rel_off)
         .ok_or_else(|| "Failed to resolve ButtonObject::show target".to_owned())?;
-    let button_hide = resolve_rel32_call(api, show_hide_addr + BUTTON_HIDE_REL_OFF)
+    let button_hide = resolve_rel32_call(api, show_hide_addr + show_hide_spec.hide_rel_off)
         .ok_or_else(|| "Failed to resolve ButtonObject::hide target".to_owned())?;
 
     PLAY_MGR_SLOT.store(play_mgr_slot, Ordering::Release);
@@ -260,7 +424,7 @@ pub fn init(api: &Api) -> Result<(), String> {
 
 pub fn shutdown() {
     unsafe {
-        hide_native_button_if_shown();
+        hide_button_if_shown();
     }
     reset_session_state();
     if let Some(api) = API.get() {
@@ -294,7 +458,7 @@ unsafe fn get_button_object() -> *mut c_void {
     get_obj(view_mgr, type_id)
 }
 
-unsafe fn show_native_button() {
+unsafe fn show_button() {
     if BUTTON_SHOWN.load(Ordering::Acquire) {
         return;
     }
@@ -328,7 +492,7 @@ unsafe fn show_native_button() {
     }
 }
 
-unsafe fn hide_native_button_if_shown() {
+unsafe fn hide_button_if_shown() {
     if !BUTTON_SHOWN.swap(false, Ordering::AcqRel) {
         return;
     }
@@ -353,19 +517,16 @@ unsafe extern "fastcall" fn hooked_play_finish_update(
         return std::ptr::null_mut();
     }
 
-    let current = this
-        .add(CURRENT_STATE_OFFSET)
-        .cast::<i32>()
-        .read_unaligned();
+    // 仅由 PlayFinish 状态派发进入，检查待切状态槽位即可兼容不同版本的状态枚举值
     let pending_before = this
         .add(PENDING_STATE_OFFSET)
         .cast::<i32>()
         .read_unaligned();
 
-    if current == PLAY_FINISH_STATE && pending_before < 0 && !is_tutorial_active() {
+    if pending_before < 0 && !is_tutorial_active() {
         handle_play_finish_frame(this);
     } else {
-        hide_native_button_if_shown();
+        hide_button_if_shown();
         reset_session_state();
     }
 
@@ -377,7 +538,7 @@ unsafe extern "fastcall" fn hooked_play_finish_update(
         .cast::<i32>()
         .read_unaligned();
     if pending_after >= 0 {
-        hide_native_button_if_shown();
+        hide_button_if_shown();
         reset_session_state();
     }
     result
@@ -401,7 +562,7 @@ unsafe fn handle_play_finish_frame(this: *mut u8) {
     let is_bgm_addr = IS_BGM_PLAYING_FN.load(Ordering::Acquire);
     let stop_bgm_addr = STOP_BGM_FN.load(Ordering::Acquire);
     if is_bgm_addr == 0 || stop_bgm_addr == 0 {
-        hide_native_button_if_shown();
+        hide_button_if_shown();
         reset_session_state();
         return;
     }
@@ -414,7 +575,7 @@ unsafe fn handle_play_finish_frame(this: *mut u8) {
     let playing = is_bgm_playing(bgm_handle_ptr, &mut status) != 0;
 
     if !playing {
-        hide_native_button_if_shown();
+        hide_button_if_shown();
         reset_session_state();
         return;
     }
@@ -435,7 +596,7 @@ unsafe fn handle_play_finish_frame(this: *mut u8) {
         return;
     }
 
-    show_native_button();
+    show_button();
 
     let poll_fn_addr = BUTTON_POLL_FN.load(Ordering::Acquire);
     if poll_fn_addr == 0 {
@@ -502,42 +663,37 @@ mod tests {
 
     #[test]
     fn skip_outro_patterns_match_mask_lengths_and_offsets() {
-        assert_eq!(
-            PLAY_FINISH_UPDATE_PATTERN.len(),
-            PLAY_FINISH_UPDATE_MASK.len()
-        );
-        assert_eq!(
-            PLAY_FINISH_ENTER_PATTERN.len(),
-            PLAY_FINISH_ENTER_MASK.len()
-        );
-        assert_eq!(
-            BUTTON_GET_OBJECT_PATTERN.len(),
-            BUTTON_GET_OBJECT_MASK.len()
-        );
-        assert_eq!(BUTTON_POLL_PATTERN.len(), BUTTON_POLL_MASK.len());
-        assert_eq!(
-            BUTTON_SE_AND_ANIM_PATTERN.len(),
-            BUTTON_SE_AND_ANIM_MASK.len()
-        );
-        assert_eq!(BUTTON_SHOW_HIDE_PATTERN.len(), BUTTON_SHOW_HIDE_MASK.len());
-
-        assert_eq!(PLAY_FINISH_UPDATE_PATTERN[PLAY_MGR_SLOT_OFF - 2], 0x8B);
-        assert_eq!(PLAY_FINISH_UPDATE_PATTERN[IS_TUTORIAL_REL_OFF - 1], 0xE8);
-        assert_eq!(PLAY_FINISH_UPDATE_PATTERN[BGM_HANDLE_OFF_DISP - 2], 0x8D);
-        assert_eq!(PLAY_FINISH_UPDATE_PATTERN[IS_BGM_PLAYING_REL_OFF - 1], 0xE8);
-        assert_eq!(PLAY_FINISH_ENTER_PATTERN[STOP_BGM_REL_OFF - 1], 0xE8);
-
-        assert_eq!(BUTTON_GET_OBJECT_PATTERN[BUTTON_TYPE_ID_SLOT_OFF - 2], 0xFF);
-        assert_eq!(BUTTON_GET_OBJECT_PATTERN[VIEW_MGR_SLOT_OFF - 2], 0x8B);
-        assert_eq!(
-            BUTTON_GET_OBJECT_PATTERN[VIEW_MGR_GET_OBJ_REL_OFF - 1],
-            0xE8
-        );
-        assert_eq!(BUTTON_POLL_PATTERN[BUTTON_POLL_REL_OFF - 1], 0xE8);
-        assert_eq!(BUTTON_SE_AND_ANIM_PATTERN[PLAY_SE_REL_OFF - 1], 0xE8);
-        assert_eq!(BUTTON_SE_AND_ANIM_PATTERN[BUTTON_ANIM_REL_OFF - 1], 0xE8);
-        assert_eq!(BUTTON_SHOW_HIDE_PATTERN[TUTORIAL_PRESET_REL_OFF - 1], 0xE8);
-        assert_eq!(BUTTON_SHOW_HIDE_PATTERN[BUTTON_SHOW_REL_OFF - 1], 0xE8);
-        assert_eq!(BUTTON_SHOW_HIDE_PATTERN[BUTTON_HIDE_REL_OFF - 1], 0xE8);
+        for spec in PLAY_FINISH_UPDATE_SPECS {
+            assert_eq!(spec.pattern.len(), spec.mask.len());
+            assert_eq!(spec.pattern[spec.play_mgr_slot_off - 2], 0x8B);
+            assert_eq!(spec.pattern[spec.is_tutorial_rel_off - 1], 0xE8);
+            assert_eq!(spec.pattern[spec.bgm_handle_off_disp - 2], 0x8D);
+            assert_eq!(spec.pattern[spec.is_bgm_playing_rel_off - 1], 0xE8);
+        }
+        for spec in PLAY_FINISH_ENTER_SPECS {
+            assert_eq!(spec.pattern.len(), spec.mask.len());
+            assert_eq!(spec.pattern[spec.stop_bgm_rel_off - 1], 0xE8);
+        }
+        for spec in BUTTON_GET_OBJECT_SPECS {
+            assert_eq!(spec.pattern.len(), spec.mask.len());
+            assert_eq!(spec.pattern[spec.type_id_slot_off - 2], 0xFF);
+            assert_eq!(spec.pattern[spec.view_mgr_slot_off - 2], 0x8B);
+            assert_eq!(spec.pattern[spec.get_obj_rel_off - 1], 0xE8);
+        }
+        for spec in BUTTON_POLL_SPECS {
+            assert_eq!(spec.pattern.len(), spec.mask.len());
+            assert_eq!(spec.pattern[spec.poll_rel_off - 1], 0xE8);
+        }
+        for spec in BUTTON_SE_AND_ANIM_SPECS {
+            assert_eq!(spec.pattern.len(), spec.mask.len());
+            assert_eq!(spec.pattern[spec.play_se_rel_off - 1], 0xE8);
+            assert_eq!(spec.pattern[spec.anim_rel_off - 1], 0xE8);
+        }
+        for spec in BUTTON_SHOW_HIDE_SPECS {
+            assert_eq!(spec.pattern.len(), spec.mask.len());
+            assert_eq!(spec.pattern[spec.preset_rel_off - 1], 0xE8);
+            assert_eq!(spec.pattern[spec.show_rel_off - 1], 0xE8);
+            assert_eq!(spec.pattern[spec.hide_rel_off - 1], 0xE8);
+        }
     }
 }
