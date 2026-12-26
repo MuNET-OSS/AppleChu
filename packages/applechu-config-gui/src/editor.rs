@@ -1257,7 +1257,6 @@ impl ConfigEditor {
             let g = &mut self.loaded.config.gameplay;
             changed |= ui.checkbox(&mut g.free_play, "免费游玩").changed();
             changed |= ui.checkbox(&mut g.credit_freeze, "锁定投币数").changed();
-            changed |= ui.checkbox(&mut g.skip_startup, "跳过启动画面").changed();
             changed |= ui.checkbox(&mut g.skip_warning, "跳过警告界面").changed();
             changed |= ui
                 .checkbox(&mut g.skip_map_animation, "跳过地图动画")
@@ -1554,10 +1553,6 @@ impl ConfigEditor {
         exp.set(
             "Gameplay.CreditFreeze",
             cfg.gameplay.credit_freeze != def.gameplay.credit_freeze,
-        );
-        exp.set(
-            "Gameplay.SkipStartup",
-            cfg.gameplay.skip_startup != def.gameplay.skip_startup,
         );
         exp.set(
             "Gameplay.SkipWarning",

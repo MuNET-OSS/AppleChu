@@ -244,8 +244,10 @@ fn example_and_full_templates_roundtrip_cleanly() {
     assert!(full.contains("[Advanced.Keys]"));
     assert!(!example.contains("Unlock120fps"));
     assert!(!example.contains("FrameLock"));
+    assert!(!example.contains("SkipStartup"));
     assert!(!full.contains("Unlock120fps"));
     assert!(!full.contains("FrameLock"));
+    assert!(!full.contains("SkipStartup"));
 
     let parsed_example = LoadedConfig::parse(".", &example).unwrap();
     assert!(parsed_example.is_valid());

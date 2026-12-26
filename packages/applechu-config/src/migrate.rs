@@ -797,15 +797,6 @@ pub fn migrate_v1_to_v2(
     );
     migrate_bool_section(
         root,
-        "SkipStartup",
-        false,
-        &mut cfg.gameplay.skip_startup,
-        false,
-        &mut exp,
-        "Gameplay.SkipStartup",
-    );
-    migrate_bool_section(
-        root,
         "SkipWarning",
         false,
         &mut cfg.gameplay.skip_warning,
@@ -1291,7 +1282,7 @@ pub fn migrate_v1_to_v2(
     }
 
     // 提醒已移除的废弃选项（仅在原文件显式启用时发警告）
-    for removed in ["Unlock120fps", "FrameLock"] {
+    for removed in ["Unlock120fps", "FrameLock", "SkipStartup"] {
         if let Some(t) = find_table(root, removed).filter(|t| section_enabled(t, false)) {
             let _ = t;
             diag.push(ConfigDiagnostic::warning(format!(

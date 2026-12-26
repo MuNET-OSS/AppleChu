@@ -146,7 +146,6 @@ pub struct GameplayConfig {
     pub free_play: bool,
     pub free_play_text: Option<String>,
     pub credit_freeze: bool,
-    pub skip_startup: bool,
     pub skip_warning: bool,
     pub skip_map_animation: bool,
     pub disable_song_timer: bool,
@@ -817,7 +816,6 @@ pub(crate) fn parse_v2(
         p.bool("FreePlay", &mut cfg.gameplay.free_play);
         p.opt_nonempty_string("FreePlayText", &mut cfg.gameplay.free_play_text);
         p.bool("CreditFreeze", &mut cfg.gameplay.credit_freeze);
-        p.bool("SkipStartup", &mut cfg.gameplay.skip_startup);
         p.bool("SkipWarning", &mut cfg.gameplay.skip_warning);
         p.bool("SkipMapAnimation", &mut cfg.gameplay.skip_map_animation);
         p.bool("DisableSongTimer", &mut cfg.gameplay.disable_song_timer);

@@ -196,6 +196,8 @@ enable = true
 air1 = 50
 [Unlock120fps]
 enable = true
+[SkipStartup]
+enable = true
 "#;
     let cfg = LoadedConfig::parse(".", v1).unwrap();
     assert!(cfg.is_valid());
@@ -210,6 +212,10 @@ enable = true
         .diagnostics()
         .iter()
         .any(|d| d.message.contains("Unlock120fps")));
+    assert!(cfg
+        .diagnostics()
+        .iter()
+        .any(|d| d.message.contains("SkipStartup")));
 }
 
 #[test]
@@ -288,7 +294,7 @@ Enable = 0
 Enable = "false"
 [FpsDisplay]
 Enable = 1
-[SkipStartup]
+[SkipWarning]
 Enable = "true"
 "#;
     let cfg = LoadedConfig::parse(".", v1).unwrap();
@@ -296,7 +302,7 @@ Enable = "true"
     assert!(!cfg.advanced.vfs);
     assert!(!cfg.advanced.misc);
     assert!(cfg.display.show_fps);
-    assert!(cfg.gameplay.skip_startup);
+    assert!(cfg.gameplay.skip_warning);
 }
 
 #[test]

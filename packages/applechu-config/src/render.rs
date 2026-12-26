@@ -207,12 +207,6 @@ fn render(cfg: &Config, mode: Mode<'_>) -> String {
     );
     w.bool(
         "Gameplay",
-        "SkipStartup",
-        cfg.gameplay.skip_startup,
-        "跳过开机启动画面",
-    );
-    w.bool(
-        "Gameplay",
         "SkipWarning",
         cfg.gameplay.skip_warning,
         "跳过进入游戏前的警告画面",
