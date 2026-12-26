@@ -21,7 +21,7 @@ type SerializeFn = unsafe extern "thiscall" fn(
     *const c_void,
     *const c_void,
 ) -> *mut c_void;
-type ClientUpdateFn = unsafe extern "thiscall" fn(*mut c_void);
+type ClientUpdateFn = unsafe extern "thiscall" fn(*mut c_void) -> u8;
 type UccUpdateFn = unsafe extern "thiscall" fn(*mut c_void);
 type ResultSettleFn = unsafe extern "thiscall" fn(*mut c_void);
 type GlobalRequestUpsertFn = unsafe extern "C" fn(*const c_void, *const c_void) -> u8;
@@ -302,7 +302,9 @@ fn discover_symbols(api: &Api) -> Result<ResolvedSymbols, String> {
     let client_update_entry = read_u32_le(&image, client_vt_off + 8)
         .ok_or_else(|| "Client vtable[2] unreadable".to_owned())?
         as usize;
-    let client_update = resolve_thunk(text, text_base, client_update_entry);
+    let client_update_wrapper = resolve_thunk(text, text_base, client_update_entry);
+    // Client::update 是返回 bool 的短 wrapper，解开到内部 ClientImpl::update 以免破坏返回值和短函数指令
+    let client_update = unwrap_client_update_target(text, text_base, client_update_wrapper);
     let mut slot_off = None;
     for idx in 0..50usize {
         let Some(entry) = read_u32_le(&image, client_vt_off + idx * 4) else {
@@ -644,6 +646,18 @@ fn resolve_thunk(text: &[u8], text_base: usize, va: usize) -> usize {
     va
 }
 
+fn unwrap_client_update_target(text: &[u8], text_base: usize, wrapper: usize) -> usize {
+    if let Some(off) = wrapper.checked_sub(text_base) {
+        if off + 8 <= text.len() && text[off..off + 4] == [0x8B, 0x49, 0x04, 0xE8] {
+            if let Some(rel) = read_i32_le(text, off + 4) {
+                let target = (wrapper + 8).wrapping_add_signed(rel as isize);
+                return resolve_thunk(text, text_base, target);
+            }
+        }
+    }
+    wrapper
+}
+
 fn find_func_start_eh(text: &[u8], text_base: usize, va: usize, max_back: usize) -> Option<usize> {
     find_pattern_backwards(
         text,
@@ -792,16 +806,16 @@ unsafe extern "fastcall" fn hooked_result_settle(this: *mut c_void, _edx: *mut c
     }
 }
 
-unsafe extern "fastcall" fn hooked_client_update(this: *mut c_void, _edx: *mut c_void) {
+unsafe extern "fastcall" fn hooked_client_update(this: *mut c_void, _edx: *mut c_void) -> u8 {
     let orig_addr = CLIENT_UPDATE_ORIG.load(Ordering::Acquire);
     if orig_addr == 0 {
-        return;
+        return 0;
     }
     let orig: ClientUpdateFn = std::mem::transmute(orig_addr);
-    orig(this);
+    let ret = orig(this);
 
     let Some(syms) = SYMBOLS.get().copied() else {
-        return;
+        return ret;
     };
 
     // 先检查是否处于 in-flight 状态，避免持锁调用游戏函数造成重入死锁
@@ -815,22 +829,22 @@ unsafe extern "fastcall" fn hooked_client_update(this: *mut c_void, _edx: *mut c
             } => Some((sent_playlogs, sent_nb_logs, start_tick, warned_slow)),
             Phase::Idle => None,
         },
-        Err(_) => return,
+        Err(_) => return ret,
     };
 
     if let Some((sent_playlogs, sent_nb_logs, start_tick, warned_slow)) = inflight {
         poll_inflight(syms, sent_playlogs, sent_nb_logs, start_tick, warned_slow);
-        return;
+        return ret;
     }
 
     let should_try = match STATE.lock() {
         Ok(state) => {
             state.phase == Phase::Idle && state.pending_trigger && !state.gameover_in_flight
         }
-        Err(_) => return,
+        Err(_) => return ret,
     };
     if !should_try {
-        return;
+        return ret;
     }
 
     if autoplay::is_enabled() || autoplay::was_used() {
@@ -838,7 +852,7 @@ unsafe extern "fastcall" fn hooked_client_update(this: *mut c_void, _edx: *mut c
             state.pending_trigger = false;
         }
         log_info("ImmediateSave: cancelled pending save because autoplay was used");
-        return;
+        return ret;
     }
 
     let sys_state = read_system_state(syms);
@@ -851,10 +865,11 @@ unsafe extern "fastcall" fn hooked_client_update(this: *mut c_void, _edx: *mut c
                 osd::set_save_status(SaveStatus::Failed);
             }
         }
-        return;
+        return ret;
     }
 
     try_dispatch_mid_session_save(syms);
+    ret
 }
 
 unsafe fn poll_inflight(
@@ -1468,5 +1483,31 @@ mod tests {
             }
         );
         assert!(out_str.contains(r#""userPlaylogList":[{"musicId":"99","track":"1"}]"#));
+    }
+
+    #[test]
+    fn unwrap_client_update_follows_wrapper_call_and_thunk() {
+        let text_base = 0x0040_1000usize;
+        let mut text = vec![0xCCu8; 0x200];
+        let wrapper_off = 0x10usize;
+        let thunk_off = 0x40usize;
+        let impl_off = 0x100usize;
+
+        let rel_call = (thunk_off as isize - (wrapper_off + 8) as isize) as i32;
+        text[wrapper_off..wrapper_off + 4].copy_from_slice(&[0x8B, 0x49, 0x04, 0xE8]);
+        text[wrapper_off + 4..wrapper_off + 8].copy_from_slice(&rel_call.to_le_bytes());
+
+        let rel_jmp = (impl_off as isize - (thunk_off + 5) as isize) as i32;
+        text[thunk_off] = 0xE9;
+        text[thunk_off + 1..thunk_off + 5].copy_from_slice(&rel_jmp.to_le_bytes());
+
+        assert_eq!(
+            unwrap_client_update_target(&text, text_base, text_base + wrapper_off),
+            text_base + impl_off
+        );
+        assert_eq!(
+            unwrap_client_update_target(&text, text_base, text_base + impl_off),
+            text_base + impl_off
+        );
     }
 }
