@@ -1265,6 +1265,9 @@ impl ConfigEditor {
                 .checkbox(&mut g.skip_map_animation, "跳过地图动画")
                 .changed();
             changed |= ui
+                .checkbox(&mut g.skip_outro, "音符结束后显示跳过按钮")
+                .changed();
+            changed |= ui
                 .checkbox(&mut g.disable_song_timer, "关闭选歌倒计时")
                 .changed();
             changed |= ui
@@ -1565,6 +1568,10 @@ impl ConfigEditor {
         exp.set(
             "Gameplay.SkipMapAnimation",
             cfg.gameplay.skip_map_animation != def.gameplay.skip_map_animation,
+        );
+        exp.set(
+            "Gameplay.SkipOutro",
+            cfg.gameplay.skip_outro != def.gameplay.skip_outro,
         );
         exp.set(
             "Gameplay.DisableSongTimer",

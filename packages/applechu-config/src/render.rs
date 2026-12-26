@@ -225,6 +225,12 @@ fn render(cfg: &Config, mode: Mode<'_>) -> String {
     );
     w.bool(
         "Gameplay",
+        "SkipOutro",
+        cfg.gameplay.skip_outro,
+        "音符结束后显示跳过按钮",
+    );
+    w.bool(
+        "Gameplay",
         "DisableSongTimer",
         cfg.gameplay.disable_song_timer,
         "禁用选歌界面倒计时",
