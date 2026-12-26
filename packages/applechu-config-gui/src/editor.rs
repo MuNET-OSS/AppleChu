@@ -115,7 +115,7 @@ pub struct ConfigEditor {
     aimedb_input: String,
     free_play_text_input: String,
     custom_version_input: String,
-    key_inputs: [String; 6],
+    key_inputs: [String; 7],
 }
 
 impl ConfigEditor {
@@ -171,6 +171,11 @@ impl ConfigEditor {
             loaded
                 .gameplay
                 .skip_song_key
+                .map(|k| k.display_name())
+                .unwrap_or_default(),
+            loaded
+                .gameplay
+                .end_play_key
                 .map(|k| k.display_name())
                 .unwrap_or_default(),
         ];
@@ -477,6 +482,9 @@ impl ConfigEditor {
             KeySlot::SkipSong => {
                 self.loaded.config.gameplay.skip_song_key = key;
             }
+            KeySlot::EndPlay => {
+                self.loaded.config.gameplay.end_play_key = key;
+            }
         }
         self.mark_changed();
     }
@@ -487,7 +495,7 @@ impl ConfigEditor {
         if text.is_empty() {
             if matches!(
                 slot,
-                KeySlot::Autoplay | KeySlot::RestartSong | KeySlot::SkipSong
+                KeySlot::Autoplay | KeySlot::RestartSong | KeySlot::SkipSong | KeySlot::EndPlay
             ) {
                 self.set_key(slot, None);
                 return Ok(true);
@@ -1354,6 +1362,7 @@ impl ConfigEditor {
                     self.key_row(ui, "自动游玩热键", KeySlot::Autoplay, true, output);
                     self.key_row(ui, "重开歌曲热键", KeySlot::RestartSong, true, output);
                     self.key_row(ui, "中途跳关热键", KeySlot::SkipSong, true, output);
+                    self.key_row(ui, "提前结束本局热键", KeySlot::EndPlay, true, output);
                 });
         });
 
@@ -1623,6 +1632,7 @@ impl ConfigEditor {
             cfg.gameplay.restart_song_key.is_some(),
         );
         exp.set("Gameplay.SkipSongKey", cfg.gameplay.skip_song_key.is_some());
+        exp.set("Gameplay.EndPlayKey", cfg.gameplay.end_play_key.is_some());
 
         exp.set(
             "Unlocker.Enable",

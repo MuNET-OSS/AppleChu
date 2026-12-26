@@ -1,3 +1,4 @@
+mod end_play;
 mod hotkeys;
 pub(crate) mod immediate_save;
 mod play_music_hook;
@@ -18,6 +19,11 @@ pub fn init(api: &Api, config: &Config) -> Result<(), String> {
     if let Some(hotkey) = config.gameplay.skip_song_key {
         if let Err(error) = skip_song::init(api, hotkey.code()) {
             api.log_warn(&format!("SkipSong init failed: {error}"));
+        }
+    }
+    if let Some(hotkey) = config.gameplay.end_play_key {
+        if let Err(error) = end_play::init(api, hotkey.code()) {
+            api.log_warn(&format!("EndPlay init failed: {error}"));
         }
     }
     if config.gameplay.skip_outro {
@@ -44,6 +50,7 @@ pub fn shutdown_all() {
     skip_version_check::shutdown();
     skip_warning::shutdown();
     skip_outro::shutdown();
+    end_play::shutdown();
     skip_song::shutdown();
     restart_song::shutdown();
 }

@@ -267,6 +267,8 @@ fn render(cfg: &Config, mode: Mode<'_>) -> String {
     );
     w.comment("打歌中途热键跳关（取消注释即启用）");
     w.opt_vk("Gameplay", "SkipSongKey", cfg.gameplay.skip_song_key, "F6");
+    w.comment("提前结束本局热键（选歌/打歌途中可用，取消注释即启用）");
+    w.opt_vk("Gameplay", "EndPlayKey", cfg.gameplay.end_play_key, "F7");
     w.unknown_for("Gameplay");
 
     // [Unlocker]

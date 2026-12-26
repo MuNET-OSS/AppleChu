@@ -159,6 +159,7 @@ pub struct GameplayConfig {
     pub autoplay_key: Option<VirtualKey>,
     pub restart_song_key: Option<VirtualKey>,
     pub skip_song_key: Option<VirtualKey>,
+    pub end_play_key: Option<VirtualKey>,
 }
 
 #[derive(Clone, Debug)]
@@ -838,6 +839,7 @@ pub(crate) fn parse_v2(
         p.opt_vk("AutoplayKey", &mut cfg.gameplay.autoplay_key);
         p.opt_vk("RestartSongKey", &mut cfg.gameplay.restart_song_key);
         p.opt_vk("SkipSongKey", &mut cfg.gameplay.skip_song_key);
+        p.opt_vk("EndPlayKey", &mut cfg.gameplay.end_play_key);
         p.finish();
     }
 
