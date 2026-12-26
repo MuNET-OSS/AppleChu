@@ -53,7 +53,9 @@ unsafe impl Sync for JvsRawFns {}
 
 impl JvsRawFns {
     pub unsafe fn jvs_init(&self) -> i32 {
-        (self.jvs_init)()
+        let status = (self.jvs_init)();
+        debug_output::log_init_status("JVS", status);
+        status
     }
 
     pub unsafe fn jvs_poll(&self, opbtn: &mut u8, beams: &mut u8) {
