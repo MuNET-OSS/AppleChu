@@ -264,7 +264,8 @@ fn example_and_full_templates_roundtrip_cleanly() {
 
 #[test]
 fn d3d9ex_display_option_parses_and_roundtrips() {
-    let raw = "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n[Display]\nD3D9Ex = true\n";
+    let raw =
+        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n[Display]\nD3D9Ex = true\n";
     let cfg = LoadedConfig::parse(".", raw).unwrap();
     assert!(cfg.is_valid());
     assert!(cfg.diagnostics().is_empty());

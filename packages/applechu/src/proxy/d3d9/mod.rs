@@ -74,7 +74,8 @@ pub(super) struct D3dDisplayModeEx {
 type Direct3DCreate9Fn = unsafe extern "system" fn(u32) -> *mut c_void;
 type Direct3DCreate9ExFn = unsafe extern "system" fn(u32, *mut *mut c_void) -> i32;
 type GetAdapterCountFn = unsafe extern "system" fn(*mut c_void) -> u32;
-type GetAdapterDisplayModeFn = unsafe extern "system" fn(*mut c_void, u32, *mut D3dDisplayMode) -> i32;
+type GetAdapterDisplayModeFn =
+    unsafe extern "system" fn(*mut c_void, u32, *mut D3dDisplayMode) -> i32;
 type CreateDeviceFn = unsafe extern "system" fn(
     *mut c_void,
     u32,
@@ -110,11 +111,8 @@ type PresentExFn = unsafe extern "system" fn(
     u32,
 ) -> i32;
 type ResetFn = unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32;
-type ResetExFn = unsafe extern "system" fn(
-    *mut c_void,
-    *mut D3dPresentParameters,
-    *mut D3dDisplayModeEx,
-) -> i32;
+type ResetExFn =
+    unsafe extern "system" fn(*mut c_void, *mut D3dPresentParameters, *mut D3dDisplayModeEx) -> i32;
 type CheckDeviceStateFn = unsafe extern "system" fn(*mut c_void, usize) -> i32;
 type EndSceneFn = unsafe extern "system" fn(*mut c_void) -> i32;
 type TestCooperativeLevelFn = unsafe extern "system" fn(*mut c_void) -> i32;

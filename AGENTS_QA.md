@@ -19,3 +19,8 @@
 - build script 需要真实 PE 转发 DLL；构建 i686 时设置 `APPLECHU_WINHTTP_DEV_DLL`，构建 x86_64 时设置 `APPLECHU_WINMM_DEV_DLL`，可分别指向 Wine 对应架构的 DLL。
 - `cargo xwin build` 默认只展开 `x86_64,aarch64`，构建 i686 需传 `--xwin-arch x86,x86_64`（若只展开 x86_64 会报 `lld-link: error: could not open 'dbghelp.lib'`）；`./build.ps1` 在 Linux 上已自动使用 `cargo xwin`、配置 `--xwin-arch x86,x86_64` 并自动探测转发 DLL。
 - Windows 测试可先 `cargo test --no-run`，再用项目内独立的 `WINEPREFIX` 直接执行 test exe；完整 `applechu` 套件会在 Wine 的 D3D9/内存补丁测试里 abort，配置相关定向测试可以正常执行。
+
+## 提交前检查
+
+- 启用仓库钩子：`git config core.hooksPath .githooks`（`pre-commit` 在包含 Rust 或 rustfmt 配置变更时自动运行 `cargo fmt --all -- --check`）。
+- 提交前应通过与 CI 一致的 `cargo fmt --all -- --check` 及对应包的 `clippy -- -D warnings` 检查。

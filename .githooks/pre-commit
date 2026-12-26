@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+
+# 仅在本次提交包含 Rust 源码或格式化配置变更时检查格式
+if ! git diff --cached --name-only -- '*.rs' 'rustfmt.toml' '.rustfmt.toml' | grep -q .; then
+    exit 0
+fi
+
+if ! cargo fmt --all -- --check; then
+    echo "pre-commit: 代码格式检查未通过，请先运行 'cargo fmt --all' 并重新暂存后再提交。" >&2
+    exit 1
+fi

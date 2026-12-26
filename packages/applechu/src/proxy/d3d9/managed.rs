@@ -169,8 +169,7 @@ type StretchRectFn = unsafe extern "system" fn(
     *const c_void,
     u32,
 ) -> i32;
-type ColorFillFn =
-    unsafe extern "system" fn(*mut c_void, *mut c_void, *const c_void, u32) -> i32;
+type ColorFillFn = unsafe extern "system" fn(*mut c_void, *mut c_void, *const c_void, u32) -> i32;
 type SetRenderTargetFn = unsafe extern "system" fn(*mut c_void, u32, *mut c_void) -> i32;
 type SetDepthStencilSurfaceFn = unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32;
 type GetTextureFn = unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> i32;
@@ -193,8 +192,10 @@ static ORIGINAL_SET_DEPTH_STENCIL_SURFACE: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_GET_TEXTURE: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_SET_TEXTURE: AtomicUsize = AtomicUsize::new(0);
 
+type LoggedKey = (u8, u32, u32, bool);
+
 static GPU_TO_PROXY: OnceLock<Mutex<HashMap<usize, usize>>> = OnceLock::new();
-static LOGGED_KEYS: OnceLock<Mutex<HashSet<(u8, u32, u32, bool)>>> = OnceLock::new();
+static LOGGED_KEYS: OnceLock<Mutex<HashSet<LoggedKey>>> = OnceLock::new();
 static LOGGED_UPDATE_FAIL: AtomicBool = AtomicBool::new(false);
 
 const METHOD_TEXTURE: u8 = 1;
@@ -1387,8 +1388,18 @@ forward_tex_gpu_u32!(tex_set_lod, ManagedTextureProxy, gpu_tex, 11, lod: u32);
 forward_tex_gpu_u32!(tex_get_lod, ManagedTextureProxy, gpu_tex, 12);
 forward_tex_gpu_u32!(tex_get_level_count, ManagedTextureProxy, gpu_tex, 13);
 forward_tex_gpu_i32!(tex_set_autogen_filter_type, ManagedTextureProxy, gpu_tex, 14, filter: u32);
-forward_tex_gpu_u32!(tex_get_autogen_filter_type, ManagedTextureProxy, gpu_tex, 15);
-forward_tex_gpu_void!(tex_generate_mip_sub_levels, ManagedTextureProxy, gpu_tex, 16);
+forward_tex_gpu_u32!(
+    tex_get_autogen_filter_type,
+    ManagedTextureProxy,
+    gpu_tex,
+    15
+);
+forward_tex_gpu_void!(
+    tex_generate_mip_sub_levels,
+    ManagedTextureProxy,
+    gpu_tex,
+    16
+);
 
 unsafe extern "system" fn tex_get_level_desc(
     this: *mut ManagedTextureProxy,
@@ -1573,8 +1584,18 @@ forward_tex_gpu_u32!(cube_set_lod, ManagedCubeTextureProxy, gpu_cube, 11, lod: u
 forward_tex_gpu_u32!(cube_get_lod, ManagedCubeTextureProxy, gpu_cube, 12);
 forward_tex_gpu_u32!(cube_get_level_count, ManagedCubeTextureProxy, gpu_cube, 13);
 forward_tex_gpu_i32!(cube_set_autogen_filter_type, ManagedCubeTextureProxy, gpu_cube, 14, filter: u32);
-forward_tex_gpu_u32!(cube_get_autogen_filter_type, ManagedCubeTextureProxy, gpu_cube, 15);
-forward_tex_gpu_void!(cube_generate_mip_sub_levels, ManagedCubeTextureProxy, gpu_cube, 16);
+forward_tex_gpu_u32!(
+    cube_get_autogen_filter_type,
+    ManagedCubeTextureProxy,
+    gpu_cube,
+    15
+);
+forward_tex_gpu_void!(
+    cube_generate_mip_sub_levels,
+    ManagedCubeTextureProxy,
+    gpu_cube,
+    16
+);
 
 unsafe extern "system" fn cube_get_level_desc(
     this: *mut ManagedCubeTextureProxy,
@@ -1900,10 +1921,7 @@ mod tests {
         UPDATE_TEX_CALLS.fetch_add(1, Ordering::SeqCst);
         D3D_OK
     }
-    unsafe extern "system" fn mock_get_desc(
-        _this: *mut c_void,
-        desc: *mut D3dSurfaceDesc,
-    ) -> i32 {
+    unsafe extern "system" fn mock_get_desc(_this: *mut c_void, desc: *mut D3dSurfaceDesc) -> i32 {
         (*desc).pool = D3DPOOL_DEFAULT;
         D3D_OK
     }
@@ -1966,13 +1984,7 @@ mod tests {
 
             // 1. READONLY 锁不会触发上传
             assert_eq!(
-                tex_lock_rect(
-                    tex_proxy,
-                    0,
-                    ptr::null_mut(),
-                    ptr::null(),
-                    D3DLOCK_READONLY
-                ),
+                tex_lock_rect(tex_proxy, 0, ptr::null_mut(), ptr::null(), D3DLOCK_READONLY),
                 D3D_OK
             );
             assert_eq!(tex_unlock_rect(tex_proxy, 0), D3D_OK);
@@ -2009,7 +2021,10 @@ mod tests {
             let mut desc = D3dSurfaceDesc::default();
             assert_eq!(surf_get_desc(surf_proxy, &mut desc), D3D_OK);
             assert_eq!(desc.pool, D3DPOOL_MANAGED);
-            assert_eq!(surf_lock_rect(surf_proxy, ptr::null_mut(), ptr::null(), 0), D3D_OK);
+            assert_eq!(
+                surf_lock_rect(surf_proxy, ptr::null_mut(), ptr::null(), 0),
+                D3D_OK
+            );
             assert_eq!(surf_unlock_rect(surf_proxy), D3D_OK);
             (*tex_proxy).sync_if_dirty();
             assert_eq!(UPDATE_TEX_CALLS.load(Ordering::SeqCst), 2);
