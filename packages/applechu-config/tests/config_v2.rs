@@ -248,14 +248,28 @@ fn example_and_full_templates_roundtrip_cleanly() {
     assert!(!full.contains("Unlock120fps"));
     assert!(!full.contains("FrameLock"));
     assert!(!full.contains("SkipStartup"));
+    assert!(example.contains("D3D9Ex = false"));
+    assert!(full.contains("D3D9Ex = false"));
 
     let parsed_example = LoadedConfig::parse(".", &example).unwrap();
     assert!(parsed_example.is_valid());
     assert!(parsed_example.diagnostics().is_empty());
+    assert!(!parsed_example.display.d3d9ex);
 
     let parsed_full = LoadedConfig::parse(".", &full).unwrap();
     assert!(parsed_full.is_valid());
     assert!(parsed_full.diagnostics().is_empty());
+    assert!(!parsed_full.display.d3d9ex);
+}
+
+#[test]
+fn d3d9ex_display_option_parses_and_roundtrips() {
+    let raw = "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n[Display]\nD3D9Ex = true\n";
+    let cfg = LoadedConfig::parse(".", raw).unwrap();
+    assert!(cfg.is_valid());
+    assert!(cfg.diagnostics().is_empty());
+    assert!(cfg.display.d3d9ex);
+    assert!(cfg.to_toml().contains("D3D9Ex = true"));
 }
 
 #[test]

@@ -123,6 +123,7 @@ pub struct DisplayConfig {
     pub monitor: i32,
     pub show_fps: bool,
     pub dpi_aware: bool,
+    pub d3d9ex: bool,
     pub force_shared_audio: bool,
     pub force_2ch_audio: bool,
 }
@@ -135,6 +136,7 @@ impl Default for DisplayConfig {
             monitor: 0,
             show_fps: false,
             dpi_aware: false,
+            d3d9ex: false,
             force_shared_audio: false,
             force_2ch_audio: false,
         }
@@ -806,6 +808,7 @@ pub(crate) fn parse_v2(
         p.i32("Monitor", &mut cfg.display.monitor);
         p.bool("ShowFps", &mut cfg.display.show_fps);
         p.bool("DpiAware", &mut cfg.display.dpi_aware);
+        p.bool("D3D9Ex", &mut cfg.display.d3d9ex);
         p.bool("ForceSharedAudio", &mut cfg.display.force_shared_audio);
         p.bool("Force2chAudio", &mut cfg.display.force_2ch_audio);
         p.finish();

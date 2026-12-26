@@ -12,20 +12,20 @@ static FPS_ENABLED: AtomicBool = AtomicBool::new(false);
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub(crate) struct D3dPresentParameters {
-    back_buffer_width: u32,
-    back_buffer_height: u32,
-    back_buffer_format: u32,
-    back_buffer_count: u32,
+    pub(crate) back_buffer_width: u32,
+    pub(crate) back_buffer_height: u32,
+    pub(crate) back_buffer_format: u32,
+    pub(crate) back_buffer_count: u32,
     multi_sample_type: u32,
     multi_sample_quality: u32,
-    swap_effect: u32,
+    pub(crate) swap_effect: u32,
     device_window: usize,
     pub(crate) windowed: i32,
     enable_auto_depth_stencil: i32,
     auto_depth_stencil_format: u32,
-    flags: u32,
+    pub(crate) flags: u32,
     pub(crate) full_screen_refresh_rate_in_hz: u32,
-    presentation_interval: u32,
+    pub(crate) presentation_interval: u32,
 }
 
 impl D3dPresentParameters {

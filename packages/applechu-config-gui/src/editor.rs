@@ -1228,6 +1228,9 @@ impl ConfigEditor {
             ui.add_space(6.0);
             changed |= ui.checkbox(&mut d.show_fps, "显示帧率").changed();
             changed |= ui.checkbox(&mut d.dpi_aware, "高 DPI 适配").changed();
+            changed |= ui
+                .checkbox(&mut d.d3d9ex, "启用 D3D9Ex（实验性，防切屏闪退）")
+                .changed();
         });
         changed
     }
@@ -1533,6 +1536,7 @@ impl ConfigEditor {
             "Display.DpiAware",
             cfg.display.dpi_aware != def.display.dpi_aware,
         );
+        exp.set("Display.D3D9Ex", cfg.display.d3d9ex != def.display.d3d9ex);
         exp.set(
             "Display.ForceSharedAudio",
             cfg.display.force_shared_audio != def.display.force_shared_audio,

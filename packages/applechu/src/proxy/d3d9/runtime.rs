@@ -1,4 +1,8 @@
 use super::*;
+use std::time::Duration;
+
+static OCCLUDED: AtomicBool = AtomicBool::new(false);
+static LAST_EX_WARN_QPC: AtomicUsize = AtomicUsize::new(0);
 
 pub(super) unsafe extern "system" fn hooked_present(
     this: *mut c_void,
@@ -9,6 +13,16 @@ pub(super) unsafe extern "system" fn hooked_present(
 ) -> i32 {
     frame_lock_wait();
     run_present_callbacks(this);
+
+    if D3D9EX_ACTIVE.load(Ordering::SeqCst) {
+        return present_ex(
+            this,
+            source_rect,
+            dest_rect,
+            dest_window_override,
+            dirty_region,
+        );
+    }
 
     let addr = ORIGINAL_PRESENT.load(Ordering::SeqCst);
     if addr == 0 {
@@ -28,6 +42,142 @@ pub(super) unsafe extern "system" fn hooked_present(
     result
 }
 
+unsafe fn present_ex(
+    this: *mut c_void,
+    source_rect: *const c_void,
+    dest_rect: *const c_void,
+    dest_window_override: usize,
+    dirty_region: *const c_void,
+) -> i32 {
+    let present_ex_addr = ORIGINAL_PRESENT_EX.load(Ordering::SeqCst);
+    let result = if present_ex_addr != 0 {
+        let original: PresentExFn = std::mem::transmute(present_ex_addr);
+        original(
+            this,
+            source_rect,
+            dest_rect,
+            dest_window_override,
+            dirty_region,
+            0,
+        )
+    } else {
+        let addr = ORIGINAL_PRESENT.load(Ordering::SeqCst);
+        if addr == 0 {
+            return D3D_OK;
+        }
+        let original: PresentFn = std::mem::transmute(addr);
+        original(
+            this,
+            source_rect,
+            dest_rect,
+            dest_window_override,
+            dirty_region,
+        )
+    };
+
+    // chusanApp.exe 严格按 hr == 0 判定 Present 成功，S_PRESENT_* 也必须吞掉并返回 D3D_OK
+    match result {
+        D3D_OK => {
+            if OCCLUDED.swap(false, Ordering::AcqRel) {
+                log_info("D3D9Ex: window restored from occluded state");
+            }
+            D3D_OK
+        }
+        S_PRESENT_OCCLUDED => {
+            if !OCCLUDED.swap(true, Ordering::AcqRel) {
+                log_info("D3D9Ex: display occluded (Alt+Tab / minimized)");
+            }
+            std::thread::sleep(Duration::from_millis(8));
+            D3D_OK
+        }
+        S_PRESENT_MODE_CHANGED => {
+            log_info("D3D9Ex: S_PRESENT_MODE_CHANGED, attempting ResetEx");
+            let _ = reset_ex_with_saved_params(this);
+            D3D_OK
+        }
+        D3DERR_DEVICEHUNG | D3DERR_DEVICELOST | D3DERR_DEVICENOTRESET => {
+            log_warn_throttled(&format!(
+                "D3D9Ex: PresentEx returned 0x{:08X}; checking device state",
+                result as u32
+            ));
+            let check_addr = ORIGINAL_CHECK_DEVICE_STATE.load(Ordering::SeqCst);
+            if check_addr != 0 {
+                let check: CheckDeviceStateFn = std::mem::transmute(check_addr);
+                let state = check(this, GAME_HWND.load(Ordering::SeqCst));
+                if state == S_PRESENT_OCCLUDED {
+                    if !OCCLUDED.swap(true, Ordering::AcqRel) {
+                        log_info("D3D9Ex: display occluded (via CheckDeviceState)");
+                    }
+                    std::thread::sleep(Duration::from_millis(8));
+                    return D3D_OK;
+                }
+            }
+            let _ = reset_ex_with_saved_params(this);
+            D3D_OK
+        }
+        D3DERR_DEVICEREMOVED => {
+            log_error("D3D9Ex: D3DERR_DEVICEREMOVED");
+            result
+        }
+        other => {
+            log_warn_throttled(&format!(
+                "D3D9Ex: unexpected PresentEx result 0x{:08X}",
+                other as u32
+            ));
+            D3D_OK
+        }
+    }
+}
+
+unsafe fn reset_ex_with_saved_params(device: *mut c_void) -> i32 {
+    let reset_ex_addr = ORIGINAL_RESET_EX.load(Ordering::SeqCst);
+    if reset_ex_addr == 0 {
+        return D3DERR_DEVICENOTRESET;
+    }
+    let Some(mut params) = SAVED_PRESENT_PARAMS.lock().ok().and_then(|g| *g) else {
+        log_warn("D3D9Ex: ResetEx skipped because no saved presentation parameters exist");
+        return D3DERR_DEVICENOTRESET;
+    };
+    let mut mode_ex = SAVED_DISPLAY_MODE_EX.lock().ok().and_then(|g| *g);
+    let mode_ptr = if params.windowed == 0 {
+        mode_ex
+            .as_mut()
+            .map_or(std::ptr::null_mut(), |m| m as *mut D3dDisplayModeEx)
+    } else {
+        std::ptr::null_mut()
+    };
+
+    run_reset_callbacks(device, 0);
+    let reset_ex: ResetExFn = std::mem::transmute(reset_ex_addr);
+    let hr = reset_ex(device, &mut params, mode_ptr);
+    if hr == D3D_OK {
+        run_reset_callbacks(device, 1);
+        log_info("D3D9Ex: ResetEx succeeded");
+    } else {
+        log_warn_throttled(&format!("D3D9Ex: ResetEx failed (hr=0x{:08X})", hr as u32));
+    }
+    hr
+}
+
+fn log_warn_throttled(msg: &str) {
+    let freq = QPC_FREQ.load(Ordering::Relaxed) as u64;
+    if freq == 0 {
+        log_warn(msg);
+        return;
+    }
+    let mut now = 0i64;
+    unsafe {
+        QueryPerformanceCounter(&mut now);
+    }
+    let now = now as u64;
+    let last = LAST_EX_WARN_QPC.load(Ordering::Relaxed) as u64;
+    // 最快每秒打印一次，避免设备异常时刷爆日志
+    if last == 0 || now.wrapping_sub(last) >= freq {
+        LAST_EX_WARN_QPC.store(now as usize, Ordering::Relaxed);
+        log_warn(msg);
+    }
+}
+
 pub(super) unsafe extern "system" fn hooked_end_scene(this: *mut c_void) -> i32 {
     let addr = ORIGINAL_END_SCENE.load(Ordering::SeqCst);
     if addr == 0 {
@@ -43,8 +193,53 @@ pub(super) unsafe extern "system" fn hooked_reset(
 ) -> i32 {
     if !presentation_parameters.is_null() {
         PRESENTATION_PARAMETERS.store(presentation_parameters as usize, Ordering::SeqCst);
+        if D3D9EX_ACTIVE.load(Ordering::SeqCst) {
+            let params = *(presentation_parameters as *const D3dPresentParameters);
+            if let Ok(mut guard) = SAVED_PRESENT_PARAMS.lock() {
+                *guard = Some(params);
+            }
+            if params.windowed == 0 {
+                if let Ok(mut guard) = SAVED_DISPLAY_MODE_EX.lock() {
+                    let prev_hz = guard.map(|m| m.refresh_rate).unwrap_or(0);
+                    let hz = if params.full_screen_refresh_rate_in_hz != 0 {
+                        params.full_screen_refresh_rate_in_hz
+                    } else {
+                        prev_hz
+                    };
+                    *guard = Some(D3dDisplayModeEx {
+                        size: std::mem::size_of::<D3dDisplayModeEx>() as u32,
+                        width: params.back_buffer_width,
+                        height: params.back_buffer_height,
+                        refresh_rate: hz,
+                        format: params.back_buffer_format,
+                        scan_line_ordering: D3DSCANLINEORDERING_PROGRESSIVE,
+                    });
+                }
+            }
+        }
     }
     run_reset_callbacks(this, 0);
+
+    if D3D9EX_ACTIVE.load(Ordering::SeqCst) {
+        let reset_ex_addr = ORIGINAL_RESET_EX.load(Ordering::SeqCst);
+        if reset_ex_addr != 0 {
+            let params_ptr = presentation_parameters as *mut D3dPresentParameters;
+            let mut mode_ex = if !params_ptr.is_null() && (*params_ptr).windowed == 0 {
+                SAVED_DISPLAY_MODE_EX.lock().ok().and_then(|g| *g)
+            } else {
+                None
+            };
+            let mode_ptr = mode_ex
+                .as_mut()
+                .map_or(std::ptr::null_mut(), |m| m as *mut D3dDisplayModeEx);
+            let reset_ex: ResetExFn = std::mem::transmute(reset_ex_addr);
+            let result = reset_ex(this, params_ptr, mode_ptr);
+            if result == D3D_OK {
+                run_reset_callbacks(this, 1);
+            }
+            return result;
+        }
+    }
 
     let addr = ORIGINAL_RESET.load(Ordering::SeqCst);
     if addr == 0 {
