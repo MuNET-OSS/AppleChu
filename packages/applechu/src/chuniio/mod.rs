@@ -57,6 +57,15 @@ pub fn init(api: &Api, config: &Config) {
             return;
         }
 
+        match applechu_config::ensure_compat_segatools_ini_if_missing(config.base_dir(), &config.0)
+        {
+            Ok(true) => api.log_info("Generated compatibility segatools.ini for nicochuniio"),
+            Ok(false) => {}
+            Err(err) => api.log_warn(&format!(
+                "Failed to generate compatibility segatools.ini: {err}"
+            )),
+        }
+
         match unsafe { ExternalChuniIo::load(&path) } {
             Ok(external) => {
                 let version = external.api_version;
