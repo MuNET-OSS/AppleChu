@@ -559,3 +559,26 @@ fn immediate_save_defaults_false_and_roundtrips() {
     assert!(reparsed.is_valid());
     assert!(reparsed.gameplay.immediate_save);
 }
+
+#[test]
+fn skip_version_check_defaults_true_and_roundtrips() {
+    let default_cfg = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n",
+    )
+    .unwrap();
+    assert!(default_cfg.advanced.skip_version_check);
+
+    let disabled_cfg = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n[Advanced]\nSkipVersionCheck = false\n",
+    )
+    .unwrap();
+    assert!(disabled_cfg.is_valid());
+    assert!(!disabled_cfg.advanced.skip_version_check);
+    let rendered = disabled_cfg.to_toml();
+    assert!(rendered.contains("SkipVersionCheck = false"));
+    let reparsed = LoadedConfig::parse(".", &rendered).unwrap();
+    assert!(reparsed.is_valid());
+    assert!(!reparsed.advanced.skip_version_check);
+}

@@ -318,6 +318,13 @@ fn render(cfg: &Config, mode: Mode<'_>) -> String {
         cfg.advanced.skip_dns_lan_dwell,
         "跳过 AMDaemon DNS(LAN) 20 秒等待",
     );
+    w.comment("如果账号版本比当前游戏设定的版本高的话，就会不能登录");
+    w.bool(
+        "Advanced",
+        "SkipVersionCheck",
+        cfg.advanced.skip_version_check,
+        "开启这个功能就可以登录了",
+    );
     w.comment("平台兼容模拟（默认开启；真机/segaboot 环境按需关闭）");
     w.bool("Advanced", "Vfs", cfg.advanced.vfs, "");
     w.bool("Advanced", "Pcbid", cfg.advanced.pcbid, "");

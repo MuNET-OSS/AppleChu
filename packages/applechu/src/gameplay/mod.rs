@@ -2,6 +2,7 @@ mod hotkeys;
 pub(crate) mod immediate_save;
 mod restart_song;
 mod skip_outro;
+mod skip_version_check;
 mod skip_warning;
 pub(crate) mod upsert_symbols;
 
@@ -18,6 +19,11 @@ pub fn init(api: &Api, config: &Config) -> Result<(), String> {
         }
     }
     skip_warning::register_skip_warning(api, config.gameplay.skip_warning)?;
+    if config.advanced.skip_version_check {
+        if let Err(error) = skip_version_check::init(api) {
+            api.log_warn(&format!("SkipVersionCheck init failed: {error}"));
+        }
+    }
     if config.gameplay.immediate_save {
         if let Err(err) = immediate_save::init(api) {
             api.log_warn(&format!("ImmediateSave init skipped: {err}"));
@@ -28,6 +34,7 @@ pub fn init(api: &Api, config: &Config) -> Result<(), String> {
 
 pub fn shutdown_all() {
     immediate_save::shutdown();
+    skip_version_check::shutdown();
     skip_warning::shutdown();
     skip_outro::shutdown();
     restart_song::shutdown();

@@ -1482,6 +1482,9 @@ impl ConfigEditor {
             changed |= ui
                 .checkbox(&mut a.skip_dns_lan_dwell, "跳过 DNS(LAN) 20 秒等待")
                 .changed();
+            changed |= ui
+                .checkbox(&mut a.skip_version_check, "跳过版本检查")
+                .changed();
         });
         section_card(ui, None, |ui| {
             changed |= ui.checkbox(&mut a.vfs, "VFS").changed();
@@ -1671,6 +1674,10 @@ impl ConfigEditor {
         exp.set(
             "Advanced.SkipDnsLanDwell",
             cfg.advanced.skip_dns_lan_dwell != def.advanced.skip_dns_lan_dwell,
+        );
+        exp.set(
+            "Advanced.SkipVersionCheck",
+            cfg.advanced.skip_version_check != def.advanced.skip_version_check,
         );
         exp.set("Advanced.Vfs", cfg.advanced.vfs != def.advanced.vfs);
         exp.set("Advanced.Pcbid", cfg.advanced.pcbid != def.advanced.pcbid);

@@ -199,6 +199,7 @@ pub struct AdvancedConfig {
     pub bypass_120hz: bool,
     pub bypass_appuser: bool,
     pub skip_dns_lan_dwell: bool,
+    pub skip_version_check: bool,
     pub vfs: bool,
     pub pcbid: bool,
     pub amvideo: bool,
@@ -240,6 +241,7 @@ impl Default for AdvancedConfig {
             bypass_120hz: true,
             bypass_appuser: true,
             skip_dns_lan_dwell: true,
+            skip_version_check: true,
             vfs: true,
             pcbid: true,
             amvideo: true,
@@ -864,6 +866,7 @@ pub(crate) fn parse_v2(
             p.bool("Bypass120hz", &mut cfg.advanced.bypass_120hz);
             p.bool("BypassAppUser", &mut cfg.advanced.bypass_appuser);
             p.bool("SkipDnsLanDwell", &mut cfg.advanced.skip_dns_lan_dwell);
+            p.bool("SkipVersionCheck", &mut cfg.advanced.skip_version_check);
             p.bool("Vfs", &mut cfg.advanced.vfs);
             p.bool("Pcbid", &mut cfg.advanced.pcbid);
             p.bool("AmVideo", &mut cfg.advanced.amvideo);
