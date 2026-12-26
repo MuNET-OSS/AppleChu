@@ -85,6 +85,9 @@ impl ExternalChuniIo {
             return Err(format!("LoadLibraryW failed for {path}"));
         }
 
+        #[cfg(target_arch = "x86")]
+        crate::proxy::loader::stdio_capture::rebind_loaded_crts();
+
         let loaded = Self::load_from_module(module);
         if loaded.is_err() {
             FreeLibrary(module);

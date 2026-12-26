@@ -386,7 +386,7 @@ fn spawn_stdio_reader(
     std::thread::spawn(move || {
         read_pipe_lines(read_handle, |raw_line| {
             let line = decode_pipe_line(raw_line);
-            if line.is_empty() || deduper.should_suppress_amdaemon(&line) {
+            if line.is_empty() || deduper.should_suppress_stdio(&line) {
                 return;
             }
             write_amdaemon_log(&log_file, level, TAG_AMDAEMON, &line);
