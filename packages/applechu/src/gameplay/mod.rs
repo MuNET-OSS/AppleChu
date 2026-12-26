@@ -1,8 +1,9 @@
 mod hotkeys;
-mod immediate_save;
+pub(crate) mod immediate_save;
 mod restart_song;
 mod skip_outro;
 mod skip_warning;
+pub(crate) mod upsert_symbols;
 
 use crate::config::Config;
 use crate::util::api::Api;
