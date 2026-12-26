@@ -68,6 +68,13 @@ pub extern "C" fn applechu_build_id() -> *const u8 {
     APPLECHU_BUILD_MARKER.as_ptr()
 }
 
+// 导出函数引用常量，防止 MSVC LTO + /OPT:REF 裁切元数据字节
+#[cfg(target_arch = "x86")]
+#[no_mangle]
+pub extern "C" fn applechu_config_meta() -> *const u8 {
+    applechu_config::CONFIG_META_ARRAY.as_ptr()
+}
+
 #[cfg(target_arch = "x86")]
 #[no_mangle]
 pub extern "C" fn chumod_name() -> *const c_char {
