@@ -31,10 +31,33 @@ reconnectInterval=800
 screenshot=0x78";
 
 // AppleChu 接管的段落一律剔除，防止用户误以为在 segatools.ini 里修改能生效
+// [led] 与 [aime] 改为按键位细粒度过滤，保留外部 DLL 仍会读取的专属项
 const MANAGED_SECTIONS: &[&str] = &[
     "dns", "keychip", "netenv", "vfs", "system", "gpio", "pcbid", "amvideo", "dvd", "epay",
-    "clock", "misc", "openssl", "chuniio", "aime", "aimeio", "io4", "led15093", "vfd", "led",
-    "gfx",
+    "clock", "misc", "openssl", "chuniio", "aimeio", "io4", "led15093", "vfd", "gfx",
+];
+
+const MANAGED_LED_KEYS: &[&str] = &[
+    "enable",
+    "cabledoutputpipe",
+    "cabledoutputserial",
+    "controllerledoutputpipe",
+    "controllerledoutputserial",
+    "controllerledoutputopenithm",
+    "serialport",
+    "serialbaud",
+];
+
+const MANAGED_AIME_KEYS: &[&str] = &[
+    "enable",
+    "highbaud",
+    "highbaudrate",
+    "gen",
+    "port",
+    "portno",
+    "portno1",
+    "aimegen",
+    "authdatapath",
 ];
 
 const NICO_UNIQUE_EXPORTS: &[&str] = &[
@@ -138,6 +161,8 @@ pub fn render_compat_segatools_ini(
     let mut io3_extra = Vec::new();
     let mut ir_extra = Vec::new();
     let mut slider_extra = Vec::new();
+    let mut led_extra = Vec::new();
+    let mut aime_extra = Vec::new();
     let mut third_party_sections: Vec<PreservedSection> = Vec::new();
 
     if let Some(source) = existing_ini {
@@ -146,12 +171,18 @@ pub fn render_compat_segatools_ini(
             &mut io3_extra,
             &mut ir_extra,
             &mut slider_extra,
+            &mut led_extra,
+            &mut aime_extra,
             &mut third_party_sections,
         );
     }
 
     let has_controller = uses_external_controller_dll(config);
-    let has_third_party = third_party_sections.iter().any(|s| !s.lines.is_empty());
+    let has_external_aime = matches!(config.cabinet.aime, AimeMode::Dll(_));
+    let write_led = has_controller && !led_extra.is_empty();
+    let write_aime = has_external_aime && !aime_extra.is_empty();
+    let has_third_party =
+        write_led || write_aime || third_party_sections.iter().any(|s| !s.lines.is_empty());
     if !has_controller && !has_third_party && !is_nico {
         return None;
     }
@@ -196,6 +227,22 @@ pub fn render_compat_segatools_ini(
             out.push_str(&format!("cell{}=0x{:02X}\n", idx + 1, key.raw()));
         }
         for line in &slider_extra {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+
+    if write_led {
+        out.push_str("\n[led]\n");
+        for line in &led_extra {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+
+    if write_aime {
+        out.push_str("\n[aime]\n");
+        for line in &aime_extra {
             out.push_str(line);
             out.push('\n');
         }
@@ -298,6 +345,8 @@ fn extract_preserved(
     io3_extra: &mut Vec<String>,
     ir_extra: &mut Vec<String>,
     slider_extra: &mut Vec<String>,
+    led_extra: &mut Vec<String>,
+    aime_extra: &mut Vec<String>,
     third_party_sections: &mut Vec<PreservedSection>,
 ) {
     let cleaned = source.strip_prefix('\u{feff}').unwrap_or(source);
@@ -307,6 +356,8 @@ fn extract_preserved(
         Io3,
         Ir,
         Slider,
+        Led,
+        Aime,
         ThirdParty(usize),
     }
 
@@ -328,6 +379,10 @@ fn extract_preserved(
                     current = Current::Ir;
                 } else if lower == "slider" {
                     current = Current::Slider;
+                } else if lower == "led" {
+                    current = Current::Led;
+                } else if lower == "aime" {
+                    current = Current::Aime;
                 } else if let Some(idx) = third_party_sections
                     .iter()
                     .position(|s| s.name.eq_ignore_ascii_case(raw_name))
@@ -385,6 +440,22 @@ fn extract_preserved(
                         && !matches!(lower.as_str(), "enable" | "path" | "path32" | "path64")
                     {
                         slider_extra.push(trimmed.to_owned());
+                    }
+                }
+            }
+            Current::Led => {
+                if let Some((key, _)) = trimmed.split_once('=') {
+                    let lower = key.trim().to_ascii_lowercase();
+                    if !MANAGED_LED_KEYS.contains(&lower.as_str()) {
+                        led_extra.push(trimmed.to_owned());
+                    }
+                }
+            }
+            Current::Aime => {
+                if let Some((key, _)) = trimmed.split_once('=') {
+                    let lower = key.trim().to_ascii_lowercase();
+                    if !MANAGED_AIME_KEYS.contains(&lower.as_str()) {
+                        aime_extra.push(trimmed.to_owned());
                     }
                 }
             }
@@ -749,5 +820,42 @@ port=52468
         assert!(!rendered.contains("\n[dns]\n"));
         assert!(!rendered.contains("\n[io3]\n"));
         assert!(rendered.contains("[hinata]\nfoo=bar\n"));
+    }
+
+    #[test]
+    fn preserves_unmanaged_led_and_aime_keys_selectively() {
+        let mut cfg = Config::default();
+        cfg.cabinet.controller = ControllerMode::Dll("brokenithm.dll".to_owned());
+        let exp = ExplicitFlags::default();
+
+        let existing = "\
+[led]
+enable=1
+cabLedOutputPipe=1
+serialPort=COM6
+port=COM8
+rate=115200
+[aime]
+enable=1
+highBaud=1
+aimePath=DEVICE\\custom.txt
+scan=0x0D
+";
+        // 非外部 Aime DLL 时不输出 [aime]，但外部控制器保留 [led] 非托管键
+        let rendered_no_aime =
+            render_compat_segatools_ini(&cfg, &exp, Some(existing), false).unwrap();
+        assert!(rendered_no_aime.contains("[led]\nport=COM8\nrate=115200\n"));
+        assert!(!rendered_no_aime.contains("cabLedOutputPipe"));
+        assert!(!rendered_no_aime.contains("serialPort"));
+        assert!(!rendered_no_aime.contains("\n[aime]\n"));
+
+        // 仅使用外部 Aime DLL 时保留 [aime] 非托管键并剔除 enable/highBaud
+        let mut aime_cfg = Config::default();
+        aime_cfg.cabinet.aime = AimeMode::Dll("aimeio.dll".to_owned());
+        let rendered_aime =
+            render_compat_segatools_ini(&aime_cfg, &exp, Some(existing), false).unwrap();
+        assert!(rendered_aime.contains("[aime]\naimePath=DEVICE\\custom.txt\nscan=0x0D\n"));
+        assert!(!rendered_aime.contains("highBaud"));
+        assert!(!rendered_aime.contains("\n[led]\n"));
     }
 }

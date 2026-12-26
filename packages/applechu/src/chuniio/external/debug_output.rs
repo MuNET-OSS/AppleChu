@@ -11,6 +11,10 @@ pub fn install(module: HMODULE) {
     }
 }
 
+pub fn uninstall(module: HMODULE) {
+    debug_output::uninstall(module);
+}
+
 pub fn log_init_status(component: &str, status: i32) {
     let code = u32::from_ne_bytes(status.to_ne_bytes());
     let message = format!("External ChuniIO {component} initialization returned 0x{code:08X}");
