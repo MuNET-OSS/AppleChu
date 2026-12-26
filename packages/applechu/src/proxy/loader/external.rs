@@ -77,6 +77,8 @@ pub(super) unsafe fn load(base_dir: &str, info: &ChuModInfo, api: *mut ChuModAPI
         });
     }
 
+    super::stdio_capture::rebind_loaded_crts();
+
     for pending in sort_mods(pending_mods) {
         let mod_name = pending.file_name;
         let full_path = pending.full_path;

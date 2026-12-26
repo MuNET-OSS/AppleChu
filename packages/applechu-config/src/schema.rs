@@ -150,6 +150,7 @@ pub struct GameplayConfig {
     pub credit_freeze: bool,
     pub skip_warning: bool,
     pub skip_map_animation: bool,
+    pub skip_outro: bool,
     pub disable_song_timer: bool,
     pub max_tracks: Option<i32>,
     pub unlock_all_difficulty: bool,
@@ -822,6 +823,7 @@ pub(crate) fn parse_v2(
         p.bool("CreditFreeze", &mut cfg.gameplay.credit_freeze);
         p.bool("SkipWarning", &mut cfg.gameplay.skip_warning);
         p.bool("SkipMapAnimation", &mut cfg.gameplay.skip_map_animation);
+        p.bool("SkipOutro", &mut cfg.gameplay.skip_outro);
         p.bool("DisableSongTimer", &mut cfg.gameplay.disable_song_timer);
         p.opt_i32("MaxTracks", &mut cfg.gameplay.max_tracks);
         p.bool(

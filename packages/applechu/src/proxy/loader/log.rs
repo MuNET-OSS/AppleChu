@@ -149,6 +149,7 @@ pub fn write_log_inner_level(state: &mut LoaderState, level: LogLevel, msg: &str
 }
 
 pub fn write_log_inner_tagged(state: &mut LoaderState, level: LogLevel, tag: &str, msg: &str) {
+    super::stdio_capture::record_io_line(tag, msg);
     unsafe {
         let mut st: SYSTEMTIME = std::mem::zeroed();
         GetLocalTime(&mut st);

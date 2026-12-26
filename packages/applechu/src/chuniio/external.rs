@@ -53,7 +53,9 @@ unsafe impl Sync for JvsRawFns {}
 
 impl JvsRawFns {
     pub unsafe fn jvs_init(&self) -> i32 {
-        (self.jvs_init)()
+        let status = (self.jvs_init)();
+        debug_output::log_init_status("JVS", status);
+        status
     }
 
     pub unsafe fn jvs_poll(&self, opbtn: &mut u8, beams: &mut u8) {
@@ -83,14 +85,21 @@ impl ExternalChuniIo {
             return Err(format!("LoadLibraryW failed for {path}"));
         }
 
+        #[cfg(target_arch = "x86")]
+        crate::proxy::loader::stdio_capture::rebind_loaded_crts();
+
         let loaded = Self::load_from_module(module);
         if loaded.is_err() {
+            debug_output::uninstall(module);
             FreeLibrary(module);
         }
         loaded
     }
 
     unsafe fn load_from_module(module: HMODULE) -> Result<Self, String> {
+        // 提前安装调试输出捕获，兼容在 chuni_io_get_api_version 内就打印日志的 DLL（如 StavonaIO）
+        debug_output::install(module);
+
         let api_version = resolve_any(
             module,
             &[
@@ -158,24 +167,15 @@ impl ExternalChuniIo {
         )
         .map(|proc| std::mem::transmute(proc));
 
-        let led_init = if api_version >= 0x0102 {
-            resolve_any(module, &[b"chuni_io_led_init\0", b"chu2to3_io_led_init\0"])
-                .map(|proc| std::mem::transmute(proc))
-        } else {
-            None
-        };
-        let led_set_colors = if api_version >= 0x0102 {
-            resolve_any(
-                module,
-                &[b"chuni_io_led_set_colors\0", b"chu2to3_io_led_set_colors\0"],
-            )
-            .map(|proc| std::mem::transmute(proc))
-        } else {
-            None
-        };
-
-        // 仅在 API 版本与必需导出均校验通过后才占用共享调试输出槽位
-        debug_output::install(module);
+        // 部分控制器 DLL（如 yubideck/tasoller/StavonaIO/mux）为保持 v1 IR 顺序仅上报 0x0100/0x0101，
+        // 但真实实现了侧灯/塔灯导出；只要导出存在即解析，api_version 仅用于 IR 映射兼容
+        let led_init = resolve_any(module, &[b"chuni_io_led_init\0", b"chu2to3_io_led_init\0"])
+            .map(|proc| std::mem::transmute(proc));
+        let led_set_colors = resolve_any(
+            module,
+            &[b"chuni_io_led_set_colors\0", b"chu2to3_io_led_set_colors\0"],
+        )
+        .map(|proc| std::mem::transmute(proc));
 
         Ok(Self {
             api_version,

@@ -1271,12 +1271,15 @@ impl ConfigEditor {
                         .changed();
                     ui.end_row();
                     changed |= ui
+                        .checkbox(&mut g.skip_outro, "音符结束后显示跳过按钮")
+                        .changed();
+                    changed |= ui
                         .checkbox(&mut g.disable_song_timer, "关闭选歌倒计时")
                         .changed();
+                    ui.end_row();
                     changed |= ui
                         .checkbox(&mut g.unlock_all_difficulty, "解锁全难度")
                         .changed();
-                    ui.end_row();
                     changed |= ui
                         .checkbox(&mut g.immediate_save, "打一首存一首（实验性）")
                         .changed();
@@ -1577,6 +1580,10 @@ impl ConfigEditor {
         exp.set(
             "Gameplay.SkipMapAnimation",
             cfg.gameplay.skip_map_animation != def.gameplay.skip_map_animation,
+        );
+        exp.set(
+            "Gameplay.SkipOutro",
+            cfg.gameplay.skip_outro != def.gameplay.skip_outro,
         );
         exp.set(
             "Gameplay.DisableSongTimer",

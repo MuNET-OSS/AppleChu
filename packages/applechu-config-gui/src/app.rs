@@ -273,6 +273,12 @@ impl EditorState {
             self.editor.clear_aime_card_dirty();
         }
 
+        let seed_ini = if self.migrated_from_segatools {
+            installer::read_segatools_text(&self.dir).and_then(Result::ok)
+        } else {
+            None
+        };
+
         let (wrote, backup) = self
             .editor
             .loaded()
@@ -285,6 +291,12 @@ impl EditorState {
             match installer::backup_segatools_files(&self.dir) {
                 Ok(backup_name) => {
                     self.migrated_from_segatools = false;
+                    applechu_config::sync_compat_segatools_ini(
+                        &self.dir,
+                        self.editor.loaded(),
+                        seed_ini.as_deref(),
+                    )
+                    .map_err(|err| format!("生成兼容 segatools.ini 失败：{err}"))?;
                     self.set_status(format!("已保存并备份旧文件至 {backup_name} 目录"), false);
                     self.launch_notice = Some(LaunchNotice::SegatoolsMigrated {
                         backup_dir_name: backup_name,
@@ -294,16 +306,20 @@ impl EditorState {
                     return Err(format!("已保存 AppleChu.toml，但备份旧文件失败：{err}"));
                 }
             }
-        } else if let Some(backup_path) = backup {
-            let name = backup_path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("AppleChu.toml.v1.bak");
-            self.set_status(format!("已保存并备份旧配置为 {name}"), false);
-        } else if wrote {
-            self.set_status("已保存", false);
         } else {
-            self.set_status("配置无变化", false);
+            applechu_config::sync_compat_segatools_ini(&self.dir, self.editor.loaded(), None)
+                .map_err(|err| format!("同步兼容 segatools.ini 失败：{err}"))?;
+            if let Some(backup_path) = backup {
+                let name = backup_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("AppleChu.toml.v1.bak");
+                self.set_status(format!("已保存并备份旧配置为 {name}"), false);
+            } else if wrote {
+                self.set_status("已保存", false);
+            } else {
+                self.set_status("配置无变化", false);
+            }
         }
         Ok(())
     }
@@ -2133,6 +2149,82 @@ mod tests {
         assert!(bin.join("backup").join("chusanamhook.dll").exists());
         assert!(bin.join("backup").join("chusanhook_x64.dll").exists());
         assert!(bin.join("backup").join("启动.bat").exists());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn editor_syncs_keys_to_compat_segatools_ini_on_save() {
+        let root = std::env::temp_dir().join(format!(
+            "applechu-gui-compat-segatools-sync-{}",
+            std::process::id()
+        ));
+        let bin = root.join("bin");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&bin).unwrap();
+
+        std::fs::write(bin.join("chusanApp.exe"), b"").unwrap();
+        std::fs::write(bin.join("winhttp.dll"), b"").unwrap();
+        std::fs::write(bin.join("winmm.dll"), b"").unwrap();
+        std::fs::write(bin.join("custom_io.dll"), b"").unwrap();
+        std::fs::write(
+            bin.join("segatools.ini"),
+            "\
+[dns]
+default=play.example.com
+[keychip]
+id=A69E-01A88888888
+[chuniio]
+path=custom_io.dll
+[io3]
+test=0x70
+service=0x71
+ir=0xAA
+[nico]
+port=COM5
+",
+        )
+        .unwrap();
+
+        let mut app = ConfigApp::new_with_embedded(
+            LaunchTarget {
+                cli_dir: None,
+                exe_path: None,
+                exe_dir: bin.clone(),
+                post_update_dlls: false,
+                post_update_done: false,
+                initial_install_dir: None,
+            },
+            EmbeddedDlls {
+                winhttp: None,
+                winmm: None,
+            },
+        );
+        let AppMode::Editor(state) = &mut app.mode else {
+            panic!("期望进入编辑模式");
+        };
+        assert!(state.migrated_from_segatools);
+        state.save().unwrap();
+
+        let first = std::fs::read_to_string(bin.join("segatools.ini")).unwrap();
+        assert!(!first.contains("[dns]"));
+        assert!(!first.contains("[keychip]"));
+        assert!(first.contains("test=0x70"));
+        assert!(first.contains("service=0x71"));
+        assert!(first.contains("[nico]\nport=COM5\n"));
+
+        // 修改 TestKey / ServiceKey 后再次保存，segatools.ini 应同步更新并保留 [nico]
+        state.editor.loaded_mut().config.cabinet.test_key = applechu_config::VirtualKey::new(0x74);
+        state.editor.loaded_mut().config.cabinet.service_key =
+            applechu_config::VirtualKey::new(0x75);
+        state.editor.mark_changed();
+        state.save().unwrap();
+
+        let updated = std::fs::read_to_string(bin.join("segatools.ini")).unwrap();
+        assert!(updated.contains("test=0x74"));
+        assert!(updated.contains("service=0x75"));
+        assert!(updated.contains("ir=0xAA"));
+        assert!(updated.contains("[nico]\nport=COM5\n"));
 
         let _ = std::fs::remove_dir_all(&root);
     }

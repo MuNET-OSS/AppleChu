@@ -6,6 +6,7 @@ mod migrate;
 mod render;
 mod schema;
 mod segatools;
+mod segatools_compat;
 mod types;
 mod version;
 
@@ -39,6 +40,11 @@ pub use schema::{
     EXAMPLE_KEYCHIP,
 };
 pub use segatools::{migrate_segatools_ini, SEGATOOLS_FILENAME};
+pub use segatools_compat::{
+    config_uses_nico_chuniio, ensure_compat_segatools_ini_if_missing, is_nico_chuniio_bytes,
+    is_nico_chuniio_dll, render_compat_segatools_ini, sync_compat_segatools_ini,
+    uses_external_controller_dll, uses_external_io_dll,
+};
 pub use types::{AimeMode, CabinetMode, ControllerMode, VirtualKey};
 
 pub const CONFIG_VERSION: i64 = 2;
@@ -391,13 +397,17 @@ fn backup_v1_file(base_dir: &Path, original: &str) -> Result<PathBuf, std::io::E
     ))
 }
 
-fn write_atomic(target: &Path, content: &str) -> Result<(), std::io::Error> {
+pub(crate) fn write_atomic(target: &Path, content: &str) -> Result<(), std::io::Error> {
     if let Some(parent) = target.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)?;
         }
     }
-    let temp = target.with_extension(format!("toml.{}.tmp", std::process::id()));
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("config");
+    let temp = target.with_file_name(format!("{file_name}.{}.tmp", std::process::id()));
     fs::write(&temp, content)?;
 
     #[cfg(windows)]

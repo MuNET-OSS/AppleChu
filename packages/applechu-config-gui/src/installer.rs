@@ -175,14 +175,16 @@ pub fn perform_install(
     let mut migrated_segatools = false;
     let mut backup_dir_name = None;
 
-    if let Some(result) = load_segatools_if_no_config(target_dir) {
-        let loaded = result?;
+    if let Some(result) = load_segatools_with_raw_if_no_config(target_dir) {
+        let (loaded, raw_segatools) = result?;
         // 即使缺少有效 Keychip 也要先安全落盘，避免随后移走 segatools.ini 导致配置丢失
         loaded
             .write_rendered_atomic()
             .map_err(|err| format!("写入 AppleChu.toml 失败：{err}"))?;
 
         let backup_name = backup_segatools_files(target_dir)?;
+        applechu_config::sync_compat_segatools_ini(target_dir, &loaded, Some(&raw_segatools))
+            .map_err(|err| format!("生成兼容 segatools.ini 失败：{err}"))?;
         migrated_segatools = true;
         backup_dir_name = Some(backup_name);
     }
@@ -217,11 +219,8 @@ fn relocate_self(src_exe: &Path, target_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// 若目录内无 `AppleChu.toml` 但存在 `segatools.ini`，读取并返回差量迁移后的配置。
-pub(crate) fn load_segatools_if_no_config(dir: &Path) -> Option<Result<LoadedConfig, String>> {
-    if find_child_ci(dir, CONFIG_FILENAME).is_some_and(|p| p.is_file()) {
-        return None;
-    }
+/// 读取目录内 `segatools.ini` 原始文本（忽略文件名大小写）。
+pub(crate) fn read_segatools_text(dir: &Path) -> Option<Result<String, String>> {
     let segatools_path = find_child_ci(dir, SEGATOOLS_FILENAME).filter(|p| p.is_file())?;
     let bytes = match fs::read(&segatools_path) {
         Ok(b) => b,
@@ -231,7 +230,25 @@ pub(crate) fn load_segatools_if_no_config(dir: &Path) -> Option<Result<LoadedCon
         Ok(s) => s,
         Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
     };
-    Some(Ok(LoadedConfig::from_segatools_ini(dir, &text)))
+    Some(Ok(text))
+}
+
+fn load_segatools_with_raw_if_no_config(
+    dir: &Path,
+) -> Option<Result<(LoadedConfig, String), String>> {
+    if find_child_ci(dir, CONFIG_FILENAME).is_some_and(|p| p.is_file()) {
+        return None;
+    }
+    let text = match read_segatools_text(dir)? {
+        Ok(text) => text,
+        Err(err) => return Some(Err(err)),
+    };
+    Some(Ok((LoadedConfig::from_segatools_ini(dir, &text), text)))
+}
+
+/// 若目录内无 `AppleChu.toml` 但存在 `segatools.ini`，读取并返回差量迁移后的配置。
+pub(crate) fn load_segatools_if_no_config(dir: &Path) -> Option<Result<LoadedConfig, String>> {
+    load_segatools_with_raw_if_no_config(dir).map(|res| res.map(|(loaded, _)| loaded))
 }
 
 pub(crate) fn backup_segatools_files(target_dir: &Path) -> Result<String, String> {
@@ -490,6 +507,53 @@ mod tests {
             fs::read(bdir.join("启动_parent.bat")).unwrap(),
             b"@echo outer"
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn install_with_external_chuniio_keeps_stripped_segatools_ini() {
+        let root = make_temp_dir("ext-chuniio-migrate");
+        let bin = root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let src_exe = root.join(CONFIG_EXE_NAME);
+        fs::write(&src_exe, b"SELF-EXE").unwrap();
+
+        fs::write(bin.join("chusanApp.exe"), b"").unwrap();
+        fs::write(bin.join("custom_io.dll"), b"").unwrap();
+        let original_ini = "\
+[dns]
+default=play.example.com
+[keychip]
+id=A69E-01A88888888
+[chuniio]
+path=custom_io.dll
+[io3]
+test=0x73
+ir=0xAA
+[nico]
+port=COM9
+";
+        fs::write(bin.join("segatools.ini"), original_ini).unwrap();
+
+        let outcome = perform_install(Some(&src_exe), &bin, FAKE_DLLS).unwrap();
+        assert!(outcome.migrated_segatools);
+
+        // 备份目录保留原始完整 segatools.ini
+        assert_eq!(
+            fs::read_to_string(bin.join("backup").join("segatools.ini")).unwrap(),
+            original_ini
+        );
+
+        // 工作目录写入精简兼容 segatools.ini（剔除 dns/keychip/chuniio，保留 io3 与 nico）
+        let compat = fs::read_to_string(bin.join("segatools.ini")).unwrap();
+        assert!(compat.starts_with("; 此文件由 AppleChu 自动同步"));
+        assert!(!compat.contains("[dns]"));
+        assert!(!compat.contains("[keychip]"));
+        assert!(!compat.contains("[chuniio]"));
+        assert!(compat.contains("test=0x73"));
+        assert!(compat.contains("ir=0xAA"));
+        assert!(compat.contains("[nico]\nport=COM9\n"));
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -93,6 +93,7 @@ impl BodyColor {
 pub const TAG_APPLECHU: &str = "AppleChu";
 pub const TAG_APPLECHU_AMDAEMON: &str = "AppleChu AMDaemon";
 pub const TAG_AMDAEMON: &str = "AMDaemon";
+pub const TAG_CHUSAN: &str = "Chusan";
 pub const TAG_CHUNIIO: &str = "ChuniIO";
 pub const TAG_AIMEIO: &str = "AimeIO";
 pub const MAX_PIPE_LINE_BYTES: usize = 16 * 1024;
@@ -128,7 +129,7 @@ pub fn tag_ansi(tag: &str) -> &'static str {
     match tag {
         TAG_APPLECHU => ANSI_CYAN,
         TAG_APPLECHU_AMDAEMON => ANSI_BLUE,
-        TAG_AMDAEMON => ANSI_WHITE,
+        TAG_AMDAEMON | TAG_CHUSAN => ANSI_WHITE,
         TAG_CHUNIIO | TAG_AIMEIO => ANSI_MAGENTA,
         _ => ANSI_MOD,
     }
@@ -357,7 +358,7 @@ impl StdioDeduper {
         self.record_at(message, Instant::now());
     }
 
-    pub fn should_suppress_amdaemon(&self, line: &str) -> bool {
+    pub fn should_suppress_stdio(&self, line: &str) -> bool {
         let now = Instant::now();
         if self.try_consume_at(line, now) {
             return true;
@@ -502,6 +503,7 @@ mod tests {
         assert_eq!(tag_ansi(TAG_APPLECHU), ANSI_CYAN);
         assert_eq!(tag_ansi(TAG_APPLECHU_AMDAEMON), ANSI_BLUE);
         assert_eq!(tag_ansi(TAG_AMDAEMON), ANSI_WHITE);
+        assert_eq!(tag_ansi(TAG_CHUSAN), ANSI_WHITE);
         assert_eq!(tag_ansi(TAG_CHUNIIO), ANSI_MAGENTA);
         assert_eq!(tag_ansi(TAG_AIMEIO), ANSI_MAGENTA);
         assert_eq!(tag_ansi("SomeExternalMod"), ANSI_MOD);

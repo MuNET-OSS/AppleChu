@@ -1,9 +1,16 @@
-use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+use windows_sys::Win32::Foundation::{
+    DuplicateHandle, DUPLICATE_SAME_ACCESS, GENERIC_READ, GENERIC_WRITE, HANDLE,
+    INVALID_HANDLE_VALUE,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+};
 use windows_sys::Win32::System::Console::{
     AllocConsole, GetConsoleMode, GetStdHandle, SetConsoleMode, SetConsoleOutputCP,
     SetConsoleTitleA, ENABLE_PROCESSED_OUTPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING,
     STD_OUTPUT_HANDLE,
 };
+use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 use super::log::{write_banner_line, ANSI_CYAN};
 use super::pe;
@@ -31,15 +38,65 @@ pub unsafe fn init(state: &mut LoaderState, console_enabled: bool) {
         SetConsoleTitleA(b"AppleChu\0".as_ptr());
     }
 
-    state.output = match console_ansi_enabled(handle, console_enabled) {
+    // 在重绑 stdout/stderr 管道与 CRT fd 之前复制独立输出句柄，避免自写自读或被 _dup2 误关
+    let output_handle = duplicate_output_handle(handle, console_enabled);
+    state.output = match console_ansi_enabled(output_handle, console_enabled) {
         Some(ansi_enabled) => OutputSink::Console {
-            handle,
+            handle: output_handle,
             ansi_enabled,
         },
-        None => OutputSink::Stream(handle),
+        None => OutputSink::Stream(output_handle),
     };
 
     print_banner(state);
+}
+
+fn duplicate_output_handle(handle: HANDLE, is_allocated_console: bool) -> HANDLE {
+    let mut dup: HANDLE = std::ptr::null_mut();
+    let process = unsafe { GetCurrentProcess() };
+    if unsafe {
+        DuplicateHandle(
+            process,
+            handle,
+            process,
+            &mut dup,
+            0,
+            0,
+            DUPLICATE_SAME_ACCESS,
+        )
+    } != 0
+        && !dup.is_null()
+        && dup != INVALID_HANDLE_VALUE
+    {
+        return dup;
+    }
+    if is_allocated_console {
+        const CONOUT: [u16; 8] = [
+            b'C' as u16,
+            b'O' as u16,
+            b'N' as u16,
+            b'O' as u16,
+            b'U' as u16,
+            b'T' as u16,
+            b'$' as u16,
+            0,
+        ];
+        let conout = unsafe {
+            CreateFileW(
+                CONOUT.as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        if !conout.is_null() && conout != INVALID_HANDLE_VALUE {
+            return conout;
+        }
+    }
+    handle
 }
 
 unsafe fn console_ansi_enabled(

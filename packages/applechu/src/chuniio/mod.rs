@@ -57,6 +57,15 @@ pub fn init(api: &Api, config: &Config) {
             return;
         }
 
+        match applechu_config::ensure_compat_segatools_ini_if_missing(config.base_dir(), &config.0)
+        {
+            Ok(true) => api.log_info("Generated compatibility segatools.ini for nicochuniio"),
+            Ok(false) => {}
+            Err(err) => api.log_warn(&format!(
+                "Failed to generate compatibility segatools.ini: {err}"
+            )),
+        }
+
         match unsafe { ExternalChuniIo::load(&path) } {
             Ok(external) => {
                 let version = external.api_version;
@@ -130,6 +139,14 @@ pub fn jvs_poll(opbtn: &mut u8, beams: &mut u8) {
         return;
     }
 
+    // 单 DLL 模式下由 chu2to3 发布线程独占轮询外部 DLL 的 JVS，避免与 io4 采样线程无锁并发调用
+    #[cfg(all(windows, target_pointer_width = "32"))]
+    if let Some(state) = chu2to3::producer_read() {
+        *opbtn = state.opbtn;
+        *beams = state.beams;
+        return;
+    }
+
     if let Ok(guard) = EXTERNAL.lock() {
         if let Some(external) = guard.as_ref() {
             unsafe { external.jvs_poll(opbtn, beams) };
@@ -177,6 +194,12 @@ pub fn jvs_poll(opbtn: &mut u8, beams: &mut u8) {
 pub fn jvs_read_coin_counter() -> u16 {
     #[cfg(all(windows, target_pointer_width = "64"))]
     if let Some(state) = chu2to3::read() {
+        return state.coin_counter;
+    }
+
+    // 与 jvs_poll 一致，单 DLL 模式下直接复用发布线程快照，避免并发触发外部 DLL 投币计数竞态
+    #[cfg(all(windows, target_pointer_width = "32"))]
+    if let Some(state) = chu2to3::producer_read() {
         return state.coin_counter;
     }
 

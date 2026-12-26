@@ -255,7 +255,7 @@ fn spawn_reader(read_handle: usize, level: LogLevel) {
 
 fn emit_line(level: LogLevel, raw: &[u8]) {
     let line = decode_pipe_line(raw);
-    if !line.is_empty() && !IO_DEDUPER.should_suppress_amdaemon(&line) {
+    if !line.is_empty() && !IO_DEDUPER.should_suppress_stdio(&line) {
         crate::console::write_tagged(level, TAG_AMDAEMON, &line, None);
     }
 }

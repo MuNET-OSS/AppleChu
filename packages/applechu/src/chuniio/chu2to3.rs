@@ -1,7 +1,7 @@
 //! chu2to3 共享内存桥
 //! x86 游戏侧写入 JVS 状态，x64 AM Daemon 侧按固定布局读取
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
@@ -44,6 +44,8 @@ static PRODUCER_INITIALIZED: AtomicBool = AtomicBool::new(false);
 static PRODUCER_FNS: Mutex<Option<JvsRawFns>> = Mutex::new(None);
 static MAPPING_HANDLE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static MAPPING_VIEW: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+// 进程内无锁快照，供 x86 侧 IO4 采样线程直接复用发布线程结果
+static PRODUCER_SNAPSHOT: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(all(windows, target_pointer_width = "64"))]
 use std::sync::OnceLock;
@@ -54,7 +56,6 @@ use windows_sys::Win32::System::Memory::{OpenFileMappingW, FILE_MAP_READ};
 #[cfg(all(windows, target_pointer_width = "64"))]
 static CONSUMER: OnceLock<SharedMemoryConsumer> = OnceLock::new();
 
-#[cfg(all(windows, target_pointer_width = "64"))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct SharedData {
     pub coin_counter: u16,
@@ -63,7 +64,6 @@ pub(super) struct SharedData {
     version: u16,
 }
 
-#[cfg(all(windows, target_pointer_width = "64"))]
 impl SharedData {
     fn decode(bytes: [u8; SHARED_DATA_LEN]) -> Self {
         Self {
@@ -72,6 +72,29 @@ impl SharedData {
             beams: bytes[3],
             version: u16::from_le_bytes([bytes[4], bytes[5]]),
         }
+    }
+
+    fn encode(self) -> [u8; SHARED_DATA_LEN] {
+        let mut buf = [0u8; SHARED_DATA_LEN];
+        buf[0..2].copy_from_slice(&self.coin_counter.to_le_bytes());
+        buf[2] = self.opbtn;
+        buf[3] = self.beams;
+        buf[4..6].copy_from_slice(&self.version.to_le_bytes());
+        buf
+    }
+
+    fn to_u64(self) -> u64 {
+        let encoded = self.encode();
+        let mut wide = [0u8; 8];
+        wide[..SHARED_DATA_LEN].copy_from_slice(&encoded);
+        u64::from_le_bytes(wide)
+    }
+
+    fn from_u64(value: u64) -> Self {
+        let wide = value.to_le_bytes();
+        let mut encoded = [0u8; SHARED_DATA_LEN];
+        encoded.copy_from_slice(&wide[..SHARED_DATA_LEN]);
+        Self::decode(encoded)
     }
 }
 
@@ -176,14 +199,17 @@ unsafe impl Send for ShmemView {}
 
 impl ShmemView {
     fn write(&self, coin: u16, opbtn: u8, beams: u8, version: u16) {
-        let mut buf = [0u8; SHARED_DATA_LEN];
-        buf[0..2].copy_from_slice(&coin.to_le_bytes());
-        buf[2] = opbtn;
-        buf[3] = beams;
-        buf[4..6].copy_from_slice(&version.to_le_bytes());
+        let data = SharedData {
+            coin_counter: coin,
+            opbtn,
+            beams,
+            version,
+        };
+        let buf = data.encode();
         unsafe {
             std::ptr::copy_nonoverlapping(buf.as_ptr(), self.0, SHARED_DATA_LEN);
         }
+        PRODUCER_SNAPSHOT.store(data.to_u64(), Ordering::Release);
     }
 }
 
@@ -276,7 +302,17 @@ pub fn producer_active() -> bool {
     STARTED.load(Ordering::Acquire)
 }
 
-#[cfg(all(test, windows, target_pointer_width = "64"))]
+#[cfg(all(windows, target_pointer_width = "32"))]
+pub(super) fn producer_read() -> Option<SharedData> {
+    if !producer_active() {
+        return None;
+    }
+    Some(SharedData::from_u64(
+        PRODUCER_SNAPSHOT.load(Ordering::Acquire),
+    ))
+}
+
+#[cfg(test)]
 mod consumer_tests {
     use super::*;
 
@@ -291,5 +327,19 @@ mod consumer_tests {
                 version: 0x0102,
             }
         );
+    }
+
+    #[test]
+    fn shared_data_u64_round_trip() {
+        let data = SharedData {
+            coin_counter: 0x1234,
+            opbtn: 0x05,
+            beams: 0x3F,
+            version: 0x0102,
+        };
+        let encoded = data.encode();
+        assert_eq!(encoded, [0x34, 0x12, 0x05, 0x3F, 0x02, 0x01]);
+        assert_eq!(SharedData::decode(encoded), data);
+        assert_eq!(SharedData::from_u64(data.to_u64()), data);
     }
 }

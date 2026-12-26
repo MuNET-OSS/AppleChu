@@ -13,6 +13,7 @@ pub mod pe;
 pub mod scanner;
 pub mod seh;
 pub mod state;
+pub mod stdio_capture;
 
 use std::ffi::c_char;
 use std::fs::File;
@@ -61,6 +62,9 @@ pub unsafe fn load_mods() {
         &format!("Game-side initialization: directory={base_dir}"),
     );
     drop(state);
+
+    // 必须在释放 STATE 锁后启动管道捕获，避免读线程回写日志时死锁
+    stdio_capture::install();
 
     api_impl::init();
 
