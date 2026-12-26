@@ -536,3 +536,26 @@ fn validate_preserves_parse_errors_and_ascii_symbols_and_merges_unknown_sections
     assert!(rendered.contains("#~ NewKey = 1"));
     assert!(rendered.contains("#~ OldKey = 2"));
 }
+
+#[test]
+fn immediate_save_defaults_false_and_roundtrips() {
+    let default_cfg = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n",
+    )
+    .unwrap();
+    assert!(!default_cfg.gameplay.immediate_save);
+
+    let enabled_cfg = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n[Gameplay]\nImmediateSave = true\n",
+    )
+    .unwrap();
+    assert!(enabled_cfg.is_valid());
+    assert!(enabled_cfg.gameplay.immediate_save);
+    let rendered = enabled_cfg.to_toml();
+    assert!(rendered.contains("ImmediateSave = true"));
+    let reparsed = LoadedConfig::parse(".", &rendered).unwrap();
+    assert!(reparsed.is_valid());
+    assert!(reparsed.gameplay.immediate_save);
+}

@@ -243,6 +243,12 @@ fn render(cfg: &Config, mode: Mode<'_>) -> String {
         cfg.gameplay.unlock_all_difficulty,
         "直接解锁全部难度",
     );
+    w.bool(
+        "Gameplay",
+        "ImmediateSave",
+        cfg.gameplay.immediate_save,
+        "打完一首歌立即向服务器保存成绩（实验性）",
+    );
     w.comment("自定义版本号显示文本（取消注释生效）");
     w.opt_str(
         "Gameplay",

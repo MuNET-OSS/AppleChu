@@ -1,6 +1,6 @@
 use std::ffi::c_void;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use crate::autoplay;
@@ -56,9 +56,25 @@ const FPS_MARGIN: f32 = 12.0;
 const AUTOPLAY_WIDTH: f32 = 220.0;
 const AUTOPLAY_HEIGHT: f32 = 36.0;
 const AUTOPLAY_MARGIN: f32 = 20.0;
+const SAVE_WIDTH: f32 = 160.0;
+const SAVE_HEIGHT: f32 = 36.0;
+const SAVE_GAP: f32 = 8.0;
+const SAVED_VISIBLE_MS: u64 = 2000;
+const FAILED_VISIBLE_MS: u64 = 4000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum SaveStatus {
+    Idle = 0,
+    Saving = 1,
+    Saved = 2,
+    Failed = 3,
+}
 
 static FPS_VISIBLE: AtomicBool = AtomicBool::new(false);
 static FPS_X10: AtomicU32 = AtomicU32::new(0);
+// 低 2 位存 SaveStatus，高 62 位存毫秒时间戳，单次原子读写保证状态与时间戳一致
+static SAVE_STATE: AtomicU64 = AtomicU64::new(0);
 static TEXT_CACHE: OnceLock<Mutex<Vec<CachedTextTexture>>> = OnceLock::new();
 
 #[repr(C)]
@@ -158,6 +174,29 @@ pub fn set_fps_x10(fps_x10: u32) {
     FPS_X10.store(fps_x10, Ordering::Relaxed);
 }
 
+fn pack_save_state(status: SaveStatus, now_ms: u64) -> u64 {
+    (now_ms << 2) | (status as u64 & 0b11)
+}
+
+fn unpack_save_state(packed: u64) -> (u8, u64) {
+    ((packed & 0b11) as u8, packed >> 2)
+}
+
+pub fn set_save_status(status: SaveStatus) {
+    let now = unsafe { GetTickCount64() };
+    SAVE_STATE.store(pack_save_state(status, now), Ordering::Release);
+}
+
+fn resolve_save_label(status: u8, updated_ms: u64, now_ms: u64) -> Option<&'static str> {
+    let elapsed = now_ms.saturating_sub(updated_ms);
+    match status {
+        x if x == SaveStatus::Saving as u8 => Some("正在保存..."),
+        x if x == SaveStatus::Saved as u8 && elapsed < SAVED_VISIBLE_MS => Some("已保存"),
+        x if x == SaveStatus::Failed as u8 && elapsed < FAILED_VISIBLE_MS => Some("保存失败"),
+        _ => None,
+    }
+}
+
 pub unsafe fn render(device: *mut c_void) {
     if device.is_null() {
         return;
@@ -175,7 +214,7 @@ pub unsafe fn render(device: *mut c_void) {
         return;
     }
 
-    let mut labels = Vec::with_capacity(2);
+    let mut labels = Vec::with_capacity(3);
 
     if FPS_VISIBLE.load(Ordering::Relaxed) {
         let fps_x10 = FPS_X10.load(Ordering::Relaxed);
@@ -196,13 +235,27 @@ pub unsafe fn render(device: *mut c_void) {
     } else {
         None
     };
+    let mut right_y = AUTOPLAY_MARGIN;
     if let Some(text) = autoplay_text {
         labels.push(Label {
             text: text.to_owned(),
             x: viewport.width as f32 - AUTOPLAY_MARGIN - AUTOPLAY_WIDTH,
-            y: AUTOPLAY_MARGIN,
+            y: right_y,
             width: AUTOPLAY_WIDTH,
             height: AUTOPLAY_HEIGHT,
+            color: TEXT_COLOR,
+        });
+        right_y += AUTOPLAY_HEIGHT + SAVE_GAP;
+    }
+
+    let (save_status, save_updated_ms) = unpack_save_state(SAVE_STATE.load(Ordering::Acquire));
+    if let Some(text) = resolve_save_label(save_status, save_updated_ms, GetTickCount64()) {
+        labels.push(Label {
+            text: text.to_owned(),
+            x: viewport.width as f32 - AUTOPLAY_MARGIN - SAVE_WIDTH,
+            y: right_y,
+            width: SAVE_WIDTH,
+            height: SAVE_HEIGHT,
             color: TEXT_COLOR,
         });
     }
@@ -777,4 +830,50 @@ extern "system" {
     fn SetTextColor(hdc: usize, color: u32) -> u32;
     fn GetTextExtentPoint32W(hdc: usize, text: *const u16, count: i32, size: *mut Size) -> i32;
     fn TextOutW(hdc: usize, x: i32, y: i32, text: *const u16, count: i32) -> i32;
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetTickCount64() -> u64;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_save_label_handles_status_and_timeouts() {
+        assert_eq!(resolve_save_label(SaveStatus::Idle as u8, 100, 100), None);
+        assert_eq!(
+            resolve_save_label(SaveStatus::Saving as u8, 100, 60_000),
+            Some("正在保存...")
+        );
+        assert_eq!(
+            resolve_save_label(SaveStatus::Saved as u8, 100, 2099),
+            Some("已保存")
+        );
+        assert_eq!(resolve_save_label(SaveStatus::Saved as u8, 100, 2100), None);
+        assert_eq!(
+            resolve_save_label(SaveStatus::Failed as u8, 100, 4099),
+            Some("保存失败")
+        );
+        assert_eq!(
+            resolve_save_label(SaveStatus::Failed as u8, 100, 4100),
+            None
+        );
+    }
+
+    #[test]
+    fn pack_and_unpack_save_state_roundtrips_status_and_timestamp() {
+        let ts = 0x1234_5678_9ABCu64;
+        for status in [
+            SaveStatus::Idle,
+            SaveStatus::Saving,
+            SaveStatus::Saved,
+            SaveStatus::Failed,
+        ] {
+            let packed = pack_save_state(status, ts);
+            assert_eq!(unpack_save_state(packed), (status as u8, ts));
+        }
+    }
 }

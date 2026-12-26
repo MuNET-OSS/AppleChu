@@ -1,4 +1,5 @@
 mod hotkeys;
+mod immediate_save;
 mod restart_song;
 mod skip_outro;
 mod skip_warning;
@@ -15,10 +16,17 @@ pub fn init(api: &Api, config: &Config) -> Result<(), String> {
             api.log_warn(&format!("SkipOutro init failed: {error}"));
         }
     }
-    skip_warning::register_skip_warning(api, config.gameplay.skip_warning)
+    skip_warning::register_skip_warning(api, config.gameplay.skip_warning)?;
+    if config.gameplay.immediate_save {
+        if let Err(err) = immediate_save::init(api) {
+            api.log_warn(&format!("ImmediateSave init skipped: {err}"));
+        }
+    }
+    Ok(())
 }
 
 pub fn shutdown_all() {
+    immediate_save::shutdown();
     skip_warning::shutdown();
     skip_outro::shutdown();
     restart_song::shutdown();
