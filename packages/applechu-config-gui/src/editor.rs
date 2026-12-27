@@ -1488,11 +1488,18 @@ impl ConfigEditor {
                         Some("开关自动游玩；打歌途中开启过会在结算时屏蔽本次成绩上传"),
                         output,
                     );
-                    self.key_row(ui, "重开乐曲", KeySlot::RestartSong, true, None, output);
+                    self.key_row(
+                        ui,
+                        "重开乐曲（实验性）",
+                        KeySlot::RestartSong,
+                        true,
+                        None,
+                        output,
+                    );
                     self.key_row(ui, "跳过乐曲", KeySlot::SkipSong, true, None, output);
                     self.key_row(
                         ui,
-                        "提前结束本局",
+                        "提前结束本局（实验性）",
                         KeySlot::EndPlay,
                         true,
                         Some("在选歌或打歌途中提前结束本局并跳转到结算页面"),

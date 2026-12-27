@@ -258,7 +258,7 @@ fn render(cfg: &Config, mode: Mode<'_>) -> String {
     );
     w.comment("自动游玩热键（取消注释即启用；游玩中开启会在结算时屏蔽成绩上传）");
     w.opt_vk("Gameplay", "AutoplayKey", cfg.gameplay.autoplay_key, "Home");
-    w.comment("热键重开当前歌曲（取消注释即启用）");
+    w.comment("热键重开当前歌曲（实验性，取消注释即启用）");
     w.opt_vk(
         "Gameplay",
         "RestartSongKey",
@@ -267,7 +267,7 @@ fn render(cfg: &Config, mode: Mode<'_>) -> String {
     );
     w.comment("打歌中途热键跳关（取消注释即启用）");
     w.opt_vk("Gameplay", "SkipSongKey", cfg.gameplay.skip_song_key, "F6");
-    w.comment("提前结束本局热键（选歌/打歌途中可用，取消注释即启用）");
+    w.comment("提前结束本局热键（实验性，选歌/打歌途中可用，取消注释即启用）");
     w.opt_vk("Gameplay", "EndPlayKey", cfg.gameplay.end_play_key, "F7");
     w.unknown_for("Gameplay");
 
