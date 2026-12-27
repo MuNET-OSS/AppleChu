@@ -124,6 +124,7 @@ struct EditorState {
     migrated_from_segatools: bool,
     allow_close: bool,
     show_version_page: bool,
+    was_focused: bool,
 }
 
 impl EditorState {
@@ -163,6 +164,7 @@ impl EditorState {
             migrated_from_segatools,
             allow_close: false,
             show_version_page: false,
+            was_focused: true,
         }
     }
 
@@ -764,13 +766,19 @@ impl EditorState {
         let has_dll_banner = !self.dll_report.is_ok();
         let has_migration = self.editor.migrated_from_v1();
         let has_segatools_migration = self.migrated_from_segatools;
+        let option_conflict = self.editor.option_dir_conflict_message();
         let errors: Vec<String> = self
             .editor
             .errors()
             .into_iter()
             .map(|d| d.message.clone())
             .collect();
-        if !has_dll_banner && !has_migration && !has_segatools_migration && errors.is_empty() {
+        if !has_dll_banner
+            && !has_migration
+            && !has_segatools_migration
+            && option_conflict.is_none()
+            && errors.is_empty()
+        {
             return;
         }
 
@@ -885,6 +893,10 @@ impl EditorState {
                         BANNER_INFO_TEXT,
                         "已从 segatools.ini 载入配置，点击保存将生成 AppleChu.toml 并将旧文件移至 backup 目录",
                     );
+                }
+
+                if let Some(conflict) = option_conflict.as_deref() {
+                    banner_box(ui, BANNER_ERR_BG, BANNER_ERR_TEXT, conflict);
                 }
 
                 if !errors.is_empty() {
@@ -1002,6 +1014,12 @@ impl EditorState {
         repaint: &Arc<dyn Fn() + Send + Sync>,
     ) {
         let ctx = ui.ctx().clone();
+        // 用户从外部整理重复目录后切回配置器窗口时重新检测
+        let focused = ctx.input(|i| i.focused);
+        if focused && !self.was_focused {
+            self.editor.refresh_option_dir();
+        }
+        self.was_focused = focused;
         self.drop_rects.clear();
 
         self.draw_top_banners(ui, embedded);

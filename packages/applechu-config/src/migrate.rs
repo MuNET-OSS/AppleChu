@@ -1035,13 +1035,17 @@ pub fn migrate_v1_to_v2(
                 );
             }
             if let Some(v) = get_str(t, "Option") {
-                set_str_if_diff(
-                    &mut cfg.advanced.option,
-                    v,
-                    &default.advanced.option,
-                    &mut exp,
-                    "Advanced.Option",
-                );
+                let trimmed = v.trim();
+                if !trimmed.is_empty()
+                    && !trimmed
+                        .replace('/', "\\")
+                        .eq_ignore_ascii_case(&crate::DEFAULT_OPTION_DIR.replace('/', "\\"))
+                {
+                    cfg.advanced.option = Some(trimmed.to_owned());
+                    exp.mark("Advanced.Option");
+                } else {
+                    cfg.advanced.option = None;
+                }
             }
             if let Some(v) = get_bool(t, "AllowAmfsDownloads") {
                 set_if_diff(

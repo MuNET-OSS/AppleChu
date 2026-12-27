@@ -1,8 +1,9 @@
 //! 可嵌入的纯 `egui` AppleChu v2 配置编辑器组件。
 
 use applechu_config::{
-    AimeMode, CabinetMode, Config, ConfigDiagnostic, ConfigError, ControllerMode, DiagnosticLevel,
-    LoadedConfig, VirtualKey,
+    resolve_option_dir, AimeMode, CabinetMode, Config, ConfigDiagnostic, ConfigError,
+    ControllerMode, DiagnosticLevel, LoadedConfig, OptionDirResolution, VirtualKey,
+    DEFAULT_OPTION_DIR,
 };
 use egui::{Align2, Color32, CornerRadius, Id, Rect, RichText, Stroke, Vec2};
 
@@ -115,6 +116,9 @@ pub struct ConfigEditor {
     aimedb_input: String,
     free_play_text_input: String,
     custom_version_input: String,
+    option_input: String,
+    check_option_dir: bool,
+    option_dir_resolution: Option<OptionDirResolution>,
     key_inputs: [String; 7],
 }
 
@@ -122,16 +126,32 @@ impl ConfigEditor {
     /// 从 TOML 字符串解析并构造可嵌入编辑器（无本地环境依赖）。
     pub fn from_toml(source: &str) -> Result<Self, ConfigError> {
         let loaded = LoadedConfig::parse(".", source)?;
-        Ok(Self::from_loaded(loaded, EnvironmentOptions::default()))
+        Ok(Self::from_loaded_inner(
+            loaded,
+            EnvironmentOptions::default(),
+            false,
+        ))
     }
 
     /// 构造包含首次默认预设（如常用服务器地址）的编辑器。
     pub fn new_initial() -> Self {
-        Self::from_loaded(LoadedConfig::initial("."), EnvironmentOptions::default())
+        Self::from_loaded_inner(
+            LoadedConfig::initial("."),
+            EnvironmentOptions::default(),
+            false,
+        )
     }
 
     /// 从已加载的 `LoadedConfig` 与环境选项构造编辑器。
     pub fn from_loaded(loaded: LoadedConfig, env: EnvironmentOptions) -> Self {
+        Self::from_loaded_inner(loaded, env, true)
+    }
+
+    fn from_loaded_inner(
+        loaded: LoadedConfig,
+        env: EnvironmentOptions,
+        check_option_dir: bool,
+    ) -> Self {
         let com_redirect_input = match loaded.cabinet.aime {
             AimeMode::ComRedirect(port) => port.to_string(),
             _ => env
@@ -154,6 +174,10 @@ impl ConfigEditor {
         let aimedb_input = loaded.server.aimedb.clone().unwrap_or_default();
         let free_play_text_input = loaded.gameplay.free_play_text.clone().unwrap_or_default();
         let custom_version_input = loaded.gameplay.custom_version.clone().unwrap_or_default();
+        let option_input = loaded.advanced.option.clone().unwrap_or_default();
+        let option_dir_resolution = check_option_dir.then(|| {
+            resolve_option_dir(&loaded.base_dir, loaded.config.advanced.option.as_deref())
+        });
         let key_inputs = [
             loaded.cabinet.test_key.display_name(),
             loaded.cabinet.service_key.display_name(),
@@ -196,6 +220,9 @@ impl ConfigEditor {
             aimedb_input,
             free_play_text_input,
             custom_version_input,
+            option_input,
+            check_option_dir,
+            option_dir_resolution,
             key_inputs,
         }
     }
@@ -318,10 +345,54 @@ impl ConfigEditor {
         self.sync_explicit_and_validate();
     }
 
+    /// 重新检测本地 Option 目录解析状态（仅在启用本地目录检测的模式下生效）。
+    pub fn refresh_option_dir(&mut self) {
+        if self.check_option_dir {
+            self.option_dir_resolution = Some(resolve_option_dir(
+                &self.loaded.base_dir,
+                self.loaded.config.advanced.option.as_deref(),
+            ));
+        }
+    }
+
+    pub fn option_dir_resolution(&self) -> Option<&OptionDirResolution> {
+        self.option_dir_resolution.as_ref()
+    }
+
+    /// 返回当前启用 VFS 时的 Option 多目录冲突提示（未启用或无冲突时返回 `None`）。
+    pub fn option_dir_conflict_message(&self) -> Option<String> {
+        let p = &self.loaded.config.advanced.platform;
+        if !(self.loaded.config.advanced.vfs && p.hook_platform && p.hook_platform_modules) {
+            return None;
+        }
+        self.option_dir_resolution
+            .as_ref()
+            .and_then(OptionDirResolution::conflict_message)
+    }
+
+    fn option_placeholder(&self) -> String {
+        if !self.loaded.config.advanced.vfs {
+            return format!("默认（{DEFAULT_OPTION_DIR}）");
+        }
+        match self.option_dir_resolution.as_ref() {
+            Some(OptionDirResolution::AutoDetected {
+                display_relative, ..
+            }) => format!("自动检测：{display_relative}"),
+            Some(OptionDirResolution::AutoFallback {
+                display_relative, ..
+            }) => format!("自动检测（默认 {display_relative}）"),
+            Some(OptionDirResolution::Conflict { .. }) => "自动检测冲突，请指定路径".to_owned(),
+            Some(OptionDirResolution::Configured { .. }) | None => {
+                format!("自动检测（默认 {DEFAULT_OPTION_DIR}）")
+            }
+        }
+    }
+
     /// 同步 GUI 可编辑字段的显式标记并重跑校验。
     pub fn sync_explicit_and_validate(&mut self) {
         self.sync_explicit_flags();
         self.loaded.validate();
+        self.refresh_option_dir();
     }
 
     /// 将选定或拖入的文件路径文本写入对应目标字段。
@@ -512,12 +583,13 @@ impl ConfigEditor {
 
     fn draw_internal_banners(&self, ui: &mut egui::Ui, scope_id: Id) {
         let has_migration = self.loaded.migrated_from_v1;
+        let option_conflict = self.option_dir_conflict_message();
         let errors: Vec<String> = self
             .errors()
             .into_iter()
             .map(|d| d.message.clone())
             .collect();
-        if !has_migration && errors.is_empty() {
+        if !has_migration && option_conflict.is_none() && errors.is_empty() {
             return;
         }
 
@@ -537,6 +609,9 @@ impl ConfigEditor {
                         BANNER_INFO_TEXT,
                         "已转换旧版配置，保存后生效为 ConfigVersion = 2",
                     );
+                }
+                if let Some(conflict) = option_conflict.as_deref() {
+                    banner_box(ui, BANNER_ERR_BG, BANNER_ERR_TEXT, conflict);
                 }
                 if !errors.is_empty() {
                     let text = if errors.len() == 1 {
@@ -1420,9 +1495,9 @@ impl ConfigEditor {
         let eff_led15093 = self.loaded.config.effective_led15093();
         let eff_vfd = self.loaded.config.effective_vfd();
         let eff_led_output = self.loaded.config.effective_led_output();
-        let a = &mut self.loaded.config.advanced;
 
         section_card(ui, Some("硬件仿真覆盖"), |ui| {
+            let a = &mut self.loaded.config.advanced;
             egui::Grid::new(scope_id.with("hw_override_grid"))
                 .num_columns(2)
                 .spacing([16.0, 8.0])
@@ -1455,7 +1530,9 @@ impl ConfigEditor {
                 });
         });
 
+        let option_hint = self.option_placeholder();
         section_card(ui, Some("目录"), |ui| {
+            let a = &mut self.loaded.config.advanced;
             egui::Grid::new(scope_id.with("adv_paths_grid"))
                 .num_columns(2)
                 .spacing([16.0, 8.0])
@@ -1467,7 +1544,14 @@ impl ConfigEditor {
                     changed |= ui.add(text_input(&mut a.appdata, 240.0)).changed();
                     ui.end_row();
                     ui.label("Option 路径");
-                    changed |= ui.add(text_input(&mut a.option, 240.0)).changed();
+                    if ui
+                        .add(text_input(&mut self.option_input, 240.0).hint_text(option_hint))
+                        .changed()
+                    {
+                        let trimmed = self.option_input.trim();
+                        a.option = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+                        changed = true;
+                    }
                     ui.end_row();
                     ui.label("PCBID 序列号");
                     changed |= ui.add(text_input(&mut a.pcbid_serial, 240.0)).changed();
@@ -1476,6 +1560,7 @@ impl ConfigEditor {
         });
 
         section_card(ui, Some("选单计时器覆盖"), |ui| {
+            let a = &mut self.loaded.config.advanced;
             egui::Grid::new(scope_id.with("adv_timers_grid"))
                 .num_columns(2)
                 .spacing([16.0, 8.0])
@@ -1721,10 +1806,7 @@ impl ConfigEditor {
             "Advanced.Appdata",
             cfg.advanced.appdata != def.advanced.appdata,
         );
-        exp.set(
-            "Advanced.Option",
-            cfg.advanced.option != def.advanced.option,
-        );
+        exp.set("Advanced.Option", cfg.advanced.option.is_some());
         exp.set(
             "Advanced.PcbidSerial",
             cfg.advanced.pcbid_serial != def.advanced.pcbid_serial,
@@ -1961,5 +2043,73 @@ mod tests {
         assert!(editor.migrated_from_v1());
         assert!(editor.is_dirty());
         assert!(editor.to_toml().contains("ConfigVersion = 2"));
+    }
+
+    #[test]
+    fn option_input_unspecified_cleared_and_explicit_behavior() {
+        let empty = ConfigEditor::from_toml(
+            "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n[Advanced]\nOption = \"\"\n",
+        )
+        .unwrap();
+        assert!(empty.option_input.is_empty());
+        assert_eq!(empty.config().advanced.option, None);
+        assert!(empty.to_toml().contains("#Option = \"../option\""));
+        assert!(!empty.to_toml().contains("\nOption = \"\""));
+
+        let mut explicit = ConfigEditor::from_toml(
+            "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n[Advanced]\nOption = \"../option\"\n",
+        )
+        .unwrap();
+        assert_eq!(explicit.option_input, "../option");
+        assert!(explicit.to_toml().contains("\nOption = \"../option\""));
+
+        // 模拟用户删空输入框后保存：必须写成注释行而不是空字符串
+        explicit.option_input.clear();
+        explicit.loaded_mut().config.advanced.option = None;
+        explicit.mark_changed();
+        let cleared_toml = explicit.to_toml();
+        assert!(cleared_toml.contains("#Option = \"../option\""));
+        assert!(!cleared_toml.contains("\nOption = \"\""));
+    }
+
+    #[test]
+    fn option_dir_conflict_detection_in_editor() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "applechu-editor-opt-{}-{nonce}",
+            std::process::id()
+        ));
+        let bin = root.join("bin");
+        std::fs::create_dir_all(bin.join("option")).unwrap();
+        std::fs::create_dir_all(root.join("option")).unwrap();
+        std::fs::write(bin.join("option").join("a.dat"), b"1").unwrap();
+        std::fs::write(root.join("option").join("b.dat"), b"2").unwrap();
+
+        let loaded = LoadedConfig::parse(
+            &bin,
+            "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n",
+        )
+        .unwrap();
+        let mut editor = ConfigEditor::from_loaded(loaded, EnvironmentOptions::default());
+        assert!(editor.option_dir_conflict_message().is_some());
+        assert_eq!(editor.option_placeholder(), "自动检测冲突，请指定路径");
+
+        // 指定 Option 后冲突消失
+        editor.loaded_mut().config.advanced.option = Some("../option".to_owned());
+        editor.mark_changed();
+        assert!(editor.option_dir_conflict_message().is_none());
+
+        // 清空 Option 但关闭 Vfs 后也不再报冲突
+        editor.loaded_mut().config.advanced.option = None;
+        editor.loaded_mut().config.advanced.vfs = false;
+        editor.mark_changed();
+        assert!(editor.option_dir_conflict_message().is_none());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

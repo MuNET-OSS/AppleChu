@@ -212,7 +212,7 @@ pub struct AdvancedConfig {
     pub net_env: bool,
     pub amfs: String,
     pub appdata: String,
-    pub option: String,
+    pub option: Option<String>,
     pub pcbid_serial: String,
     pub map_select_timer: Option<i8>,
     pub ticket_select_timer: Option<i8>,
@@ -254,7 +254,7 @@ impl Default for AdvancedConfig {
             net_env: true,
             amfs: "amfs".to_owned(),
             appdata: "appdata".to_owned(),
-            option: "../option".to_owned(),
+            option: None,
             pcbid_serial: "ACAE01A99999999".to_owned(),
             map_select_timer: None,
             ticket_select_timer: None,
@@ -881,7 +881,7 @@ pub(crate) fn parse_v2(
             p.bool("NetEnv", &mut cfg.advanced.net_env);
             p.string("Amfs", &mut cfg.advanced.amfs);
             p.string("Appdata", &mut cfg.advanced.appdata);
-            p.string("Option", &mut cfg.advanced.option);
+            p.opt_nonempty_string("Option", &mut cfg.advanced.option);
             p.string("PcbidSerial", &mut cfg.advanced.pcbid_serial);
             p.opt_i8("MapSelectTimer", &mut cfg.advanced.map_select_timer);
             p.opt_i8("TicketSelectTimer", &mut cfg.advanced.ticket_select_timer);
@@ -1221,15 +1221,15 @@ impl<'a> Parser<'a> {
         let Some(value) = find_key(self.table, key) else {
             return;
         };
-        self.explicit.mark(format!("{}.{key}", self.section));
         match value.as_str() {
             Some(parsed) => {
                 let trimmed = parsed.trim();
-                *target = if trimmed.is_empty() {
-                    None
+                if trimmed.is_empty() {
+                    *target = None;
                 } else {
-                    Some(parsed.to_owned())
-                };
+                    self.explicit.mark(format!("{}.{key}", self.section));
+                    *target = Some(parsed.to_owned());
+                }
             }
             None => self.type_error(key, "字符串"),
         }

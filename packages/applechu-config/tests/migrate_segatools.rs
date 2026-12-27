@@ -80,6 +80,7 @@ enable=1
     assert_eq!(cfg.cabinet.test_key, VirtualKey::new(0x39));
     assert_eq!(cfg.cabinet.service_key, VirtualKey::new(0x38));
     assert_eq!(cfg.cabinet.coin_key, VirtualKey::new(0x7D));
+    assert_eq!(cfg.advanced.option, None);
     assert!(cfg.display.windowed);
     assert!(cfg.display.framed);
     assert!(cfg.gameplay.free_play);
@@ -121,7 +122,7 @@ fn migrates_dist_template_defaults_and_empty_vfs_paths() {
     assert_eq!(cfg.server.default, "127.0.0.1");
     assert_eq!(cfg.cabinet.mode, CabinetMode::Cvt);
     assert_eq!(cfg.advanced.amfs, "amfs");
-    assert_eq!(cfg.advanced.option, "../option");
+    assert_eq!(cfg.advanced.option, None);
     assert_eq!(cfg.advanced.appdata, "appdata");
     assert!(cfg.display.windowed);
     assert!(!cfg.display.framed);
@@ -214,7 +215,7 @@ id=A69E-01A88888888
     assert_eq!(cfg.cabinet.service_key, VirtualKey::new(116));
     assert_eq!(cfg.cabinet.coin_key, VirtualKey::new(117));
     assert_eq!(cfg.advanced.amfs, "custom_amfs");
-    assert_eq!(cfg.advanced.option, "option");
+    assert_eq!(cfg.advanced.option.as_deref(), Some("option"));
     assert_eq!(cfg.advanced.hardware.led_port0, 20);
     assert_eq!(cfg.advanced.hardware.led_port1, 21);
     assert_eq!(cfg.advanced.hardware.led_serial_port, "COM9");

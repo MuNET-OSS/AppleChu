@@ -3,6 +3,7 @@
 mod build_id;
 mod card;
 mod migrate;
+mod option_dir;
 mod render;
 mod schema;
 mod segatools;
@@ -31,6 +32,9 @@ pub use card::{
     replace_aime_card, ParsedCard,
 };
 pub use migrate::migrate_v1_to_v2;
+pub use option_dir::{
+    resolve_option_dir, OptionDirCandidate, OptionDirResolution, DEFAULT_OPTION_DIR,
+};
 pub use render::{render_example_toml, render_full_toml, render_initial_toml, render_user_toml};
 pub use schema::{
     is_valid_keychip, AdvancedAmdaemonConfig, AdvancedConfig, AdvancedDnsConfig,

@@ -346,7 +346,13 @@ fn render(cfg: &Config, mode: Mode<'_>) -> String {
     w.comment("虚拟目录与序列号");
     w.str("Advanced", "Amfs", &cfg.advanced.amfs, "");
     w.str("Advanced", "Appdata", &cfg.advanced.appdata, "");
-    w.str("Advanced", "Option", &cfg.advanced.option, "");
+    w.comment("Option 目录路径（留空或注释则自动搜索，发现多个非空目录时禁止启动）");
+    w.opt_str(
+        "Advanced",
+        "Option",
+        cfg.advanced.option.as_deref(),
+        crate::DEFAULT_OPTION_DIR,
+    );
     w.str("Advanced", "PcbidSerial", &cfg.advanced.pcbid_serial, "");
     w.comment("自定义倒计时秒数（取消注释生效，范围 -128~127）");
     w.opt_i8(

@@ -885,13 +885,12 @@ pub fn migrate_segatools_ini(
                 );
             }
             if let Some(v) = ini.get_nonempty("vfs", "option") {
-                set_path_if_diff(
-                    &mut cfg.advanced.option,
-                    v,
-                    &default.advanced.option,
-                    &mut exp,
-                    "Advanced.Option",
-                );
+                if !same_path_literal(v, crate::DEFAULT_OPTION_DIR) {
+                    cfg.advanced.option = Some(v.to_owned());
+                    exp.mark("Advanced.Option");
+                } else {
+                    cfg.advanced.option = None;
+                }
             }
             if let Some(v) = ini.get_bool("vfs", "allowAmfsDownloads") {
                 set_if_diff(

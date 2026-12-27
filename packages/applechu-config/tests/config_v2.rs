@@ -584,3 +584,44 @@ fn skip_version_check_defaults_true_and_roundtrips() {
     assert!(reparsed.is_valid());
     assert!(!reparsed.advanced.skip_version_check);
 }
+
+#[test]
+fn option_dir_distinguishes_unspecified_empty_and_explicit() {
+    // 缺省/注释 -> None，渲染为注释行
+    let omitted = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n",
+    )
+    .unwrap();
+    assert!(omitted.is_valid());
+    assert_eq!(omitted.advanced.option, None);
+    assert!(!omitted.explicit.has("Advanced.Option"));
+    assert!(omitted.to_toml().contains("#Option = \"../option\""));
+
+    // 空字符串或纯空白 -> None，不标 explicit，渲染为注释行而非空字符串
+    for raw in [
+        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n[Advanced]\nOption = \"\"\n",
+        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n[Advanced]\nOption = \"   \"\n",
+    ] {
+        let blank = LoadedConfig::parse(".", raw).unwrap();
+        assert!(blank.is_valid());
+        assert_eq!(blank.advanced.option, None);
+        assert!(!blank.explicit.has("Advanced.Option"));
+        let rendered = blank.to_toml();
+        assert!(rendered.contains("#Option = \"../option\""));
+        assert!(!rendered.contains("\nOption = \"\""));
+    }
+
+    // 显式指定（即使等于默认相对路径）-> Some(...)，渲染保持生效行
+    let explicit = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n[Advanced]\nOption = \"../option\"\n",
+    )
+    .unwrap();
+    assert!(explicit.is_valid());
+    assert_eq!(explicit.advanced.option.as_deref(), Some("../option"));
+    assert!(explicit.explicit.has("Advanced.Option"));
+    let rendered = explicit.to_toml();
+    assert!(rendered.contains("\nOption = \"../option\""));
+    assert!(!rendered.contains("#Option = \"../option\""));
+}
