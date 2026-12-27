@@ -1,8 +1,9 @@
 use crate::iohook::hook_table::{hook_table_apply, null_module, HookSymbol};
 use crate::iohook::proc_addr;
 use crate::platform::winapi::{
-    FileTime, GetLocalTimeFn, GetSystemTimeAsFileTimeFn, GetTimeZoneInformationFn, SetLocalTimeFn,
-    SetSystemTimeFn, SetTimeZoneInformationFn, SystemTime, TimeZoneInformation,
+    DynamicTimeZoneInformation, FileTime, GetDynamicTimeZoneInformationFn, GetLocalTimeFn,
+    GetSystemTimeAsFileTimeFn, GetTimeZoneInformationFn, SetDynamicTimeZoneInformationFn,
+    SetLocalTimeFn, SetSystemTimeFn, SetTimeZoneInformationFn, SystemTime, TimeZoneInformation,
 };
 use crate::util::api::Api;
 use std::ptr;
@@ -12,9 +13,11 @@ static mut ORIG_GET_SYSTEM_TIME_AS_FILE_TIME: *const () = ptr::null();
 static mut ORIG_GET_LOCAL_TIME: *const () = ptr::null();
 static mut ORIG_GET_SYSTEM_TIME: *const () = ptr::null();
 static mut ORIG_GET_TIME_ZONE_INFORMATION: *const () = ptr::null();
+static mut ORIG_GET_DYNAMIC_TIME_ZONE_INFORMATION: *const () = ptr::null();
 static mut ORIG_SET_LOCAL_TIME: *const () = ptr::null();
 static mut ORIG_SET_SYSTEM_TIME: *const () = ptr::null();
 static mut ORIG_SET_TIME_ZONE_INFORMATION: *const () = ptr::null();
+static mut ORIG_SET_DYNAMIC_TIME_ZONE_INFORMATION: *const () = ptr::null();
 static CONFIG_BITS: AtomicU8 = AtomicU8::new(0);
 static CURRENT_DAY: AtomicI64 = AtomicI64::new(0);
 
@@ -115,7 +118,7 @@ fn clock_base_hooks() -> [HookSymbol; 1] {
     }]
 }
 
-fn clock_read_hooks() -> [HookSymbol; 3] {
+fn clock_read_hooks() -> [HookSymbol; 4] {
     [
         HookSymbol {
             name: "GetLocalTime",
@@ -132,10 +135,15 @@ fn clock_read_hooks() -> [HookSymbol; 3] {
             patch: hooked_get_time_zone_information as *const (),
             original: ptr::addr_of_mut!(ORIG_GET_TIME_ZONE_INFORMATION),
         },
+        HookSymbol {
+            name: "GetDynamicTimeZoneInformation",
+            patch: hooked_get_dynamic_time_zone_information as *const (),
+            original: ptr::addr_of_mut!(ORIG_GET_DYNAMIC_TIME_ZONE_INFORMATION),
+        },
     ]
 }
 
-fn clock_write_hooks() -> [HookSymbol; 3] {
+fn clock_write_hooks() -> [HookSymbol; 4] {
     [
         HookSymbol {
             name: "SetLocalTime",
@@ -151,6 +159,11 @@ fn clock_write_hooks() -> [HookSymbol; 3] {
             name: "SetTimeZoneInformation",
             patch: hooked_set_time_zone_information as *const (),
             original: ptr::addr_of_mut!(ORIG_SET_TIME_ZONE_INFORMATION),
+        },
+        HookSymbol {
+            name: "SetDynamicTimeZoneInformation",
+            patch: hooked_set_dynamic_time_zone_information as *const (),
+            original: ptr::addr_of_mut!(ORIG_SET_DYNAMIC_TIME_ZONE_INFORMATION),
         },
     ]
 }
@@ -238,6 +251,27 @@ unsafe extern "system" fn hooked_get_time_zone_information(info: *mut TimeZoneIn
     original(info)
 }
 
+unsafe extern "system" fn hooked_get_dynamic_time_zone_information(
+    info: *mut DynamicTimeZoneInformation,
+) -> u32 {
+    if clock_config().timezone == TimezoneMode::Jst {
+        if info.is_null() {
+            crate::iohook::set_last_error(ERROR_INVALID_PARAMETER);
+            return 0xFFFF_FFFF;
+        }
+        *info = jst_dynamic_timezone();
+        crate::iohook::set_last_error(0);
+        clock_log("Dynamic timezone virtualized as Japan Standard Time");
+        return 0;
+    }
+
+    let original: GetDynamicTimeZoneInformationFn = match ORIG_GET_DYNAMIC_TIME_ZONE_INFORMATION {
+        ptr if !ptr.is_null() => std::mem::transmute(ptr),
+        _ => return 0xFFFF_FFFF,
+    };
+    original(info)
+}
+
 unsafe extern "system" fn hooked_set_local_time(time: *const SystemTime) -> i32 {
     if clock_config().writeable {
         let original: SetLocalTimeFn = match ORIG_SET_LOCAL_TIME {
@@ -279,15 +313,79 @@ unsafe extern "system" fn hooked_set_time_zone_information(
     }
 }
 
+unsafe extern "system" fn hooked_set_dynamic_time_zone_information(
+    info: *const DynamicTimeZoneInformation,
+) -> i32 {
+    if clock_config().writeable {
+        let original: SetDynamicTimeZoneInformationFn = match ORIG_SET_DYNAMIC_TIME_ZONE_INFORMATION
+        {
+            ptr if !ptr.is_null() => std::mem::transmute(ptr),
+            _ => return 0,
+        };
+        original(info)
+    } else {
+        clock_log("Blocked dynamic timezone update");
+        1
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::ClockConfig;
+    use super::{
+        clock_read_hooks, clock_write_hooks, jst_dynamic_timezone, ClockConfig,
+        DynamicTimeZoneInformation,
+    };
+
+    fn wide_prefix_to_string(buf: &[u16]) -> String {
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        String::from_utf16_lossy(&buf[..len])
+    }
 
     #[test]
     fn runtime_config_bits_round_trip() {
         for bits in 0..8 {
             assert_eq!(ClockConfig::decode(bits).encode(), bits);
         }
+    }
+
+    #[test]
+    fn dynamic_time_zone_information_layout() {
+        assert_eq!(std::mem::size_of::<DynamicTimeZoneInformation>(), 432);
+        assert_eq!(
+            std::mem::offset_of!(DynamicTimeZoneInformation, time_zone_key_name),
+            172
+        );
+        assert_eq!(
+            std::mem::offset_of!(DynamicTimeZoneInformation, dynamic_daylight_time_disabled),
+            428
+        );
+    }
+
+    #[test]
+    fn jst_dynamic_timezone_fields() {
+        let tz = jst_dynamic_timezone();
+        assert_eq!(tz.bias, -540);
+        assert_eq!(
+            wide_prefix_to_string(&tz.standard_name),
+            "Tokyo Standard Time"
+        );
+        assert_eq!(
+            wide_prefix_to_string(&tz.time_zone_key_name),
+            "Tokyo Standard Time"
+        );
+        assert_eq!(tz.dynamic_daylight_time_disabled, 0);
+    }
+
+    #[test]
+    fn hook_tables_include_dynamic_timezone_apis() {
+        let read_hooks = clock_read_hooks();
+        let write_hooks = clock_write_hooks();
+        assert!(read_hooks
+            .iter()
+            .any(|h| h.name == "GetDynamicTimeZoneInformation"));
+        assert!(write_hooks
+            .iter()
+            .any(|h| h.name == "SetDynamicTimeZoneInformation"));
     }
 }
 
@@ -314,6 +412,23 @@ fn jst_timezone() -> TimeZoneInformation {
     TimeZoneInformation {
         bias: -540,
         ..TimeZoneInformation::default()
+    }
+}
+
+fn copy_wide_ascii<const N: usize>(text: &str) -> [u16; N] {
+    let mut out = [0u16; N];
+    for (dst, src) in out.iter_mut().zip(text.encode_utf16()) {
+        *dst = src;
+    }
+    out
+}
+
+fn jst_dynamic_timezone() -> DynamicTimeZoneInformation {
+    DynamicTimeZoneInformation {
+        bias: -540,
+        standard_name: copy_wide_ascii("Tokyo Standard Time"),
+        time_zone_key_name: copy_wide_ascii("Tokyo Standard Time"),
+        ..DynamicTimeZoneInformation::default()
     }
 }
 
