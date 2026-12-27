@@ -162,9 +162,8 @@ pub struct GameplayConfig {
     pub end_play_key: Option<VirtualKey>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct UnlockerConfig {
-    pub enable: bool,
     pub chara: bool,
     pub music: bool,
     pub nameplate: bool,
@@ -174,10 +173,19 @@ pub struct UnlockerConfig {
     pub trophy: bool,
 }
 
-impl Default for UnlockerConfig {
-    fn default() -> Self {
+impl UnlockerConfig {
+    pub fn any_enabled(&self) -> bool {
+        self.chara
+            || self.music
+            || self.nameplate
+            || self.system_voice
+            || self.event
+            || self.map_icon
+            || self.trophy
+    }
+
+    pub(crate) fn legacy_enabled_defaults() -> Self {
         Self {
-            enable: false,
             chara: true,
             music: true,
             nameplate: true,
@@ -857,16 +865,95 @@ pub(crate) fn parse_v2(
     }
 
     if let Some(t) = find_table(root, "Unlocker") {
-        let mut p = Parser::new("Unlocker", t, &mut exp, &mut unk, &mut diag);
-        p.bool("Enable", &mut cfg.unlocker.enable);
-        p.bool("Chara", &mut cfg.unlocker.chara);
-        p.bool("Music", &mut cfg.unlocker.music);
-        p.bool("NamePlate", &mut cfg.unlocker.nameplate);
-        p.bool("SystemVoice", &mut cfg.unlocker.system_voice);
-        p.bool("Event", &mut cfg.unlocker.event);
-        p.bool("MapIcon", &mut cfg.unlocker.map_icon);
-        p.bool("Trophy", &mut cfg.unlocker.trophy);
-        p.finish();
+        let mut legacy_enable = None;
+        let mut chara = None;
+        let mut music = None;
+        let mut nameplate = None;
+        let mut system_voice = None;
+        let mut event = None;
+        let mut map_icon = None;
+        let mut trophy = None;
+        {
+            let mut p = Parser::new("Unlocker", t, &mut exp, &mut unk, &mut diag);
+            // 透明兼容旧版 v2 的 Enable 总开关，不报未知键也不保留到渲染输出
+            p.opt_bool("Enable", &mut legacy_enable);
+            p.explicit.remove("Unlocker.Enable");
+            p.opt_bool("Chara", &mut chara);
+            p.opt_bool("Music", &mut music);
+            p.opt_bool("NamePlate", &mut nameplate);
+            p.opt_bool("SystemVoice", &mut system_voice);
+            p.opt_bool("Event", &mut event);
+            p.opt_bool("MapIcon", &mut map_icon);
+            p.opt_bool("Trophy", &mut trophy);
+            p.finish();
+        }
+        let legacy_defaults = UnlockerConfig::legacy_enabled_defaults();
+        let items = [
+            (
+                "Unlocker.Chara",
+                chara,
+                &mut cfg.unlocker.chara,
+                legacy_defaults.chara,
+            ),
+            (
+                "Unlocker.Music",
+                music,
+                &mut cfg.unlocker.music,
+                legacy_defaults.music,
+            ),
+            (
+                "Unlocker.NamePlate",
+                nameplate,
+                &mut cfg.unlocker.nameplate,
+                legacy_defaults.nameplate,
+            ),
+            (
+                "Unlocker.SystemVoice",
+                system_voice,
+                &mut cfg.unlocker.system_voice,
+                legacy_defaults.system_voice,
+            ),
+            (
+                "Unlocker.Event",
+                event,
+                &mut cfg.unlocker.event,
+                legacy_defaults.event,
+            ),
+            (
+                "Unlocker.MapIcon",
+                map_icon,
+                &mut cfg.unlocker.map_icon,
+                legacy_defaults.map_icon,
+            ),
+            (
+                "Unlocker.Trophy",
+                trophy,
+                &mut cfg.unlocker.trophy,
+                legacy_defaults.trophy,
+            ),
+        ];
+        match legacy_enable {
+            Some(true) => {
+                for (path, parsed, dst, legacy_def) in items {
+                    let val = parsed.unwrap_or(legacy_def);
+                    *dst = val;
+                    exp.set(path, val);
+                }
+            }
+            Some(false) => {
+                for (path, _, dst, _) in items {
+                    *dst = false;
+                    exp.remove(path);
+                }
+            }
+            None => {
+                for (_, parsed, dst, _) in items {
+                    if let Some(val) = parsed {
+                        *dst = val;
+                    }
+                }
+            }
+        }
     }
 
     if let Some(t) = find_table(root, "Advanced") {

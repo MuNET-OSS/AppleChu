@@ -672,3 +672,76 @@ fn amfs_and_appdata_distinguish_unspecified_empty_and_explicit() {
     assert!(explicit_toml.contains("\nAmfs = \"amfs\""));
     assert!(explicit_toml.contains("\nAppdata = \"custom_appdata\""));
 }
+
+#[test]
+fn unlocker_defaults_off_and_compat_with_legacy_enable() {
+    let default_cfg = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n",
+    )
+    .unwrap();
+    assert!(default_cfg.is_valid());
+    assert!(!default_cfg.unlocker.any_enabled());
+    let default_toml = default_cfg.to_toml();
+    assert!(!default_toml.contains("Enable ="));
+    assert!(default_toml.contains("#Chara = false"));
+    assert!(default_toml.contains("#Music = false"));
+    assert!(default_toml.contains("#NamePlate = false"));
+    assert!(default_toml.contains("#SystemVoice = false"));
+    assert!(default_toml.contains("#Event = false"));
+    assert!(default_toml.contains("#MapIcon = false"));
+    assert!(default_toml.contains("#Trophy = false"));
+
+    let single = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n[Unlocker]\nMusic = true\n",
+    )
+    .unwrap();
+    assert!(single.is_valid());
+    assert!(single.unlocker.any_enabled());
+    assert!(single.unlocker.music);
+    assert!(!single.unlocker.chara);
+    let single_toml = single.to_toml();
+    assert!(single_toml.contains("\nMusic = true"));
+    assert!(!single_toml.contains("Enable ="));
+
+    // 旧版 v2 Enable = true：缺省子项展开为旧版默认集合，显式子项保留，静默消化 Enable
+    let legacy_on = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n[Unlocker]\nEnable = true\nChara = false\nEvent = true\n",
+    )
+    .unwrap();
+    assert!(legacy_on.is_valid());
+    assert!(
+        legacy_on.diagnostics().is_empty(),
+        "旧版 Enable 不应产生警告: {:?}",
+        legacy_on.diagnostics()
+    );
+    assert!(!legacy_on.unlocker.chara);
+    assert!(legacy_on.unlocker.music);
+    assert!(legacy_on.unlocker.nameplate);
+    assert!(legacy_on.unlocker.system_voice);
+    assert!(legacy_on.unlocker.event);
+    assert!(legacy_on.unlocker.map_icon);
+    assert!(legacy_on.unlocker.trophy);
+    let legacy_on_toml = legacy_on.to_toml();
+    assert!(!legacy_on_toml.contains("Enable ="));
+    assert!(!legacy_on_toml.contains("#~ Enable"));
+    assert!(legacy_on_toml.contains("#Chara = false"));
+    assert!(legacy_on_toml.contains("\nMusic = true"));
+    assert!(legacy_on_toml.contains("\nEvent = true"));
+
+    // 旧版 v2 Enable = false：忽略遗留子项并全部关闭
+    let legacy_off = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n[Unlocker]\nEnable = false\nMusic = true\nChara = true\n",
+    )
+    .unwrap();
+    assert!(legacy_off.is_valid());
+    assert!(legacy_off.diagnostics().is_empty());
+    assert!(!legacy_off.unlocker.any_enabled());
+    let legacy_off_toml = legacy_off.to_toml();
+    assert!(!legacy_off_toml.contains("Enable ="));
+    assert!(legacy_off_toml.contains("#Music = false"));
+    assert!(legacy_off_toml.contains("#Chara = false"));
+}

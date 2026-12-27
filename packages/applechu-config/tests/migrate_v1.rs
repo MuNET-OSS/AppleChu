@@ -159,6 +159,14 @@ Hotkey = 0x24
     assert_eq!(cfg.advanced.led_output, None);
     assert_eq!(cfg.advanced.dns.router, "223.5.5.5");
     assert_eq!(cfg.advanced.dns.startup, "");
+    // v1 [Unlocker] Enable = true 时未显式关闭的 UnlockMusic 应按旧默认开启
+    assert!(cfg.unlocker.music);
+    assert!(!cfg.unlocker.chara);
+    assert!(!cfg.unlocker.nameplate);
+    assert!(!cfg.unlocker.system_voice);
+    assert!(!cfg.unlocker.event);
+    assert!(!cfg.unlocker.map_icon);
+    assert!(!cfg.unlocker.trophy);
 
     let rendered = cfg.to_toml();
     let adv_active = active_lines_in_section(&rendered, "Advanced");

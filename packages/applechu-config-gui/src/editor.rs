@@ -1452,26 +1452,22 @@ impl ConfigEditor {
         let mut changed = false;
         let u = &mut self.loaded.config.unlocker;
         section_card(ui, None, |ui| {
-            changed |= ui.checkbox(&mut u.enable, "启用内存解锁").changed();
-            ui.add_space(6.0);
-            ui.add_enabled_ui(u.enable, |ui| {
-                egui::Grid::new(scope_id.with("unlocker_grid"))
-                    .num_columns(2)
-                    .spacing([36.0, 8.0])
-                    .show(ui, |ui| {
-                        changed |= ui.checkbox(&mut u.chara, "角色").changed();
-                        changed |= ui.checkbox(&mut u.music, "乐曲").changed();
-                        ui.end_row();
-                        changed |= ui.checkbox(&mut u.nameplate, "铭牌").changed();
-                        changed |= ui.checkbox(&mut u.system_voice, "系统语音").changed();
-                        ui.end_row();
-                        changed |= ui.checkbox(&mut u.event, "活动").changed();
-                        changed |= ui.checkbox(&mut u.map_icon, "地图图标").changed();
-                        ui.end_row();
-                        changed |= ui.checkbox(&mut u.trophy, "称号").changed();
-                        ui.end_row();
-                    });
-            });
+            egui::Grid::new(scope_id.with("unlocker_grid"))
+                .num_columns(2)
+                .spacing([36.0, 8.0])
+                .show(ui, |ui| {
+                    changed |= ui.checkbox(&mut u.chara, "角色").changed();
+                    changed |= ui.checkbox(&mut u.music, "乐曲").changed();
+                    ui.end_row();
+                    changed |= ui.checkbox(&mut u.nameplate, "姓名框").changed();
+                    changed |= ui.checkbox(&mut u.system_voice, "系统语音").changed();
+                    ui.end_row();
+                    changed |= ui.checkbox(&mut u.event, "Event").changed();
+                    changed |= ui.checkbox(&mut u.map_icon, "跑图图标").changed();
+                    ui.end_row();
+                    changed |= ui.checkbox(&mut u.trophy, "称号").changed();
+                    ui.end_row();
+                });
         });
         changed
     }
@@ -1740,10 +1736,6 @@ impl ConfigEditor {
         exp.set("Gameplay.SkipSongKey", cfg.gameplay.skip_song_key.is_some());
         exp.set("Gameplay.EndPlayKey", cfg.gameplay.end_play_key.is_some());
 
-        exp.set(
-            "Unlocker.Enable",
-            cfg.unlocker.enable != def.unlocker.enable,
-        );
         exp.set("Unlocker.Chara", cfg.unlocker.chara != def.unlocker.chara);
         exp.set("Unlocker.Music", cfg.unlocker.music != def.unlocker.music);
         exp.set(

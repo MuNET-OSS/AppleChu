@@ -51,7 +51,7 @@ pub fn init_game(api: &Api, config: &Config) {
     // IoHook
     if platform && iohook_enabled {
         crate::iohook::init_all(api);
-        if config.unlocker.enable {
+        if config.unlocker.any_enabled() {
             crate::unlocker::init(api, &config.unlocker);
         }
     }
@@ -191,7 +191,7 @@ pub(crate) fn planned_steps(config: &Config) -> Vec<&'static str> {
     }
     if p.hook_platform && p.hook_iohook {
         steps.push("iohook::init_all");
-        if config.unlocker.enable {
+        if config.unlocker.any_enabled() {
             steps.push("unlocker");
         }
     }

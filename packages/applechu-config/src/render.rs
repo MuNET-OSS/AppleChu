@@ -273,12 +273,6 @@ fn render(cfg: &Config, mode: Mode<'_>) -> String {
 
     // [Unlocker]
     w.section("Unlocker", "内容解锁（内存改写 XML，不改磁盘文件）");
-    w.bool(
-        "Unlocker",
-        "Enable",
-        cfg.unlocker.enable,
-        "总开关（设为 true 后下方各项生效）",
-    );
     w.bool("Unlocker", "Chara", cfg.unlocker.chara, "");
     w.bool("Unlocker", "Music", cfg.unlocker.music, "");
     w.bool("Unlocker", "NamePlate", cfg.unlocker.nameplate, "");

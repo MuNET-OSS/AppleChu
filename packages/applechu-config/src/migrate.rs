@@ -6,7 +6,7 @@
 
 use crate::keys_equal;
 use crate::schema::{
-    find_key, find_table, Config, ConfigDiagnostic, ExplicitFlags, UnknownEntries,
+    find_key, find_table, Config, ConfigDiagnostic, ExplicitFlags, UnknownEntries, UnlockerConfig,
     DEFAULT_AIME_HOST, DEFAULT_AIME_PATH, DEFAULT_PLAY_HOST,
 };
 use crate::types::{AimeMode, CabinetMode, ControllerMode, VirtualKey};
@@ -872,55 +872,53 @@ pub fn migrate_v1_to_v2(
     // [Unlocker]
     // ------------------------------------------------------------------
     if let Some(t) = find_table(root, "Unlocker").filter(|t| section_enabled(t, false)) {
-        cfg.unlocker.enable = true;
-        exp.mark("Unlocker.Enable");
-        for (old, dst, dv, path) in [
+        let legacy_defaults = UnlockerConfig::legacy_enabled_defaults();
+        for (old, dst, legacy_default, path) in [
             (
                 "UnlockChara",
                 &mut cfg.unlocker.chara,
-                default.unlocker.chara,
+                legacy_defaults.chara,
                 "Unlocker.Chara",
             ),
             (
                 "UnlockMusic",
                 &mut cfg.unlocker.music,
-                default.unlocker.music,
+                legacy_defaults.music,
                 "Unlocker.Music",
             ),
             (
                 "UnlockNamePlate",
                 &mut cfg.unlocker.nameplate,
-                default.unlocker.nameplate,
+                legacy_defaults.nameplate,
                 "Unlocker.NamePlate",
             ),
             (
                 "UnlockSystemVoice",
                 &mut cfg.unlocker.system_voice,
-                default.unlocker.system_voice,
+                legacy_defaults.system_voice,
                 "Unlocker.SystemVoice",
             ),
             (
                 "UnlockEvent",
                 &mut cfg.unlocker.event,
-                default.unlocker.event,
+                legacy_defaults.event,
                 "Unlocker.Event",
             ),
             (
                 "UnlockMapIcon",
                 &mut cfg.unlocker.map_icon,
-                default.unlocker.map_icon,
+                legacy_defaults.map_icon,
                 "Unlocker.MapIcon",
             ),
             (
                 "UnlockTrophy",
                 &mut cfg.unlocker.trophy,
-                default.unlocker.trophy,
+                legacy_defaults.trophy,
                 "Unlocker.Trophy",
             ),
         ] {
-            if let Some(v) = get_bool(t, old) {
-                set_if_diff(dst, v, dv, &mut exp, path);
-            }
+            let v = get_bool(t, old).unwrap_or(legacy_default);
+            set_if_diff(dst, v, false, &mut exp, path);
         }
     }
 
