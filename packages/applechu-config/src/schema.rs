@@ -1164,7 +1164,7 @@ pub(crate) fn validate(cfg: &Config, diagnostics: &mut Vec<ConfigDiagnostic>) {
     if cfg.advanced.keychip.enable {
         if cfg.server.keychip.trim().is_empty() {
             diagnostics.push(ConfigDiagnostic::error(format!(
-                "[Server] Keychip 未填写，请填写 16 位狗号（格式：XXXX-YYYYYYYYYYY，例如 {EXAMPLE_KEYCHIP}）"
+                "[Server] Keychip 未填写，请填写 16 位 KeyChip ID（格式：XXXX-YYYYYYYYYYY，例如 {EXAMPLE_KEYCHIP}）"
             )));
         } else if !is_valid_keychip(&cfg.server.keychip) {
             diagnostics.push(ConfigDiagnostic::error(format!(

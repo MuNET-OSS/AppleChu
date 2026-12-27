@@ -741,7 +741,11 @@ impl ConfigEditor {
                         .changed();
                     ui.end_row();
 
-                    ui.label("AimeDB 地址");
+                    label_with_info(
+                        ui,
+                        "AimeDB 地址",
+                        "刷卡认证服务器地址；留空则使用上方的服务器地址",
+                    );
                     if ui
                         .add(
                             text_input(&mut self.aimedb_input, 320.0)
@@ -756,7 +760,7 @@ impl ConfigEditor {
                     }
                     ui.end_row();
 
-                    ui.label("狗号");
+                    ui.label("KeyChip ID");
                     changed |= ui
                         .add(text_input(&mut self.loaded.config.server.keychip, 320.0))
                         .changed();
@@ -804,15 +808,18 @@ impl ConfigEditor {
                 });
 
             ui.add_space(6.0);
-            changed |= ui
-                .checkbox(&mut self.loaded.config.cabinet.lan_slave, "联机从机")
-                .changed();
-            changed |= ui
-                .checkbox(
-                    &mut self.loaded.config.cabinet.auto_start_amdaemon,
-                    "自动启动 AM Daemon",
-                )
-                .changed();
+            changed |= checkbox_with_info(
+                ui,
+                &mut self.loaded.config.cabinet.lan_slave,
+                "联机从机",
+                "店内多台联机时作为从机运行，单机游玩保持关闭",
+            );
+            changed |= checkbox_with_info(
+                ui,
+                &mut self.loaded.config.cabinet.auto_start_amdaemon,
+                "自动启动 AM Daemon",
+                "启动游戏时自动在后台拉起 AM Daemon，无需手动运行启动脚本",
+            );
         });
         changed
     }
@@ -1227,9 +1234,9 @@ impl ConfigEditor {
                 .num_columns(3)
                 .spacing([12.0, 8.0])
                 .show(ui, |ui| {
-                    self.key_row(ui, "测试键", KeySlot::Test, false, output);
-                    self.key_row(ui, "服务键", KeySlot::Service, false, output);
-                    self.key_row(ui, "投币键", KeySlot::Coin, false, output);
+                    self.key_row(ui, "测试键", KeySlot::Test, false, None, output);
+                    self.key_row(ui, "服务键", KeySlot::Service, false, None, output);
+                    self.key_row(ui, "投币键", KeySlot::Coin, false, None, output);
                 });
         });
 
@@ -1242,10 +1249,15 @@ impl ConfigEditor {
         label: &str,
         slot: KeySlot,
         clearable: bool,
+        tip: Option<&str>,
         output: &mut EditorOutput,
     ) {
         let idx = slot as usize;
-        ui.label(label);
+        if let Some(tip) = tip {
+            label_with_info(ui, label, tip);
+        } else {
+            ui.label(label);
+        }
         ui.horizontal(|ui| {
             let edit = ui.add(
                 text_input(&mut self.key_inputs[idx], 110.0).hint_text(if clearable {
@@ -1325,10 +1337,18 @@ impl ConfigEditor {
             });
             ui.add_space(6.0);
             changed |= ui.checkbox(&mut d.show_fps, "显示帧率").changed();
-            changed |= ui.checkbox(&mut d.dpi_aware, "高 DPI 适配").changed();
-            changed |= ui
-                .checkbox(&mut d.d3d9ex, "启用 D3D9Ex（实验性，防切屏闪退）")
-                .changed();
+            changed |= checkbox_with_info(
+                ui,
+                &mut d.dpi_aware,
+                "高 DPI 适配",
+                "启用 Per-Monitor V2 DPI 感知，防止系统缩放导致画面模糊或窗口比例异常",
+            );
+            changed |= checkbox_with_info(
+                ui,
+                &mut d.d3d9ex,
+                "启用 D3D9Ex（实验性）",
+                "使用 D3D9Ex 渲染，可防止切屏或锁屏时游戏闪退",
+            );
         });
         changed
     }
@@ -1337,9 +1357,12 @@ impl ConfigEditor {
         let mut changed = false;
         let d = &mut self.loaded.config.display;
         section_card(ui, None, |ui| {
-            changed |= ui
-                .checkbox(&mut d.force_shared_audio, "强制共享音频")
-                .changed();
+            changed |= checkbox_with_info(
+                ui,
+                &mut d.force_shared_audio,
+                "强制共享音频",
+                "改为共享音频模式，方便同时听其他软件声音或录屏。系统采样率必须设为 48000Hz，可能略微增加延迟",
+            );
             changed |= ui
                 .checkbox(&mut d.force_2ch_audio, "强制双声道音频")
                 .changed();
@@ -1361,7 +1384,12 @@ impl ConfigEditor {
                 .spacing([36.0, 8.0])
                 .show(ui, |ui| {
                     changed |= ui.checkbox(&mut g.free_play, "免费游玩").changed();
-                    changed |= ui.checkbox(&mut g.credit_freeze, "锁定投币数").changed();
+                    changed |= checkbox_with_info(
+                        ui,
+                        &mut g.credit_freeze,
+                        "锁定投币数",
+                        "投币后不消耗剩余币数（Credit）",
+                    );
                     ui.end_row();
                     changed |= ui.checkbox(&mut g.skip_warning, "跳过警告界面").changed();
                     changed |= ui
@@ -1378,9 +1406,12 @@ impl ConfigEditor {
                     changed |= ui
                         .checkbox(&mut g.unlock_all_difficulty, "解锁全难度")
                         .changed();
-                    changed |= ui
-                        .checkbox(&mut g.immediate_save, "打一首存一首（实验性）")
-                        .changed();
+                    changed |= checkbox_with_info(
+                        ui,
+                        &mut g.immediate_save,
+                        "打一首存一首（实验性）",
+                        "每打完一首歌立即向服务器上传成绩，不必等到整局结算",
+                    );
                     ui.end_row();
                 });
         });
@@ -1390,18 +1421,25 @@ impl ConfigEditor {
                 .num_columns(2)
                 .spacing([16.0, 8.0])
                 .show(ui, |ui| {
-                    ui.label("免费游玩文本");
-                    if ui
-                        .add(
-                            text_input(&mut self.free_play_text_input, 220.0).hint_text("留空关闭"),
-                        )
-                        .changed()
-                    {
-                        let trimmed = self.free_play_text_input.trim();
-                        self.loaded.config.gameplay.free_play_text =
-                            (!trimmed.is_empty()).then(|| trimmed.to_owned());
-                        changed = true;
-                    }
+                    label_with_info(
+                        ui,
+                        "免费游玩文本",
+                        "自定义右下角显示的 FREE PLAY 文字（需开启免费游玩）",
+                    );
+                    ui.add_enabled_ui(self.loaded.config.gameplay.free_play, |ui| {
+                        if ui
+                            .add(
+                                text_input(&mut self.free_play_text_input, 220.0)
+                                    .hint_text("留空关闭"),
+                            )
+                            .changed()
+                        {
+                            let trimmed = self.free_play_text_input.trim();
+                            self.loaded.config.gameplay.free_play_text =
+                                (!trimmed.is_empty()).then(|| trimmed.to_owned());
+                            changed = true;
+                        }
+                    });
                     ui.end_row();
 
                     ui.label("单局最大曲数");
@@ -1417,7 +1455,11 @@ impl ConfigEditor {
                     });
                     ui.end_row();
 
-                    ui.label("自定义版本号");
+                    label_with_info(
+                        ui,
+                        "自定义版本号",
+                        "自定义标题画面显示的版本名称（如 X-VERSE）",
+                    );
                     if ui
                         .add(
                             text_input(&mut self.custom_version_input, 220.0).hint_text("留空关闭"),
@@ -1438,10 +1480,24 @@ impl ConfigEditor {
                 .num_columns(3)
                 .spacing([12.0, 8.0])
                 .show(ui, |ui| {
-                    self.key_row(ui, "自动游玩热键", KeySlot::Autoplay, true, output);
-                    self.key_row(ui, "重开歌曲热键", KeySlot::RestartSong, true, output);
-                    self.key_row(ui, "中途跳关热键", KeySlot::SkipSong, true, output);
-                    self.key_row(ui, "提前结束本局热键", KeySlot::EndPlay, true, output);
+                    self.key_row(
+                        ui,
+                        "自动游玩",
+                        KeySlot::Autoplay,
+                        true,
+                        Some("开关自动游玩；打歌途中开启过会在结算时屏蔽本次成绩上传"),
+                        output,
+                    );
+                    self.key_row(ui, "重开乐曲", KeySlot::RestartSong, true, None, output);
+                    self.key_row(ui, "跳过乐曲", KeySlot::SkipSong, true, None, output);
+                    self.key_row(
+                        ui,
+                        "提前结束本局",
+                        KeySlot::EndPlay,
+                        true,
+                        Some("在选歌或打歌途中提前结束本局并跳转到结算页面"),
+                        output,
+                    );
                 });
         });
 
@@ -1476,14 +1532,30 @@ impl ConfigEditor {
         let mut changed = false;
         let a = &mut self.loaded.config.advanced;
         section_card(ui, None, |ui| {
-            changed |= ui.checkbox(&mut a.enable_console, "控制台窗口").changed();
-            changed |= ui
-                .checkbox(&mut a.hide_amdaemon_window, "隐藏 AM Daemon 窗口")
-                .changed();
-            changed |= ui
-                .checkbox(&mut a.enable_crash_handler, "崩溃转储")
-                .changed();
-            changed |= ui.checkbox(&mut a.net_log, "网络日志").changed();
+            changed |= checkbox_with_info(
+                ui,
+                &mut a.enable_console,
+                "控制台窗口",
+                "启动游戏时显示调试日志控制台",
+            );
+            changed |= checkbox_with_info(
+                ui,
+                &mut a.hide_amdaemon_window,
+                "隐藏 AM Daemon 窗口",
+                "自动拉起 AM Daemon 时隐藏其控制台窗口",
+            );
+            changed |= checkbox_with_info(
+                ui,
+                &mut a.enable_crash_handler,
+                "崩溃转储",
+                "游戏崩溃时生成转储文件（dump），便于排查闪退原因",
+            );
+            changed |= checkbox_with_info(
+                ui,
+                &mut a.net_log,
+                "网络日志",
+                "记录游戏与服务器的通信日志，用于排查登录或联机问题",
+            );
         });
         changed
     }
@@ -1496,39 +1568,47 @@ impl ConfigEditor {
         let eff_vfd = self.loaded.config.effective_vfd();
         let eff_led_output = self.loaded.config.effective_led_output();
 
-        section_card(ui, Some("硬件仿真覆盖"), |ui| {
-            let a = &mut self.loaded.config.advanced;
-            egui::Grid::new(scope_id.with("hw_override_grid"))
-                .num_columns(2)
-                .spacing([16.0, 8.0])
-                .show(ui, |ui| {
-                    changed |=
-                        tristate_row(ui, "IO4", scope_id.with("ov_io4"), &mut a.io4, eff_io4);
-                    changed |= tristate_row(
-                        ui,
-                        "触摸条",
-                        scope_id.with("ov_slider"),
-                        &mut a.slider,
-                        eff_slider,
-                    );
-                    changed |= tristate_row(
-                        ui,
-                        "LED15093",
-                        scope_id.with("ov_led15093"),
-                        &mut a.led15093,
-                        eff_led15093,
-                    );
-                    changed |=
-                        tristate_row(ui, "VFD", scope_id.with("ov_vfd"), &mut a.vfd, eff_vfd);
-                    changed |= tristate_row(
-                        ui,
-                        "LED 输出",
-                        scope_id.with("ov_led_output"),
-                        &mut a.led_output,
-                        eff_led_output,
-                    );
-                });
-        });
+        section_card_with_info(
+            ui,
+            "硬件仿真覆盖",
+            "默认按控制器与机台模式自动推导，仅在半官拆或混搭外设时手动覆盖",
+            |ui| {
+                let a = &mut self.loaded.config.advanced;
+                egui::Grid::new(scope_id.with("hw_override_grid"))
+                    .num_columns(2)
+                    .spacing([16.0, 8.0])
+                    .show(ui, |ui| {
+                        changed |=
+                            tristate_row(ui, "IO4", scope_id.with("ov_io4"), &mut a.io4, eff_io4);
+                        changed |= tristate_row(
+                            ui,
+                            "触摸条",
+                            scope_id.with("ov_slider"),
+                            &mut a.slider,
+                            eff_slider,
+                        );
+                        changed |= tristate_row(
+                            ui,
+                            "LED15093",
+                            scope_id.with("ov_led15093"),
+                            &mut a.led15093,
+                            eff_led15093,
+                        );
+                        changed |=
+                            tristate_row(ui, "VFD", scope_id.with("ov_vfd"), &mut a.vfd, eff_vfd);
+                        changed |= tristate_row(
+                            ui,
+                            "LED 输出",
+                            scope_id.with("ov_led_output"),
+                            &mut a.led_output,
+                            eff_led_output,
+                        );
+                        ui.label("PCBID 序列号");
+                        changed |= ui.add(text_input(&mut a.pcbid_serial, 240.0)).changed();
+                        ui.end_row();
+                    });
+            },
+        );
 
         let option_hint = self.option_placeholder();
         section_card(ui, Some("目录"), |ui| {
@@ -1560,7 +1640,11 @@ impl ConfigEditor {
                         changed = true;
                     }
                     ui.end_row();
-                    ui.label("Option 路径");
+                    label_with_info(
+                        ui,
+                        "Option 路径",
+                        "追加曲包与数据目录；留空会自动搜索，发现多个非空目录时将禁止启动",
+                    );
                     if ui
                         .add(text_input(&mut self.option_input, 240.0).hint_text(option_hint))
                         .changed()
@@ -1570,23 +1654,25 @@ impl ConfigEditor {
                         changed = true;
                     }
                     ui.end_row();
-                    ui.label("PCBID 序列号");
-                    changed |= ui.add(text_input(&mut a.pcbid_serial, 240.0)).changed();
-                    ui.end_row();
                 });
         });
 
-        section_card(ui, Some("选单计时器覆盖"), |ui| {
-            let a = &mut self.loaded.config.advanced;
-            egui::Grid::new(scope_id.with("adv_timers_grid"))
-                .num_columns(2)
-                .spacing([16.0, 8.0])
-                .show(ui, |ui| {
-                    changed |= timer_row(ui, "选图计时器", &mut a.map_select_timer);
-                    changed |= timer_row(ui, "选券计时器", &mut a.ticket_select_timer);
-                    changed |= timer_row(ui, "段位计时器", &mut a.course_select_timer);
-                });
-        });
+        section_card_with_info(
+            ui,
+            "选单计时器覆盖",
+            "覆盖选图、选券、段位界面的倒计时秒数（范围 -128 ~ 127）",
+            |ui| {
+                let a = &mut self.loaded.config.advanced;
+                egui::Grid::new(scope_id.with("adv_timers_grid"))
+                    .num_columns(2)
+                    .spacing([16.0, 8.0])
+                    .show(ui, |ui| {
+                        changed |= timer_row(ui, "选图计时器", &mut a.map_select_timer);
+                        changed |= timer_row(ui, "选券计时器", &mut a.ticket_select_timer);
+                        changed |= timer_row(ui, "段位计时器", &mut a.course_select_timer);
+                    });
+            },
+        );
 
         changed
     }
@@ -1595,19 +1681,48 @@ impl ConfigEditor {
         let mut changed = false;
         let a = &mut self.loaded.config.advanced;
         section_card(ui, None, |ui| {
-            changed |= ui
-                .checkbox(&mut a.disable_encryption, "关闭网络加密")
-                .changed();
-            changed |= ui.checkbox(&mut a.disable_tls, "关闭 TLS").changed();
-            changed |= ui.checkbox(&mut a.bypass_1080p, "绕过 1080P").changed();
-            changed |= ui.checkbox(&mut a.bypass_120hz, "绕过 120Hz").changed();
-            changed |= ui.checkbox(&mut a.bypass_appuser, "绕过 AppUser").changed();
-            changed |= ui
-                .checkbox(&mut a.skip_dns_lan_dwell, "跳过 DNS(LAN) 20 秒等待")
-                .changed();
-            changed |= ui
-                .checkbox(&mut a.skip_version_check, "跳过版本检查")
-                .changed();
+            changed |= checkbox_with_info(
+                ui,
+                &mut a.disable_encryption,
+                "关闭网络加密",
+                "关闭与服务器通信的加密，连接私服时必须开启",
+            );
+            changed |= checkbox_with_info(
+                ui,
+                &mut a.disable_tls,
+                "关闭 TLS",
+                "将游戏 HTTP 请求降级为明文传输，连接私服时通常需开启",
+            );
+            changed |= checkbox_with_info(
+                ui,
+                &mut a.bypass_1080p,
+                "绕过 1080P",
+                "绕过启动时的 1920×1080 分辨率检测",
+            );
+            changed |= checkbox_with_info(
+                ui,
+                &mut a.bypass_120hz,
+                "绕过 120Hz",
+                "绕过 SP 模式启动时的 120Hz 刷新率检测",
+            );
+            changed |= checkbox_with_info(
+                ui,
+                &mut a.bypass_appuser,
+                "绕过 AppUser",
+                "绕过游戏自带的运行环境完整性检测",
+            );
+            changed |= checkbox_with_info(
+                ui,
+                &mut a.skip_dns_lan_dwell,
+                "跳过 DNS(LAN) 20 秒等待",
+                "跳过 AM Daemon 启动时对局域网 DNS 的 20 秒等待，加快启动",
+            );
+            changed |= checkbox_with_info(
+                ui,
+                &mut a.skip_version_check,
+                "允许账号版本降级",
+                "如果账号版本比当前游戏设定的版本高的话，就会不能登录，开启这个功能就可以登录了",
+            );
         });
         section_card(ui, None, |ui| {
             changed |= ui.checkbox(&mut a.vfs, "VFS").changed();
@@ -1890,6 +2005,24 @@ pub fn section_card(
     title: Option<&str>,
     add_contents: impl FnOnce(&mut egui::Ui),
 ) {
+    section_card_inner(ui, title, None, add_contents);
+}
+
+fn section_card_with_info(
+    ui: &mut egui::Ui,
+    title: &str,
+    tip: &str,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) {
+    section_card_inner(ui, Some(title), Some(tip), add_contents);
+}
+
+fn section_card_inner(
+    ui: &mut egui::Ui,
+    title: Option<&str>,
+    tip: Option<&str>,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) {
     egui::Frame::new()
         .fill(theme::CARD_BG)
         .stroke(Stroke::new(1.0, theme::BORDER))
@@ -1898,16 +2031,66 @@ pub fn section_card(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             if let Some(title) = title {
-                ui.label(
-                    RichText::new(title)
-                        .size(13.5)
-                        .strong()
-                        .color(theme::TEXT_PRIMARY),
-                );
+                let heading = RichText::new(title)
+                    .size(13.5)
+                    .strong()
+                    .color(theme::TEXT_PRIMARY);
+                if let Some(tip) = tip {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        ui.label(heading);
+                        info_icon(ui, tip);
+                    });
+                } else {
+                    ui.label(heading);
+                }
                 ui.add_space(4.0);
             }
             add_contents(ui);
         });
+}
+
+/// 自绘矢量圆圈 `i` 提示图标，避免不同平台字体缺失 `ⓘ` 字形或基线偏移。
+fn info_icon(ui: &mut egui::Ui, tip: &str) {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(15.0), egui::Sense::hover());
+    let color = if response.hovered() {
+        theme::ACCENT
+    } else {
+        theme::TEXT_MUTED
+    };
+    let center = rect.center();
+    let painter = ui.painter();
+    painter.circle_stroke(center, 6.0, Stroke::new(1.2, color));
+    painter.circle_filled(egui::pos2(center.x, center.y - 2.8), 0.9, color);
+    painter.line_segment(
+        [
+            egui::pos2(center.x, center.y - 0.6),
+            egui::pos2(center.x, center.y + 3.4),
+        ],
+        Stroke::new(1.3, color),
+    );
+    response.on_hover_ui(|ui| {
+        ui.set_max_width(280.0);
+        ui.label(tip);
+    });
+}
+
+fn label_with_info(ui: &mut egui::Ui, label: &str, tip: &str) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.label(label);
+        info_icon(ui, tip);
+    });
+}
+
+fn checkbox_with_info(ui: &mut egui::Ui, checked: &mut bool, label: &str, tip: &str) -> bool {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let changed = ui.checkbox(checked, label).changed();
+        info_icon(ui, tip);
+        changed
+    })
+    .inner
 }
 
 pub(crate) fn primary_button(ui: &mut egui::Ui, text: &str) -> bool {
