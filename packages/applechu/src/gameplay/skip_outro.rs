@@ -2,10 +2,14 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
+use crate::gameplay::play_music_hook;
+use crate::gameplay::state_machine::{find_bytes, GameImage};
 use crate::util::api::Api;
 use crate::util::pattern;
 
 const PENDING_STATE_OFFSET: usize = 0x14;
+const TUTORIAL_OBJECT_STATE_RTTI: &[u8] =
+    b".?AV?$StateMachineParam@VImpl@PlayMusicTutorialObject@projView@@";
 
 // 音符全部打完进入 PlayFinish 后延迟 1s 再弹出右侧红色 SKIP 按钮，
 // 避免短尾奏曲目闪烁，同时给玩家抬起最后一颗右轨音符的手留出缓冲
@@ -14,98 +18,12 @@ const SHOW_DELAY_MS: u64 = 1000;
 const BUTTON_ID_SKIP_RIGHT: i32 = 0x12;
 const SKIP_BUTTON_SE_ID: u32 = 0x91;
 
-struct PlayFinishUpdateSpec {
-    pattern: &'static str,
-    play_mgr_slot_off: usize,
-    is_tutorial_rel_off: usize,
-    bgm_handle_off_disp: usize,
-    is_bgm_playing_rel_off: usize,
-}
-
-struct PlayFinishEnterSpec {
-    pattern: &'static str,
-    stop_bgm_rel_off: usize,
-}
-
 struct ButtonGetObjectSpec {
     pattern: &'static str,
     type_id_slot_off: usize,
     view_mgr_slot_off: usize,
     get_obj_rel_off: usize,
 }
-
-struct ButtonPollSpec {
-    pattern: &'static str,
-    poll_rel_off: usize,
-}
-
-struct ButtonSeAnimSpec {
-    pattern: &'static str,
-    play_se_rel_off: usize,
-    anim_rel_off: usize,
-}
-
-struct ButtonShowHideSpec {
-    pattern: &'static str,
-    preset_rel_off: usize,
-    show_rel_off: usize,
-    hide_rel_off: usize,
-}
-
-// 兼容带帧指针 (EBP) 与省略帧指针 (FPO/ESP) 两套编译器代码生成形态
-const PLAY_FINISH_UPDATE_SPECS: &[PlayFinishUpdateSpec] = &[
-    PlayFinishUpdateSpec {
-        pattern: concat!(
-            "51 57 6A 01 8B F9 E8 ?? ?? ?? ?? ",
-            "8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 84 C0 74 16 ",
-            "8B 4F 70 E8 ?? ?? ?? ?? 84 C0 75 3F ",
-            "8B 4F 70 E8 ?? ?? ?? ?? EB 31 ",
-            "80 BF ?? ?? ?? ?? 00 75 2C ",
-            "8D 44 24 04 C7 44 24 04 00 00 00 00 50 ",
-            "8D 87 ?? ?? ?? ?? 50 E8 ?? ?? ?? ??",
-        ),
-        play_mgr_slot_off: 13,
-        is_tutorial_rel_off: 18,
-        bgm_handle_off_disp: 72,
-        is_bgm_playing_rel_off: 78,
-    },
-    PlayFinishUpdateSpec {
-        pattern: concat!(
-            "51 57 6A 01 8B F9 E8 ?? ?? ?? ?? ",
-            "8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 84 C0 74 16 ",
-            "8B 4F 70 E8 ?? ?? ?? ?? 84 C0 75 3F ",
-            "8B 4F 70 E8 ?? ?? ?? ?? EB 31 ",
-            "80 BF ?? ?? ?? ?? 00 75 2C ",
-            "8D 44 24 04 50 8D 87 ?? ?? ?? ?? 50 ",
-            "C7 44 24 0C 00 00 00 00 E8 ?? ?? ?? ??",
-        ),
-        play_mgr_slot_off: 13,
-        is_tutorial_rel_off: 18,
-        bgm_handle_off_disp: 64,
-        is_bgm_playing_rel_off: 78,
-    },
-];
-
-const PLAY_FINISH_ENTER_SPECS: &[PlayFinishEnterSpec] = &[
-    PlayFinishEnterSpec {
-        pattern: concat!(
-            "53 56 57 8B F9 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? ",
-            "8B 4F 6C 8B F0 6A 04 E8 ?? ?? ?? ?? ",
-            "8A 9F ?? ?? ?? ?? 8B CE E8 ?? ?? ?? ?? 3C 01 75 39 ",
-            "68 ?? ?? ?? ?? E8 ?? ?? ?? ??",
-        ),
-        stop_bgm_rel_off: 51,
-    },
-    PlayFinishEnterSpec {
-        pattern: concat!(
-            "56 57 8B F9 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? ",
-            "8B 4F 6C 6A 04 8B F0 E8 ?? ?? ?? ?? ",
-            "8B CE E8 ?? ?? ?? ?? 3C 01 75 17 ",
-            "68 ?? ?? ?? ?? E8 ?? ?? ?? ??",
-        ),
-        stop_bgm_rel_off: 44,
-    },
-];
 
 // PlayMusicTutorialObject 获取全局 projView::ButtonObject:
 //   push [g_buttonObjectTypeId]; mov ecx, [g_viewManager]; call ViewManager::getObject
@@ -130,79 +48,15 @@ const BUTTON_GET_OBJECT_SPECS: &[ButtonGetObjectSpec] = &[
     },
 ];
 
-// PlayMusicTutorialObject 轮询 ButtonObject 触控输入
-const BUTTON_POLL_SPECS: &[ButtonPollSpec] = &[
-    ButtonPollSpec {
-        pattern: concat!(
-            "8B 4B 68 85 C0 8D 45 DC 50 0F 94 45 F3 E8 ?? ?? ?? ?? ",
-            "E8 ?? ?? ?? ?? 8B 4D DC 3B C8 73 6D ",
-            "83 F9 12 7C 68 83 F9 13 7E 23 83 F9 14 75 5E",
-        ),
-        poll_rel_off: 14,
-    },
-    ButtonPollSpec {
-        pattern: concat!(
-            "8B 4D 68 85 C0 8D 44 24 ?? 50 0F 94 44 24 ?? E8 ?? ?? ?? ?? ",
-            "E8 ?? ?? ?? ?? 8B 4C 24 ?? 3B C8 0F 83 ?? ?? ?? ?? ",
-            "83 F9 12 0F 8C ?? ?? ?? ?? 83 F9 13 7E ?? 83 F9 14 0F 85 ?? ?? ?? ??",
-        ),
-        poll_rel_off: 16,
-    },
-];
-
-// PlayMusicTutorialObject 播放按钮音效 (SE 0x91) 与按下动画
-const BUTTON_SE_AND_ANIM_SPECS: &[ButtonSeAnimSpec] = &[
-    ButtonSeAnimSpec {
-        pattern: concat!(
-            "C7 45 D4 91 00 00 00 8B 00 6A 01 89 45 E8 8D 45 D0 6A 00 50 8D 45 D4 ",
-            "C7 45 D0 00 00 00 00 50 8D 45 C4 50 E8 ?? ?? ?? ?? 83 C4 14 ",
-            "8B 45 E8 3B 83 ?? ?? ?? ?? 0F 84 ?? ?? ?? ?? ",
-            "8B 4B 68 8D 45 DC 6A 01 50 E8 ?? ?? ?? ??",
-        ),
-        play_se_rel_off: 36,
-        anim_rel_off: 68,
-    },
-    ButtonSeAnimSpec {
-        pattern: concat!(
-            "C7 44 24 ?? 00 00 00 00 C7 44 24 ?? 91 00 00 00 ",
-            "8D 44 24 ?? 50 E8 ?? ?? ?? ?? 83 C4 14 ",
-            "8B 44 24 ?? 3B 07 0F 84 ?? ?? ?? ?? ",
-            "8B 4D 68 6A 01 8D 44 24 ?? 50 E8 ?? ?? ?? ??",
-        ),
-        play_se_rel_off: 22,
-        anim_rel_off: 52,
-    },
-];
-
-// PlayMusicTutorialObject 查询 TutorialExitTable 预设并显示/隐藏右侧红色 SKIP 按钮
-const BUTTON_SHOW_HIDE_SPECS: &[ButtonShowHideSpec] = &[
-    ButtonShowHideSpec {
-        pattern: concat!(
-            "8D 45 E4 50 8D 4D E8 E8 ?? ?? ?? ?? ",
-            "83 BB ?? ?? ?? ?? 00 8B 45 E4 75 10 83 C9 FF 80 BB ?? ?? ?? ?? 00 0F 44 C1 89 45 E4 ",
-            "39 83 ?? ?? ?? ?? 89 83 ?? ?? ?? ?? 0F 95 C1 88 8B ?? ?? ?? ?? ",
-            "85 C0 78 23 E8 ?? ?? ?? ?? 39 45 E4 7D 19 ",
-            "8B 4B 68 8D 45 D0 50 8D 45 E4 C7 45 D0 01 00 00 00 50 E8 ?? ?? ?? ?? ",
-            "EB 11 8B 4B 68 E8 ?? ?? ?? ??",
-        ),
-        preset_rel_off: 8,
-        show_rel_off: 94,
-        hide_rel_off: 104,
-    },
-    ButtonShowHideSpec {
-        pattern: concat!(
-            "8D 44 24 ?? 50 8D 4C 24 ?? E8 ?? ?? ?? ?? ",
-            "83 3F 00 8B 44 24 ?? 75 11 83 C9 FF 80 BD ?? ?? ?? ?? 00 0F 44 C1 89 44 24 ?? ",
-            "39 85 ?? ?? ?? ?? 89 85 ?? ?? ?? ?? 0F 95 C1 88 8D ?? ?? ?? ?? ",
-            "85 C0 78 27 E8 ?? ?? ?? ?? 39 44 24 ?? 7D 1C ",
-            "8B 4D 68 8D 44 24 ?? 50 8D 44 24 ?? 50 C7 44 24 ?? 01 00 00 00 E8 ?? ?? ?? ?? ",
-            "EB 11 8B 4D 68 E8 ?? ?? ?? ??",
-        ),
-        preset_rel_off: 10,
-        show_rel_off: 98,
-        hide_rel_off: 108,
-    },
-];
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TutorialButtonFns {
+    poll: usize,
+    play_se: usize,
+    anim: usize,
+    preset: usize,
+    show: usize,
+    hide: usize,
+}
 
 type UpdateFn = unsafe extern "thiscall" fn(*mut u8) -> *mut c_void;
 type IsTutorialFn = unsafe extern "thiscall" fn(*mut c_void) -> u8;
@@ -247,43 +101,14 @@ extern "system" {
 pub fn init(api: &Api) -> Result<(), String> {
     let _ = API.set(*api);
 
-    let (update_addr, update_spec) = PLAY_FINISH_UPDATE_SPECS
-        .iter()
-        .find_map(|spec| scan_pattern(api, spec.pattern).map(|addr| (addr, spec)))
-        .ok_or_else(|| "PlayFinish::update signature was not found".to_owned())?;
-    let (enter_addr, enter_spec) = PLAY_FINISH_ENTER_SPECS
-        .iter()
-        .find_map(|spec| scan_pattern(api, spec.pattern).map(|addr| (addr, spec)))
-        .ok_or_else(|| "PlayFinish::enter signature was not found".to_owned())?;
+    let game = GameImage::read(api)?;
+    let play_finish = play_music_hook::discover_play_finish_in_image(&game, 0)?;
+    let button_fns = discover_tutorial_button_fns(&game)?;
+
     let (get_obj_addr, get_obj_spec) = BUTTON_GET_OBJECT_SPECS
         .iter()
         .find_map(|spec| scan_pattern(api, spec.pattern).map(|addr| (addr, spec)))
         .ok_or_else(|| "ButtonObject ViewManager lookup signature was not found".to_owned())?;
-    let (poll_addr, poll_spec) = BUTTON_POLL_SPECS
-        .iter()
-        .find_map(|spec| scan_pattern(api, spec.pattern).map(|addr| (addr, spec)))
-        .ok_or_else(|| "ButtonObject poll signature was not found".to_owned())?;
-    let (se_anim_addr, se_anim_spec) = BUTTON_SE_AND_ANIM_SPECS
-        .iter()
-        .find_map(|spec| scan_pattern(api, spec.pattern).map(|addr| (addr, spec)))
-        .ok_or_else(|| "ButtonObject SE/anim signature was not found".to_owned())?;
-    let (show_hide_addr, show_hide_spec) = BUTTON_SHOW_HIDE_SPECS
-        .iter()
-        .find_map(|spec| scan_pattern(api, spec.pattern).map(|addr| (addr, spec)))
-        .ok_or_else(|| "ButtonObject show/hide signature was not found".to_owned())?;
-
-    let play_mgr_slot = read_u32(api, update_addr + update_spec.play_mgr_slot_off)
-        .ok_or_else(|| "Failed to read PlayManager slot".to_owned())?
-        as usize;
-    let is_tutorial = resolve_rel32_call(api, update_addr + update_spec.is_tutorial_rel_off)
-        .ok_or_else(|| "Failed to resolve isTutorial target".to_owned())?;
-    let bgm_handle_off = read_u32(api, update_addr + update_spec.bgm_handle_off_disp)
-        .ok_or_else(|| "Failed to read BGM handle offset".to_owned())?
-        as usize;
-    let is_bgm_playing = resolve_rel32_call(api, update_addr + update_spec.is_bgm_playing_rel_off)
-        .ok_or_else(|| "Failed to resolve isBgmPlaying target".to_owned())?;
-    let stop_bgm = resolve_rel32_call(api, enter_addr + enter_spec.stop_bgm_rel_off)
-        .ok_or_else(|| "Failed to resolve stopBgm target".to_owned())?;
 
     let button_type_id_slot = read_u32(api, get_obj_addr + get_obj_spec.type_id_slot_off)
         .ok_or_else(|| "Failed to read ButtonObject type id slot".to_owned())?
@@ -293,36 +118,24 @@ pub fn init(api: &Api) -> Result<(), String> {
         as usize;
     let view_mgr_get_obj = resolve_rel32_call(api, get_obj_addr + get_obj_spec.get_obj_rel_off)
         .ok_or_else(|| "Failed to resolve ViewManager::getObject target".to_owned())?;
-    let button_poll = resolve_rel32_call(api, poll_addr + poll_spec.poll_rel_off)
-        .ok_or_else(|| "Failed to resolve ButtonObject::pollTouch target".to_owned())?;
-    let play_se = resolve_rel32_call(api, se_anim_addr + se_anim_spec.play_se_rel_off)
-        .ok_or_else(|| "Failed to resolve playSe target".to_owned())?;
-    let button_anim = resolve_rel32_call(api, se_anim_addr + se_anim_spec.anim_rel_off)
-        .ok_or_else(|| "Failed to resolve ButtonObject::playPressAnim target".to_owned())?;
-    let tutorial_preset =
-        resolve_rel32_call(api, show_hide_addr + show_hide_spec.preset_rel_off)
-            .ok_or_else(|| "Failed to resolve TutorialExitTable preset lookup".to_owned())?;
-    let button_show = resolve_rel32_call(api, show_hide_addr + show_hide_spec.show_rel_off)
-        .ok_or_else(|| "Failed to resolve ButtonObject::show target".to_owned())?;
-    let button_hide = resolve_rel32_call(api, show_hide_addr + show_hide_spec.hide_rel_off)
-        .ok_or_else(|| "Failed to resolve ButtonObject::hide target".to_owned())?;
 
-    PLAY_MGR_SLOT.store(play_mgr_slot, Ordering::Release);
-    IS_TUTORIAL_FN.store(is_tutorial, Ordering::Release);
-    BGM_HANDLE_OFFSET.store(bgm_handle_off, Ordering::Release);
-    IS_BGM_PLAYING_FN.store(is_bgm_playing, Ordering::Release);
-    STOP_BGM_FN.store(stop_bgm, Ordering::Release);
+    PLAY_MGR_SLOT.store(play_finish.play_mgr_slot, Ordering::Release);
+    IS_TUTORIAL_FN.store(play_finish.is_tutorial_fn, Ordering::Release);
+    BGM_HANDLE_OFFSET.store(play_finish.bgm_handle_off, Ordering::Release);
+    IS_BGM_PLAYING_FN.store(play_finish.is_bgm_playing_fn, Ordering::Release);
+    STOP_BGM_FN.store(play_finish.stop_bgm_fn, Ordering::Release);
 
     VIEW_MGR_SLOT.store(view_mgr_slot, Ordering::Release);
     BUTTON_TYPE_ID_SLOT.store(button_type_id_slot, Ordering::Release);
     VIEW_MGR_GET_OBJ_FN.store(view_mgr_get_obj, Ordering::Release);
-    TUTORIAL_PRESET_FN.store(tutorial_preset, Ordering::Release);
-    BUTTON_SHOW_FN.store(button_show, Ordering::Release);
-    BUTTON_HIDE_FN.store(button_hide, Ordering::Release);
-    BUTTON_POLL_FN.store(button_poll, Ordering::Release);
-    BUTTON_ANIM_FN.store(button_anim, Ordering::Release);
-    PLAY_SE_FN.store(play_se, Ordering::Release);
+    TUTORIAL_PRESET_FN.store(button_fns.preset, Ordering::Release);
+    BUTTON_SHOW_FN.store(button_fns.show, Ordering::Release);
+    BUTTON_HIDE_FN.store(button_fns.hide, Ordering::Release);
+    BUTTON_POLL_FN.store(button_fns.poll, Ordering::Release);
+    BUTTON_ANIM_FN.store(button_fns.anim, Ordering::Release);
+    PLAY_SE_FN.store(button_fns.play_se, Ordering::Release);
 
+    let update_addr = play_finish.update_addr;
     let Some(trampoline) =
         api.hook_create(update_addr, hooked_play_finish_update as *const () as usize)
     else {
@@ -338,9 +151,189 @@ pub fn init(api: &Api) -> Result<(), String> {
     }
 
     api.log_info(&format!(
-        "SkipOutro enabled: PlayFinish @ 0x{update_addr:08X}, show @ 0x{button_show:08X}, hide @ 0x{button_hide:08X}, poll @ 0x{button_poll:08X}"
+        "SkipOutro enabled: PlayFinish @ 0x{update_addr:08X}, show @ 0x{:08X}, hide @ 0x{:08X}, poll @ 0x{:08X}",
+        button_fns.show, button_fns.hide, button_fns.poll
     ));
     Ok(())
+}
+
+fn discover_tutorial_button_fns(game: &GameImage) -> Result<TutorialButtonFns, String> {
+    let states = game
+        .discover_state_machine_states(TUTORIAL_OBJECT_STATE_RTTI)
+        .ok_or_else(|| "PlayMusicTutorialObject state machine was not found".to_owned())?;
+    let tut_update = states
+        .into_iter()
+        .find(|state| state.index == 2 && state.update != 0)
+        .map(|state| state.update)
+        .ok_or_else(|| "PlayMusicTutorialObject State2 update was not found".to_owned())?;
+    let body = game
+        .func_slice(tut_update, 0xA00)
+        .ok_or_else(|| "Failed to read PlayMusicTutorialObject State2 update".to_owned())?;
+    extract_tutorial_button_fns(game, tut_update, body)
+}
+
+fn is_load_button_obj(bytes: &[u8]) -> bool {
+    bytes.len() >= 3 && bytes[0] == 0x8B && (0x48..=0x4F).contains(&bytes[1]) && bytes[2] == 0x68
+}
+
+fn contains_load_button_obj(bytes: &[u8]) -> bool {
+    bytes.windows(3).any(is_load_button_obj)
+}
+
+fn extract_tutorial_button_fns(
+    game: &GameImage,
+    func_va: usize,
+    body: &[u8],
+) -> Result<TutorialButtonFns, String> {
+    // 1. 通过按钮 ID 区间判断 (0x12/0x13/0x14) 锚定之前的 pollTouch 调用
+    let mut p12 = None;
+    let mut i = 0usize;
+    while i + 3 <= body.len() {
+        if body[i..i + 3] == [0x83, 0xF9, 0x12] {
+            let has_13 = body
+                .get(i + 3..(i + 16).min(body.len()))
+                .is_some_and(|s| find_bytes(s, &[0x83, 0xF9, 0x13]).is_some());
+            let has_14 = body
+                .get(i + 6..(i + 28).min(body.len()))
+                .is_some_and(|s| find_bytes(s, &[0x83, 0xF9, 0x14]).is_some());
+            if has_13 && has_14 {
+                p12 = Some(i);
+                break;
+            }
+        }
+        i += 1;
+    }
+    let p12 = p12.ok_or_else(|| "ButtonObject poll anchor was not found".to_owned())?;
+
+    let mut poll = None;
+    let poll_start = p12.saturating_sub(48);
+    let mut k = p12.saturating_sub(10);
+    while k >= poll_start {
+        if body[k] == 0xE8 && body.get(k + 5) == Some(&0xE8) {
+            let pre_ok = contains_load_button_obj(&body[k.saturating_sub(24)..k]);
+            if pre_ok {
+                if let (Some(t1), Some(_t2)) = (
+                    game.resolve_rel32_call_in(func_va, body, k + 1),
+                    game.resolve_rel32_call_in(func_va, body, k + 6),
+                ) {
+                    poll = Some(t1);
+                    break;
+                }
+            }
+        }
+        if k == 0 {
+            break;
+        }
+        k -= 1;
+    }
+    let poll = poll.ok_or_else(|| "ButtonObject::pollTouch call was not found".to_owned())?;
+
+    // 2. 通过右侧跳过音效 ID (0x91) 锚定 playSe 与紧随其后的按下动画调用
+    let se_bytes = SKIP_BUTTON_SE_ID.to_le_bytes();
+    let p91 = p12
+        + find_bytes(&body[p12..], &se_bytes)
+            .ok_or_else(|| "Skip button SE id anchor was not found".to_owned())?;
+
+    let mut play_se_info = None;
+    let se_end_limit = (p91 + 64).min(body.len());
+    let mut k = p91 + 4;
+    while k + 8 <= se_end_limit {
+        if body[k] == 0xE8 && body[k + 5..k + 8] == [0x83, 0xC4, 0x14] {
+            if let Some(target) = game.resolve_rel32_call_in(func_va, body, k + 1) {
+                play_se_info = Some((target, k + 8));
+                break;
+            }
+        }
+        k += 1;
+    }
+    let (play_se, p_se_end) = play_se_info.ok_or_else(|| "playSe call was not found".to_owned())?;
+
+    let mut anim = None;
+    let anim_limit = (p_se_end + 56).min(body.len());
+    let mut k = p_se_end;
+    while k + 3 <= anim_limit && anim.is_none() {
+        if is_load_button_obj(&body[k..]) {
+            let call_limit = (k + 24).min(body.len());
+            let mut j = k + 3;
+            while j + 5 <= call_limit {
+                if body[j] == 0xE8 && find_bytes(&body[k + 3..j], &[0x6A, 0x01]).is_some() {
+                    if let Some(target) = game.resolve_rel32_call_in(func_va, body, j + 1) {
+                        anim = Some(target);
+                        break;
+                    }
+                }
+                j += 1;
+            }
+        }
+        k += 1;
+    }
+    let anim = anim.ok_or_else(|| "ButtonObject::playPressAnim call was not found".to_owned())?;
+
+    // 3. 在 show/hide 的 if/else 分支结构中提取 show、hide 与前置的预设查表调用
+    let mut show_hide = None;
+    let mut k = p_se_end;
+    while k + 15 <= body.len() {
+        if body[k] == 0xE8
+            && body[k + 5] == 0xEB
+            && is_load_button_obj(&body[k + 7..])
+            && body[k + 10] == 0xE8
+            && contains_load_button_obj(&body[k.saturating_sub(28)..k])
+        {
+            if let (Some(show_fn), Some(hide_fn)) = (
+                game.resolve_rel32_call_in(func_va, body, k + 1),
+                game.resolve_rel32_call_in(func_va, body, k + 11),
+            ) {
+                show_hide = Some((k, show_fn, hide_fn));
+                break;
+            }
+        }
+        k += 1;
+    }
+    let (p_show, show, hide) =
+        show_hide.ok_or_else(|| "ButtonObject show/hide calls were not found".to_owned())?;
+
+    let mut preset = None;
+    let mut k = p_show.saturating_sub(3);
+    while k >= p_se_end {
+        if body.get(k..k + 3) == Some(&[0x83, 0xC9, 0xFF])
+            && body
+                .get(k + 3..(k + 19).min(p_show))
+                .is_some_and(|s| find_bytes(s, &[0x0F, 0x44, 0xC1]).is_some())
+        {
+            let call_floor = k.saturating_sub(32).max(p_se_end);
+            let mut j = k.saturating_sub(5);
+            while j >= call_floor {
+                if body[j] == 0xE8 {
+                    if let Some(target) = game.resolve_rel32_call_in(func_va, body, j + 1) {
+                        preset = Some(target);
+                        break;
+                    }
+                }
+                if j == 0 {
+                    break;
+                }
+                j -= 1;
+            }
+            if preset.is_some() {
+                break;
+            }
+        }
+        if k == 0 {
+            break;
+        }
+        k -= 1;
+    }
+    let preset =
+        preset.ok_or_else(|| "TutorialExitTable preset lookup call was not found".to_owned())?;
+
+    Ok(TutorialButtonFns {
+        poll,
+        play_se,
+        anim,
+        preset,
+        show,
+        hide,
+    })
 }
 
 pub fn shutdown() {
@@ -582,6 +575,10 @@ fn resolve_rel32_call(api: &Api, disp_addr: usize) -> Option<usize> {
 mod tests {
     use super::*;
 
+    const BASE: usize = 0x0040_0000;
+    const TEXT_OFF: usize = 0x1000;
+    const TEXT_SIZE: usize = 0x1000;
+
     fn parse_tokens(pattern_str: &str) -> Vec<Option<u8>> {
         pattern_str
             .split_whitespace()
@@ -595,39 +592,350 @@ mod tests {
             .collect()
     }
 
+    fn write_rel(buf: &mut [u8], disp_off: usize, target_off: usize) {
+        let rel = (target_off as isize - (disp_off + 4) as isize) as i32;
+        buf[disp_off..disp_off + 4].copy_from_slice(&rel.to_le_bytes());
+    }
+
     #[test]
-    fn skip_outro_patterns_parse_and_align_with_extracted_offsets() {
-        for spec in PLAY_FINISH_UPDATE_SPECS {
-            let bytes = parse_tokens(spec.pattern);
-            assert_eq!(bytes[spec.play_mgr_slot_off - 2], Some(0x8B));
-            assert_eq!(bytes[spec.is_tutorial_rel_off - 1], Some(0xE8));
-            assert_eq!(bytes[spec.bgm_handle_off_disp - 2], Some(0x8D));
-            assert_eq!(bytes[spec.is_bgm_playing_rel_off - 1], Some(0xE8));
-        }
-        for spec in PLAY_FINISH_ENTER_SPECS {
-            let bytes = parse_tokens(spec.pattern);
-            assert_eq!(bytes[spec.stop_bgm_rel_off - 1], Some(0xE8));
-        }
+    fn button_get_object_patterns_align_with_extracted_offsets() {
         for spec in BUTTON_GET_OBJECT_SPECS {
             let bytes = parse_tokens(spec.pattern);
             assert_eq!(bytes[spec.type_id_slot_off - 2], Some(0xFF));
             assert_eq!(bytes[spec.view_mgr_slot_off - 2], Some(0x8B));
             assert_eq!(bytes[spec.get_obj_rel_off - 1], Some(0xE8));
         }
-        for spec in BUTTON_POLL_SPECS {
-            let bytes = parse_tokens(spec.pattern);
-            assert_eq!(bytes[spec.poll_rel_off - 1], Some(0xE8));
+    }
+
+    #[test]
+    fn extract_tutorial_button_fns_handles_ebp_fpo_and_255_variants() {
+        let text_base = BASE + TEXT_OFF;
+        let func_off = TEXT_OFF + 0x100;
+        let fn_poll = TEXT_OFF + 0x500;
+        let fn_helper = TEXT_OFF + 0x520;
+        let fn_se = TEXT_OFF + 0x540;
+        let fn_anim = TEXT_OFF + 0x560;
+        let fn_preset = TEXT_OFF + 0x580;
+        let fn_show = TEXT_OFF + 0x5A0;
+        let fn_hide = TEXT_OFF + 0x5C0;
+
+        for (label, obj_modrm, use_esi_cmp) in [
+            ("250_ebp", 0x4Bu8, false),
+            ("fpo", 0x4Du8, false),
+            ("255_esi", 0x4Bu8, true),
+        ] {
+            let mut image = vec![0xCCu8; 0x3000];
+            let mut p = func_off;
+            // poll block
+            image[p..p + 10].copy_from_slice(&[
+                0x8B, obj_modrm, 0x68, 0x85, 0xC0, 0x8D, 0x45, 0xDC, 0x50, 0x90,
+            ]);
+            p += 10;
+            image[p] = 0xE8;
+            write_rel(&mut image, p + 1, fn_poll);
+            p += 5;
+            image[p] = 0xE8;
+            write_rel(&mut image, p + 1, fn_helper);
+            p += 5;
+            image[p..p + 15].copy_from_slice(&[
+                0x83, 0xF9, 0x12, 0x7C, 0x60, 0x83, 0xF9, 0x13, 0x7E, 0x1F, 0x83, 0xF9, 0x14, 0x75,
+                0x56,
+            ]);
+            p += 15;
+            // SE 0x91 block
+            image[p..p + 7].copy_from_slice(&[0xC7, 0x45, 0xD4, 0x91, 0x00, 0x00, 0x00]);
+            p += 7;
+            image[p..p + 2].copy_from_slice(&[0x50, 0xE8]);
+            write_rel(&mut image, p + 2, fn_se);
+            image[p + 6..p + 9].copy_from_slice(&[0x83, 0xC4, 0x14]);
+            p += 9;
+            // anim block
+            image[p..p + 7].copy_from_slice(&[0x8B, obj_modrm, 0x68, 0x6A, 0x01, 0x50, 0xE8]);
+            write_rel(&mut image, p + 7, fn_anim);
+            p += 11;
+            // preset + cmp (ebx+0x328 vs [esi]) + show/hide block
+            image[p] = 0xE8;
+            write_rel(&mut image, p + 1, fn_preset);
+            p += 5;
+            if use_esi_cmp {
+                image[p..p + 3].copy_from_slice(&[0x83, 0x3E, 0x00]);
+                p += 3;
+            } else {
+                image[p..p + 7].copy_from_slice(&[0x83, 0xBB, 0x28, 0x03, 0x00, 0x00, 0x00]);
+                p += 7;
+            }
+            image[p..p + 6].copy_from_slice(&[0x83, 0xC9, 0xFF, 0x0F, 0x44, 0xC1]);
+            p += 6;
+            image[p..p + 9]
+                .copy_from_slice(&[0x8B, obj_modrm, 0x68, 0x50, 0x90, 0x90, 0x90, 0x50, 0xE8]);
+            write_rel(&mut image, p + 9, fn_show);
+            p += 13;
+            image[p..p + 6].copy_from_slice(&[0xEB, 0x11, 0x8B, obj_modrm, 0x68, 0xE8]);
+            write_rel(&mut image, p + 6, fn_hide);
+
+            let game = GameImage::from_parts(image, BASE, text_base, TEXT_SIZE);
+            let body = game.func_slice(BASE + func_off, 0x200).unwrap();
+            let got = extract_tutorial_button_fns(&game, BASE + func_off, body).expect(label);
+            assert_eq!(
+                got,
+                TutorialButtonFns {
+                    poll: BASE + fn_poll,
+                    play_se: BASE + fn_se,
+                    anim: BASE + fn_anim,
+                    preset: BASE + fn_preset,
+                    show: BASE + fn_show,
+                    hide: BASE + fn_hide,
+                },
+                "{label}"
+            );
         }
-        for spec in BUTTON_SE_AND_ANIM_SPECS {
-            let bytes = parse_tokens(spec.pattern);
-            assert_eq!(bytes[spec.play_se_rel_off - 1], Some(0xE8));
-            assert_eq!(bytes[spec.anim_rel_off - 1], Some(0xE8));
+    }
+
+    fn find_button_get_object_in_image(game: &GameImage) -> Option<usize> {
+        let text = game.text();
+        let text_base = game.text_base();
+        for spec in BUTTON_GET_OBJECT_SPECS {
+            let tokens: Vec<Option<u8>> = spec
+                .pattern
+                .split_whitespace()
+                .map(|t| {
+                    if t == "??" || t == "?" {
+                        None
+                    } else {
+                        u8::from_str_radix(t, 16).ok()
+                    }
+                })
+                .collect();
+            if let Some(pos) = text.windows(tokens.len()).position(|w| {
+                w.iter()
+                    .zip(tokens.iter())
+                    .all(|(actual, expected)| expected.is_none_or(|b| *actual == b))
+            }) {
+                return Some(text_base + pos);
+            }
         }
-        for spec in BUTTON_SHOW_HIDE_SPECS {
-            let bytes = parse_tokens(spec.pattern);
-            assert_eq!(bytes[spec.preset_rel_off - 1], Some(0xE8));
-            assert_eq!(bytes[spec.show_rel_off - 1], Some(0xE8));
-            assert_eq!(bytes[spec.hide_rel_off - 1], Some(0xE8));
+        None
+    }
+
+    #[test]
+    #[ignore = "需要本地多版本 chusanApp.exe 样本"]
+    fn verify_all_local_chusan_versions() {
+        use crate::gameplay::state_machine::tests::load_pe_image;
+
+        struct Expected {
+            ver: &'static str,
+            path: &'static str,
+            play_upd: usize,
+            pf_enter: usize,
+            pf_upd: usize,
+            play_mgr: usize,
+            get_play_data: usize,
+            is_tutorial: usize,
+            is_track_skip: usize,
+            party_off: usize,
+            bgm_off: usize,
+            is_bgm_playing: usize,
+            stop_bgm: usize,
+            gauge_off: usize,
+            track_skip_off: usize,
+            life_off: usize,
+            flags: &'static [usize],
+            btn_get_obj: usize,
+            tut_fns: TutorialButtonFns,
+            pmr_state1_upd: usize,
+        }
+
+        let cases = [
+            Expected {
+                ver: "245",
+                path: "/mnt/Arcade/SDHD245/bin/chusanApp.exe",
+                play_upd: 0x00DA_3480,
+                pf_enter: 0x00DA_1B60,
+                pf_upd: 0x00DA_2F30,
+                play_mgr: 0x01C7_7E34,
+                get_play_data: 0x00AF_8990,
+                is_tutorial: 0x00B0_0BE0,
+                is_track_skip: 0x00B9_83E0,
+                party_off: 0x5F8,
+                bgm_off: 0x54C,
+                is_bgm_playing: 0x00A8_4C90,
+                stop_bgm: 0x00A8_5C90,
+                gauge_off: 0x350,
+                track_skip_off: 0x2A8,
+                life_off: 0x770,
+                flags: &[0x876, 0x875, 0x874],
+                btn_get_obj: 0x00CE_C2AB,
+                tut_fns: TutorialButtonFns {
+                    poll: 0x00B3_3E50,
+                    play_se: 0x00A8_5440,
+                    anim: 0x00B3_46D0,
+                    preset: 0x0119_AF00,
+                    show: 0x00B3_4830,
+                    hide: 0x00B3_4640,
+                },
+                pmr_state1_upd: 0x00DE_0480,
+            },
+            Expected {
+                ver: "250",
+                path: "/mnt/Arcade/SDHD250/bin/chusanApp.250.exe",
+                play_upd: 0x00DD_42D0,
+                pf_enter: 0x00DD_29D0,
+                pf_upd: 0x00DD_3E10,
+                play_mgr: 0x01CB_969C,
+                get_play_data: 0x00B1_06C0,
+                is_tutorial: 0x00B1_8DF0,
+                is_track_skip: 0x00BB_AF80,
+                party_off: 0x5F8,
+                bgm_off: 0x54C,
+                is_bgm_playing: 0x00A9_C110,
+                stop_bgm: 0x00A9_D110,
+                gauge_off: 0x350,
+                track_skip_off: 0x2A8,
+                life_off: 0x770,
+                flags: &[0x876, 0x875, 0x874],
+                btn_get_obj: 0x00D1_1D5B,
+                tut_fns: TutorialButtonFns {
+                    poll: 0x00B4_D070,
+                    play_se: 0x00A9_C8C0,
+                    anim: 0x00B4_DE50,
+                    preset: 0x011C_EEB0,
+                    show: 0x00B4_DFB0,
+                    hide: 0x00B4_DD80,
+                },
+                pmr_state1_upd: 0x00E1_16E0,
+            },
+            Expected {
+                ver: "251",
+                path: "/mnt/Arcade/SDHD250/bin/chusanApp.251.exe",
+                play_upd: 0x00DD_42D0,
+                pf_enter: 0x00DD_29D0,
+                pf_upd: 0x00DD_3E10,
+                play_mgr: 0x01CB_969C,
+                get_play_data: 0x00B1_06C0,
+                is_tutorial: 0x00B1_8DF0,
+                is_track_skip: 0x00BB_AF80,
+                party_off: 0x5F8,
+                bgm_off: 0x54C,
+                is_bgm_playing: 0x00A9_C110,
+                stop_bgm: 0x00A9_D110,
+                gauge_off: 0x350,
+                track_skip_off: 0x2A8,
+                life_off: 0x770,
+                flags: &[0x876, 0x875, 0x874],
+                btn_get_obj: 0x00D1_1D5B,
+                tut_fns: TutorialButtonFns {
+                    poll: 0x00B4_D070,
+                    play_se: 0x00A9_C8C0,
+                    anim: 0x00B4_DE50,
+                    preset: 0x011C_EEB0,
+                    show: 0x00B4_DFB0,
+                    hide: 0x00B4_DD80,
+                },
+                pmr_state1_upd: 0x00E1_16E0,
+            },
+            Expected {
+                ver: "255",
+                path: "/mnt/Arcade/SDHD255/bin/chusanApp.exe",
+                play_upd: 0x00DF_5200,
+                pf_enter: 0x00DF_3880,
+                pf_upd: 0x00DF_4CE0,
+                play_mgr: 0x01D0_A954,
+                get_play_data: 0x00B2_1300,
+                is_tutorial: 0x00B2_9FC0,
+                is_track_skip: 0x00BC_E1E0,
+                party_off: 0x848,
+                bgm_off: 0x564,
+                is_bgm_playing: 0x00AA_C130,
+                stop_bgm: 0x00AA_D130,
+                gauge_off: 0x350,
+                track_skip_off: 0x2A8,
+                life_off: 0x770,
+                flags: &[0x888, 0x889, 0x88A],
+                btn_get_obj: 0x00D2_C26B,
+                tut_fns: TutorialButtonFns {
+                    poll: 0x00B5_E620,
+                    play_se: 0x00AA_C8E0,
+                    anim: 0x00B5_F400,
+                    preset: 0x0120_8C20,
+                    show: 0x00B5_F560,
+                    hide: 0x00B5_F330,
+                },
+                pmr_state1_upd: 0x00E3_5140,
+            },
+        ];
+
+        for c in cases {
+            let game = load_pe_image(c.path).unwrap_or_else(|| panic!("failed to load {}", c.path));
+            let play_upd = play_music_hook::find_play_update_in_image(&game)
+                .unwrap_or_else(|| panic!("{}: State_Play::update not found", c.ver));
+            assert_eq!(play_upd, c.play_upd, "{}: State_Play::update", c.ver);
+
+            let pf = play_music_hook::discover_play_finish_in_image(&game, play_upd)
+                .unwrap_or_else(|e| panic!("{}: PlayFinish failed: {e}", c.ver));
+            assert_eq!(pf.enter_addr, c.pf_enter, "{}: pf_enter", c.ver);
+            assert_eq!(pf.update_addr, c.pf_upd, "{}: pf_upd", c.ver);
+            assert_eq!(pf.play_mgr_slot, c.play_mgr, "{}: play_mgr", c.ver);
+            assert_eq!(
+                pf.get_play_data_fn, c.get_play_data,
+                "{}: get_play_data",
+                c.ver
+            );
+            assert_eq!(pf.is_tutorial_fn, c.is_tutorial, "{}: is_tutorial", c.ver);
+            assert_eq!(
+                pf.is_track_skip_fn, c.is_track_skip,
+                "{}: is_track_skip",
+                c.ver
+            );
+            assert_eq!(pf.party_flag_off, c.party_off, "{}: party_off", c.ver);
+            assert_eq!(pf.bgm_handle_off, c.bgm_off, "{}: bgm_off", c.ver);
+            assert_eq!(
+                pf.is_bgm_playing_fn, c.is_bgm_playing,
+                "{}: is_bgm_playing",
+                c.ver
+            );
+            assert_eq!(pf.stop_bgm_fn, c.stop_bgm, "{}: stop_bgm", c.ver);
+
+            let (gauge_off, ts_off, life_off, flags) =
+                play_music_hook::parse_is_track_skip_for_test(&game, pf.is_track_skip_fn)
+                    .unwrap_or_else(|e| panic!("{}: isTrackSkip parse failed: {e}", c.ver));
+            assert_eq!(gauge_off, c.gauge_off, "{}: gauge_off", c.ver);
+            assert_eq!(ts_off, c.track_skip_off, "{}: track_skip_off", c.ver);
+            assert_eq!(life_off, c.life_off, "{}: life_off", c.ver);
+            assert_eq!(flags.as_slice(), c.flags, "{}: flags", c.ver);
+
+            assert_eq!(
+                find_button_get_object_in_image(&game),
+                Some(c.btn_get_obj),
+                "{}: btn_get_obj",
+                c.ver
+            );
+            let tut = discover_tutorial_button_fns(&game)
+                .unwrap_or_else(|e| panic!("{}: tut_fns failed: {e}", c.ver));
+            assert_eq!(tut, c.tut_fns, "{}: tut_fns", c.ver);
+
+            // upsert_symbols 复用的两个状态机
+            let pmr_all = game
+                .discover_state_machine_states(
+                    b".?AV?$StateMachineParam@VImpl@PlayMusicResultAllObject@projView@@",
+                )
+                .unwrap_or_else(|| panic!("{}: PMRAll SM not found", c.ver));
+            assert!(
+                pmr_all.iter().any(|s| s.index == 2 && s.enter != 0),
+                "{}: PMRAll state2 enter missing (found {} states)",
+                c.ver,
+                pmr_all.len()
+            );
+            let pmr = game
+                .discover_state_machine_states(
+                    b".?AV?$StateMachineParam@VPlayMusicResult@projGame@@",
+                )
+                .unwrap_or_else(|| panic!("{}: PMR SM not found", c.ver));
+            assert_eq!(
+                pmr.iter().find(|s| s.index == 1).map(|s| s.update),
+                Some(c.pmr_state1_upd),
+                "{}: PMR state1 update",
+                c.ver
+            );
         }
     }
 }

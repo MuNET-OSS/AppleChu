@@ -4,6 +4,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
+use crate::gameplay::state_machine::{find_bytes, read_i32_le, read_u32_le, GameImage};
 use crate::util::api::Api;
 
 const MIN_UPSERT_BUF_SIZE: usize = 0x1000;
@@ -118,32 +119,16 @@ unsafe extern "fastcall" fn hooked_result_settle(this: *mut c_void, _edx: *mut c
 }
 
 fn discover_symbols(api: &Api) -> Result<UpsertSymbols, String> {
-    let game_base = api.game_base();
-    let game_size = api.game_size() as usize;
-    let text_base = api.text_base();
-    let text_size = api.text_size() as usize;
-    if game_base == 0 || game_size == 0 || text_base == 0 || text_size == 0 {
-        return Err("invalid game module info".to_owned());
-    }
-
-    // 一次性读入镜像字节，避免在多级调用链追踪中反复跨 API 读取
-    let mut image = vec![0u8; game_size];
-    if !api.mem_read(game_base, &mut image) {
-        return Err("failed to read game image memory".to_owned());
-    }
-    let text_off = text_base
-        .checked_sub(game_base)
-        .ok_or_else(|| "text_base below game_base".to_owned())?;
-    let text_end = text_off
-        .checked_add(text_size)
-        .filter(|end| *end <= image.len())
-        .ok_or_else(|| "text section out of image bounds".to_owned())?;
-    let text = &image[text_off..text_end];
+    let game = GameImage::read(api)?;
+    let game_base = game.game_base();
+    let text_base = game.text_base();
+    let image = game.image();
+    let text = game.text();
 
     let thunks = build_thunk_map(text, text_base);
 
     // 1. "upsertUserAll\0" -> write_json
-    let str_off = find_bytes(&image, b"upsertUserAll\0")
+    let str_off = find_bytes(image, b"upsertUserAll\0")
         .ok_or_else(|| "string 'upsertUserAll' not found".to_owned())?;
     let str_va = game_base + str_off;
     let mut push_pat = [0u8; 5];
@@ -186,12 +171,13 @@ fn discover_symbols(api: &Api) -> Result<UpsertSymbols, String> {
         .ok_or_else(|| "Client::requestUpsertUserAll wrapper not found".to_owned())?;
 
     // 6. Client vtable (RTTI) -> client_update & slot_off
-    let client_vt = find_rtti_vtable_in_memory(&image, game_base, b".?AVClient@projClient@@\0")
+    let client_vt = game
+        .find_rtti_vtable_exact(b".?AVClient@projClient@@\0")
         .ok_or_else(|| "Client vtable not found via RTTI".to_owned())?;
     let client_vt_off = client_vt
         .checked_sub(game_base)
         .ok_or_else(|| "Client vtable out of bounds".to_owned())?;
-    let client_update_entry = read_u32_le(&image, client_vt_off + 8)
+    let client_update_entry = read_u32_le(image, client_vt_off + 8)
         .ok_or_else(|| "Client vtable[2] unreadable".to_owned())?
         as usize;
     let client_update_wrapper = resolve_thunk(text, text_base, client_update_entry);
@@ -199,7 +185,7 @@ fn discover_symbols(api: &Api) -> Result<UpsertSymbols, String> {
     let client_update = unwrap_client_update_target(text, text_base, client_update_wrapper);
     let mut slot_off = None;
     for idx in 0..50usize {
-        let Some(entry) = read_u32_le(&image, client_vt_off + idx * 4) else {
+        let Some(entry) = read_u32_le(image, client_vt_off + idx * 4) else {
             break;
         };
         if resolve_thunk(text, text_base, entry as usize) == client_vfn {
@@ -393,87 +379,25 @@ fn discover_symbols(api: &Api) -> Result<UpsertSymbols, String> {
         read_u32_le(pre13, p_udm + 2).ok_or_else(|| "g_udm_ptr unreadable".to_owned())? as usize;
 
     // 12. PlayMusicResultAllObject::Impl State 2 enter
-    let smp_vt = find_rtti_vtable_prefix_in_memory(
-        &image,
-        game_base,
-        b".?AV?$StateMachineParam@VImpl@PlayMusicResultAllObject@projView@@",
-    )
-    .ok_or_else(|| "PlayMusicResultAllObject StateMachineParam vtable not found".to_owned())?;
-    let smp_ref_off = find_bytes(text, &(smp_vt as u32).to_le_bytes())
-        .ok_or_else(|| "StateMachineParam vtable ref not found in .text".to_owned())?;
-    let mut init_fn = None;
-    let scan_end = smp_ref_off.saturating_add(0x100).min(text.len());
-    for k in smp_ref_off.saturating_add(4)..scan_end {
-        if text[k] == 0xC3 {
-            break;
-        }
-        if text[k] != 0xE8 || k + 5 > text.len() {
-            continue;
-        }
-        let Some(rel) = read_i32_le(text, k + 1) else {
-            continue;
-        };
-        let dst = (text_base + k + 5).wrapping_add_signed(rel as isize);
-        if !(text_base..text_base + text.len()).contains(&dst) {
-            continue;
-        }
-        let resolved = resolve_thunk(text, text_base, dst);
-        if let Some(doff) = resolved.checked_sub(text_base) {
-            if let Some(head) = text.get(doff..doff.saturating_add(0x80).min(text.len())) {
-                if find_bytes(head, &[0xC7, 0x41]).is_some()
-                    || find_bytes(head, &[0xC7, 0x81]).is_some()
-                {
-                    init_fn = Some(resolved);
-                    break;
-                }
-            }
-        }
-    }
-    let mut cur =
-        init_fn.ok_or_else(|| "PlayMusicResultAllObject state init fn not found".to_owned())?;
-    let mut result_settle_enter = None;
-    for _ in 0..20 {
-        let Some(off) = cur.checked_sub(text_base) else {
-            break;
-        };
-        let Some(end_rel) = find_bytes(&text[off..], &[0xCC, 0xCC, 0xCC]) else {
-            break;
-        };
-        let body = &text[off..off + end_rel.max(4).min(text.len() - off)];
-        if let Some(p1c) = find_bytes(body, &[0xC7, 0x41, 0x1C]) {
-            if let Some(target) = read_u32_le(body, p1c + 3) {
-                result_settle_enter = Some(resolve_thunk(text, text_base, target as usize));
-                break;
-            }
-        }
-        let tail_start = body.len().saturating_sub(10);
-        if let Some(jmp_rel) = body[tail_start..].iter().rposition(|b| *b == 0xE9) {
-            let jmp_pos = tail_start + jmp_rel;
-            let Some(rel) = read_i32_le(body, jmp_pos + 1) else {
-                break;
-            };
-            cur = resolve_thunk(
-                text,
-                text_base,
-                (cur + jmp_pos + 5).wrapping_add_signed(rel as isize),
-            );
-        } else {
-            break;
-        }
-    }
-    let result_settle_enter = result_settle_enter
+    let pmr_all_states = game
+        .discover_state_machine_states(
+            b".?AV?$StateMachineParam@VImpl@PlayMusicResultAllObject@projView@@",
+        )
+        .ok_or_else(|| "PlayMusicResultAllObject state machine not found".to_owned())?;
+    let result_settle_enter = pmr_all_states
+        .iter()
+        .find(|state| state.index == 2 && state.enter != 0)
+        .map(|state| state.enter)
         .ok_or_else(|| "PlayMusicResultAllObject State2 enter not found".to_owned())?;
 
     // 13. PlayMusicResult@projGame State 1 update（负责停止结算 UI 并切至 State 2 离场）
-    let pmr_vt = find_rtti_vtable_prefix_in_memory(
-        &image,
-        game_base,
-        b".?AV?$StateMachineParam@VPlayMusicResult@projGame@@",
-    )
-    .ok_or_else(|| "PlayMusicResult StateMachineParam vtable not found".to_owned())?;
-    let pmr_ref_off = find_bytes(text, &(pmr_vt as u32).to_le_bytes())
-        .ok_or_else(|| "PlayMusicResult StateMachineParam vtable ref not found".to_owned())?;
-    let result_exit_update = find_pmr_state1_update(text, text_base, pmr_ref_off)
+    let pmr_states = game
+        .discover_state_machine_states(b".?AV?$StateMachineParam@VPlayMusicResult@projGame@@")
+        .ok_or_else(|| "PlayMusicResult state machine not found".to_owned())?;
+    let result_exit_update = pmr_states
+        .iter()
+        .find(|state| state.index == 1 && state.update != 0)
+        .map(|state| state.update)
         .ok_or_else(|| "PlayMusicResult State1 update not found".to_owned())?;
 
     Ok(UpsertSymbols {
@@ -499,30 +423,6 @@ fn discover_symbols(api: &Api) -> Result<UpsertSymbols, String> {
         result_settle_enter,
         result_exit_update,
     })
-}
-
-fn find_pmr_state1_update(text: &[u8], text_base: usize, pmr_ref_off: usize) -> Option<usize> {
-    let text_end = text_base + text.len();
-    let scan_end = pmr_ref_off.saturating_add(0xC0).min(text.len());
-    let mut k = pmr_ref_off.saturating_add(4);
-    while k + 7 <= scan_end {
-        // 匹配 mov dword ptr [reg+0x14], imm32（跳过 0 初始化，取指向 .text 的 State1_update）
-        if text[k] == 0xC7
-            && (0x40..=0x47).contains(&text[k + 1])
-            && text[k + 1] != 0x44
-            && text[k + 2] == 0x14
-        {
-            if let Some(val) = read_u32_le(text, k + 3).map(|v| v as usize) {
-                if (text_base..text_end).contains(&val) {
-                    return Some(resolve_thunk(text, text_base, val));
-                }
-            }
-            k += 7;
-        } else {
-            k += 1;
-        }
-    }
-    None
 }
 
 fn collect_direct_calls(text: &[u8], text_base: usize, start: usize, end: usize) -> Vec<usize> {
@@ -648,64 +548,6 @@ fn find_func_start_cc(text: &[u8], text_base: usize, va: usize, max_back: usize)
     None
 }
 
-fn find_rtti_vtable_in_memory(image: &[u8], game_base: usize, type_name: &[u8]) -> Option<usize> {
-    let name_off = find_bytes(image, type_name)?;
-    rtti_vtable_from_type_name_offset(image, game_base, name_off)
-}
-
-fn find_rtti_vtable_prefix_in_memory(
-    image: &[u8],
-    game_base: usize,
-    prefix: &[u8],
-) -> Option<usize> {
-    let name_off = find_bytes(image, prefix)?;
-    rtti_vtable_from_type_name_offset(image, game_base, name_off)
-}
-
-fn rtti_vtable_from_type_name_offset(
-    image: &[u8],
-    game_base: usize,
-    name_off: usize,
-) -> Option<usize> {
-    let td_va = game_base.checked_add(name_off.checked_sub(8)?)?;
-    let td_pat = (td_va as u32).to_le_bytes();
-    let mut search_from = 0usize;
-    while let Some(rel) = find_bytes(&image[search_from..], &td_pat) {
-        let ref_off = search_from + rel;
-        search_from = ref_off + 1;
-        let Some(col_off) = ref_off.checked_sub(12) else {
-            continue;
-        };
-        if read_u32_le(image, col_off) != Some(0) {
-            continue;
-        }
-        let col_va = game_base + col_off;
-        if let Some(vt_col_off) = find_bytes(image, &(col_va as u32).to_le_bytes()) {
-            return Some(game_base + vt_col_off + 4);
-        }
-    }
-    None
-}
-
-fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() || needle.len() > haystack.len() {
-        return None;
-    }
-    haystack
-        .windows(needle.len())
-        .position(|window| window == needle)
-}
-
-fn read_u32_le(buf: &[u8], offset: usize) -> Option<u32> {
-    let bytes: [u8; 4] = buf.get(offset..offset.checked_add(4)?)?.try_into().ok()?;
-    Some(u32::from_le_bytes(bytes))
-}
-
-fn read_i32_le(buf: &[u8], offset: usize) -> Option<i32> {
-    let bytes: [u8; 4] = buf.get(offset..offset.checked_add(4)?)?.try_into().ok()?;
-    Some(i32::from_le_bytes(bytes))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -733,31 +575,6 @@ mod tests {
         assert_eq!(
             unwrap_client_update_target(&text, text_base, text_base + impl_off),
             text_base + impl_off
-        );
-    }
-
-    #[test]
-    fn find_pmr_state1_update_skips_zero_init_and_resolves_thunk() {
-        let text_base = 0x0040_1000usize;
-        let mut text = vec![0x90u8; 0x200];
-        let thunk_off = 0x10usize;
-        let target_off = 0x180usize;
-        let rel_jmp = (target_off as isize - (thunk_off + 5) as isize) as i32;
-        text[thunk_off] = 0xE9;
-        text[thunk_off + 1..thunk_off + 5].copy_from_slice(&rel_jmp.to_le_bytes());
-
-        let pmr_ref_off = 0x40usize;
-        // 零初始化 mov dword ptr [edx+0x14], 0
-        text[pmr_ref_off + 0x10..pmr_ref_off + 0x17]
-            .copy_from_slice(&[0xC7, 0x42, 0x14, 0x00, 0x00, 0x00, 0x00]);
-        // 实际 State1_update 赋值 mov dword ptr [edx+0x14], thunk_va
-        let thunk_va = (text_base + thunk_off) as u32;
-        text[pmr_ref_off + 0x30..pmr_ref_off + 0x33].copy_from_slice(&[0xC7, 0x42, 0x14]);
-        text[pmr_ref_off + 0x33..pmr_ref_off + 0x37].copy_from_slice(&thunk_va.to_le_bytes());
-
-        assert_eq!(
-            find_pmr_state1_update(&text, text_base, pmr_ref_off),
-            Some(text_base + target_off)
         );
     }
 }
