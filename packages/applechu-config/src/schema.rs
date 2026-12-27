@@ -138,7 +138,7 @@ impl Default for DisplayConfig {
             dpi_aware: false,
             d3d9ex: false,
             force_shared_audio: false,
-            force_2ch_audio: false,
+            force_2ch_audio: true,
         }
     }
 }

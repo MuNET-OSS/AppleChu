@@ -745,3 +745,28 @@ fn unlocker_defaults_off_and_compat_with_legacy_enable() {
     assert!(legacy_off_toml.contains("#Music = false"));
     assert!(legacy_off_toml.contains("#Chara = false"));
 }
+
+#[test]
+fn force_2ch_audio_defaults_true_and_roundtrips() {
+    let default_cfg = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n",
+    )
+    .unwrap();
+    assert!(default_cfg.is_valid());
+    assert!(default_cfg.display.force_2ch_audio);
+    assert!(default_cfg.to_toml().contains("#Force2chAudio = true"));
+
+    let disabled_cfg = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n[Display]\nForce2chAudio = false\n",
+    )
+    .unwrap();
+    assert!(disabled_cfg.is_valid());
+    assert!(!disabled_cfg.display.force_2ch_audio);
+    let rendered = disabled_cfg.to_toml();
+    assert!(rendered.contains("\nForce2chAudio = false"));
+    let reparsed = LoadedConfig::parse(".", &rendered).unwrap();
+    assert!(reparsed.is_valid());
+    assert!(!reparsed.display.force_2ch_audio);
+}
