@@ -2058,16 +2058,19 @@ fn info_icon(ui: &mut egui::Ui, tip: &str) {
     } else {
         theme::TEXT_MUTED
     };
-    let center = rect.center();
+    let ppp = ui.ctx().pixels_per_point();
+    let snap = |v: f32| ((v * ppp).floor() + 0.5) / ppp;
+    // 对齐物理像素中心并下移 1pt，贴合中文字形在行盒内略偏下的视觉中心
+    let center = egui::pos2(snap(rect.center().x), snap(rect.center().y + 1.0));
     let painter = ui.painter();
-    painter.circle_stroke(center, 6.0, Stroke::new(1.2, color));
-    painter.circle_filled(egui::pos2(center.x, center.y - 2.8), 0.9, color);
+    painter.circle_stroke(center, 5.5, Stroke::new(1.2, color));
+    painter.circle_filled(egui::pos2(center.x, center.y - 2.3), 0.85, color);
     painter.line_segment(
         [
-            egui::pos2(center.x, center.y - 0.6),
-            egui::pos2(center.x, center.y + 3.4),
+            egui::pos2(center.x, center.y - 0.5),
+            egui::pos2(center.x, center.y + 3.15),
         ],
-        Stroke::new(1.3, color),
+        Stroke::new(1.2, color),
     );
     response.on_hover_ui(|ui| {
         ui.set_max_width(280.0);
