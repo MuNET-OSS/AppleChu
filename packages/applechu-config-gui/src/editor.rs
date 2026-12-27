@@ -7,7 +7,7 @@ use applechu_config::{
 };
 use egui::{Align2, Color32, CornerRadius, Id, Rect, RichText, Stroke, Vec2};
 
-use crate::keys::egui_key_to_vk;
+use crate::keys::{resolve_recorded_key, resolve_recorded_text};
 use crate::model::{
     is_valid_aime_card, random_aime_card, DropTarget, EnvironmentOptions, KeySlot, Page,
 };
@@ -511,19 +511,28 @@ impl ConfigEditor {
         };
         let events = ctx.input(|i| i.events.clone());
         for event in events {
-            if let egui::Event::Key {
-                key, pressed: true, ..
-            } = event
-            {
-                if key == egui::Key::Escape {
-                    self.recording_key = None;
-                    return false;
+            match event {
+                egui::Event::Key {
+                    key, pressed: true, ..
+                } => {
+                    if key == egui::Key::Escape {
+                        self.recording_key = None;
+                        return false;
+                    }
+                    if let Some(vk) = resolve_recorded_key(key) {
+                        self.set_key(slot, Some(vk));
+                        self.recording_key = None;
+                        return true;
+                    }
                 }
-                if let Some(vk) = egui_key_to_vk(key) {
-                    self.set_key(slot, Some(vk));
-                    self.recording_key = None;
-                    return true;
+                egui::Event::Text(text) => {
+                    if let Some(vk) = resolve_recorded_text(&text) {
+                        self.set_key(slot, Some(vk));
+                        self.recording_key = None;
+                        return true;
+                    }
                 }
+                _ => {}
             }
         }
         false

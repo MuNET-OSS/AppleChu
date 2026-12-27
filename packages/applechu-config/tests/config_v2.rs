@@ -219,10 +219,80 @@ fn invalid_values_and_split_without_dlls_fail_validation() {
 }
 
 #[test]
-fn virtual_key_zero_compat_and_digit_zero_roundtrip() {
-    assert_eq!(VirtualKey::parse_str("0"), Some(VirtualKey::new(0x00)));
-    assert_eq!(VirtualKey::new(0x30).display_name(), "0x30");
-    assert_eq!(VirtualKey::parse_str("0x30"), Some(VirtualKey::new(0x30)));
+fn virtual_key_alpha_keypad_and_roundtrip() {
+    for d in 0u8..=9 {
+        let digit = d.to_string();
+        let vk = VirtualKey::new(0x30 + d);
+        let alpha = format!("Alpha{d}");
+        assert_eq!(VirtualKey::parse_str(&digit), Some(vk));
+        assert_eq!(VirtualKey::parse_str(&alpha), Some(vk));
+        assert_eq!(VirtualKey::parse_str(&format!("Digit{d}")), Some(vk));
+        assert_eq!(VirtualKey::parse_str(&format!("D{d}")), Some(vk));
+        assert_eq!(vk.display_name(), alpha);
+
+        let kp = VirtualKey::new(0x60 + d);
+        let keypad = format!("Keypad{d}");
+        assert_eq!(VirtualKey::parse_str(&keypad), Some(kp));
+        assert_eq!(VirtualKey::parse_str(&format!("Numpad{d}")), Some(kp));
+        assert_eq!(kp.display_name(), keypad);
+    }
+    assert_eq!(
+        VirtualKey::parse_str("VK_NUMPAD1"),
+        Some(VirtualKey::new(0x61))
+    );
+
+    let keypad_ops = [
+        (0x6A, "KeypadMultiply", &["NumpadMultiply", "Multiply"][..]),
+        (0x6B, "KeypadPlus", &["NumpadPlus", "NumpadAdd", "Add"][..]),
+        (
+            0x6D,
+            "KeypadMinus",
+            &["NumpadMinus", "NumpadSubtract", "Subtract"][..],
+        ),
+        (
+            0x6E,
+            "KeypadPeriod",
+            &["NumpadPeriod", "NumpadDecimal", "Decimal"][..],
+        ),
+        (0x6F, "KeypadDivide", &["NumpadDivide", "Divide"][..]),
+    ];
+    for (code, display, aliases) in keypad_ops {
+        let vk = VirtualKey::new(code);
+        assert_eq!(vk.display_name(), display);
+        assert_eq!(VirtualKey::parse_str(display), Some(vk));
+        for alias in aliases {
+            assert_eq!(VirtualKey::parse_str(alias), Some(vk));
+        }
+    }
+
+    assert_eq!(VirtualKey::parse_str("None"), Some(VirtualKey::new(0x00)));
+    assert_eq!(VirtualKey::parse_str("0x00"), Some(VirtualKey::new(0x00)));
+    assert_eq!(
+        VirtualKey::parse_value(&toml::Value::Integer(0)),
+        Some(VirtualKey::new(0x00))
+    );
+    assert_eq!(VirtualKey::new(0x00).display_name(), "0x00");
+    assert_eq!(VirtualKey::parse_str("112"), None);
+
+    let cfg = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n[Cabinet]\nTestKey = 0x31\n",
+    )
+    .unwrap();
+    let rendered = cfg.to_toml();
+    assert!(rendered.contains("TestKey = \"Alpha1\""));
+    let reparsed = LoadedConfig::parse(".", &rendered).unwrap();
+    assert_eq!(reparsed.cabinet.test_key, VirtualKey::new(0x31));
+
+    for code in 0u8..=255 {
+        let vk = VirtualKey::new(code);
+        assert_eq!(
+            VirtualKey::parse_str(&vk.display_name()),
+            Some(vk),
+            "roundtrip failed for 0x{code:02X} ({})",
+            vk.display_name()
+        );
+    }
 }
 
 #[test]
@@ -526,8 +596,18 @@ fn validate_preserves_parse_errors_and_ascii_symbols_and_merges_unknown_sections
     assert!(!cfg.is_valid());
     assert!(cfg.errors().iter().any(|d| d.message.contains("MaxTracks")));
 
-    assert_eq!(VirtualKey::parse_str(";"), Some(VirtualKey::new(b';')));
-    assert_eq!(VirtualKey::parse_str(","), Some(VirtualKey::new(b',')));
+    assert_eq!(VirtualKey::parse_str(";"), Some(VirtualKey::new(0xBA)));
+    assert_eq!(VirtualKey::parse_str(","), Some(VirtualKey::new(0xBC)));
+    assert_eq!(VirtualKey::parse_str("-"), Some(VirtualKey::new(0xBD)));
+    assert_eq!(VirtualKey::parse_str("."), Some(VirtualKey::new(0xBE)));
+    assert_eq!(VirtualKey::parse_str("/"), Some(VirtualKey::new(0xBF)));
+    assert_eq!(VirtualKey::parse_str("`"), Some(VirtualKey::new(0xC0)));
+    assert_eq!(VirtualKey::parse_str("["), Some(VirtualKey::new(0xDB)));
+    assert_eq!(VirtualKey::parse_str("\\"), Some(VirtualKey::new(0xDC)));
+    assert_eq!(VirtualKey::parse_str("]"), Some(VirtualKey::new(0xDD)));
+    assert_eq!(VirtualKey::parse_str("'"), Some(VirtualKey::new(0xDE)));
+    assert_eq!(VirtualKey::new(0xBD).display_name(), "Minus");
+    assert_eq!(VirtualKey::parse_str("Minus"), Some(VirtualKey::new(0xBD)));
 
     let merged = LoadedConfig::parse(
         ".",

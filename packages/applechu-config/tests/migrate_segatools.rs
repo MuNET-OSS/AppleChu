@@ -93,11 +93,15 @@ enable=1
     assert!(!toml.contains("aime.mumur.net"));
     assert!(toml.contains("Aime = \"file\""));
     assert!(toml.contains("Controller = \"keyboard\""));
-    assert!(toml.contains("TestKey = \"9\""));
-    assert!(toml.contains("ServiceKey = \"8\""));
+    assert!(toml.contains("TestKey = \"Alpha9\""));
+    assert!(toml.contains("ServiceKey = \"Alpha8\""));
     assert!(toml.contains("CoinKey = \"F14\""));
     assert!(toml.contains("Windowed = true"));
     assert!(toml.contains("FreePlay = true"));
+
+    let reparsed = LoadedConfig::parse(".", &toml).unwrap();
+    assert_eq!(reparsed.cabinet.test_key, VirtualKey::new(0x39));
+    assert_eq!(reparsed.cabinet.service_key, VirtualKey::new(0x38));
     // 与默认一致的项不应作为非注释行写入
     assert!(!toml.contains("\nFramed = true"));
     assert!(!toml.contains("\nMode = \"SP\""));
