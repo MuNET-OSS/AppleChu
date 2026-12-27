@@ -189,6 +189,9 @@ impl Default for UnlockerConfig {
     }
 }
 
+pub const DEFAULT_AMFS_DIR: &str = "amfs";
+pub const DEFAULT_APPDATA_DIR: &str = "appdata";
+
 #[derive(Clone, Debug)]
 pub struct AdvancedConfig {
     pub enable_console: bool,
@@ -210,8 +213,8 @@ pub struct AdvancedConfig {
     pub clock: bool,
     pub misc: bool,
     pub net_env: bool,
-    pub amfs: String,
-    pub appdata: String,
+    pub amfs: Option<String>,
+    pub appdata: Option<String>,
     pub option: Option<String>,
     pub pcbid_serial: String,
     pub map_select_timer: Option<i8>,
@@ -252,8 +255,8 @@ impl Default for AdvancedConfig {
             clock: true,
             misc: true,
             net_env: true,
-            amfs: "amfs".to_owned(),
-            appdata: "appdata".to_owned(),
+            amfs: None,
+            appdata: None,
             option: None,
             pcbid_serial: "ACAE01A99999999".to_owned(),
             map_select_timer: None,
@@ -271,6 +274,16 @@ impl Default for AdvancedConfig {
             hardware: AdvancedHardwareConfig::default(),
             keys: AdvancedKeysConfig::default(),
         }
+    }
+}
+
+impl AdvancedConfig {
+    pub fn effective_amfs(&self) -> &str {
+        self.amfs.as_deref().unwrap_or(DEFAULT_AMFS_DIR)
+    }
+
+    pub fn effective_appdata(&self) -> &str {
+        self.appdata.as_deref().unwrap_or(DEFAULT_APPDATA_DIR)
     }
 }
 
@@ -879,8 +892,8 @@ pub(crate) fn parse_v2(
             p.bool("Clock", &mut cfg.advanced.clock);
             p.bool("Misc", &mut cfg.advanced.misc);
             p.bool("NetEnv", &mut cfg.advanced.net_env);
-            p.string("Amfs", &mut cfg.advanced.amfs);
-            p.string("Appdata", &mut cfg.advanced.appdata);
+            p.opt_nonempty_string("Amfs", &mut cfg.advanced.amfs);
+            p.opt_nonempty_string("Appdata", &mut cfg.advanced.appdata);
             p.opt_nonempty_string("Option", &mut cfg.advanced.option);
             p.string("PcbidSerial", &mut cfg.advanced.pcbid_serial);
             p.opt_i8("MapSelectTimer", &mut cfg.advanced.map_select_timer);

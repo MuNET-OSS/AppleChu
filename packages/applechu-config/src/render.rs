@@ -344,8 +344,18 @@ fn render(cfg: &Config, mode: Mode<'_>) -> String {
     );
     w.bool("Advanced", "NetEnv", cfg.advanced.net_env, "");
     w.comment("虚拟目录与序列号");
-    w.str("Advanced", "Amfs", &cfg.advanced.amfs, "");
-    w.str("Advanced", "Appdata", &cfg.advanced.appdata, "");
+    w.opt_str(
+        "Advanced",
+        "Amfs",
+        cfg.advanced.amfs.as_deref(),
+        crate::DEFAULT_AMFS_DIR,
+    );
+    w.opt_str(
+        "Advanced",
+        "Appdata",
+        cfg.advanced.appdata.as_deref(),
+        crate::DEFAULT_APPDATA_DIR,
+    );
     w.comment("Option 目录路径（留空或注释则自动搜索，发现多个非空目录时禁止启动）");
     w.opt_str(
         "Advanced",

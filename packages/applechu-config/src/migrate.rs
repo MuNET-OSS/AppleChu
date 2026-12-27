@@ -1017,35 +1017,31 @@ pub fn migrate_v1_to_v2(
         );
         if on {
             if let Some(v) = get_str(t, "Amfs") {
-                set_str_if_diff(
+                set_opt_path_if_diff(
                     &mut cfg.advanced.amfs,
                     v,
-                    &default.advanced.amfs,
+                    crate::DEFAULT_AMFS_DIR,
                     &mut exp,
                     "Advanced.Amfs",
                 );
             }
             if let Some(v) = get_str(t, "Appdata") {
-                set_str_if_diff(
+                set_opt_path_if_diff(
                     &mut cfg.advanced.appdata,
                     v,
-                    &default.advanced.appdata,
+                    crate::DEFAULT_APPDATA_DIR,
                     &mut exp,
                     "Advanced.Appdata",
                 );
             }
             if let Some(v) = get_str(t, "Option") {
-                let trimmed = v.trim();
-                if !trimmed.is_empty()
-                    && !trimmed
-                        .replace('/', "\\")
-                        .eq_ignore_ascii_case(&crate::DEFAULT_OPTION_DIR.replace('/', "\\"))
-                {
-                    cfg.advanced.option = Some(trimmed.to_owned());
-                    exp.mark("Advanced.Option");
-                } else {
-                    cfg.advanced.option = None;
-                }
+                set_opt_path_if_diff(
+                    &mut cfg.advanced.option,
+                    v,
+                    crate::DEFAULT_OPTION_DIR,
+                    &mut exp,
+                    "Advanced.Option",
+                );
             }
             if let Some(v) = get_bool(t, "AllowAmfsDownloads") {
                 set_if_diff(
@@ -1492,6 +1488,22 @@ fn set_str_if_diff(
     *target = value.to_owned();
     if target != default {
         exp.mark(path);
+    }
+}
+
+fn set_opt_path_if_diff(
+    target: &mut Option<String>,
+    value: &str,
+    default: &str,
+    exp: &mut ExplicitFlags,
+    path: &str,
+) {
+    let trimmed = value.trim();
+    if !trimmed.is_empty() && !same_path_literal(trimmed, default) {
+        *target = Some(trimmed.to_owned());
+        exp.mark(path);
+    } else {
+        *target = None;
     }
 }
 

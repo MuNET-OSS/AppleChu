@@ -40,8 +40,8 @@ pub use schema::{
     is_valid_keychip, AdvancedAmdaemonConfig, AdvancedConfig, AdvancedDnsConfig,
     AdvancedHardwareConfig, AdvancedKeychipConfig, AdvancedKeysConfig, AdvancedPlatformConfig,
     CabinetConfig, Config, ConfigDiagnostic, DiagnosticLevel, DisplayConfig, ExplicitFlags,
-    GameplayConfig, ServerConfig, UnknownEntries, UnlockerConfig, DEFAULT_CELLS, DEFAULT_IR,
-    EXAMPLE_KEYCHIP,
+    GameplayConfig, ServerConfig, UnknownEntries, UnlockerConfig, DEFAULT_AMFS_DIR,
+    DEFAULT_APPDATA_DIR, DEFAULT_CELLS, DEFAULT_IR, EXAMPLE_KEYCHIP,
 };
 pub use segatools::{migrate_segatools_ini, SEGATOOLS_FILENAME};
 pub use segatools_compat::{

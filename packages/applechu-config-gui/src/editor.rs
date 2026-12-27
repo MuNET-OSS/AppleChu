@@ -3,7 +3,7 @@
 use applechu_config::{
     resolve_option_dir, AimeMode, CabinetMode, Config, ConfigDiagnostic, ConfigError,
     ControllerMode, DiagnosticLevel, LoadedConfig, OptionDirResolution, VirtualKey,
-    DEFAULT_OPTION_DIR,
+    DEFAULT_AMFS_DIR, DEFAULT_APPDATA_DIR, DEFAULT_OPTION_DIR,
 };
 use egui::{Align2, Color32, CornerRadius, Id, Rect, RichText, Stroke, Vec2};
 
@@ -116,6 +116,8 @@ pub struct ConfigEditor {
     aimedb_input: String,
     free_play_text_input: String,
     custom_version_input: String,
+    amfs_input: String,
+    appdata_input: String,
     option_input: String,
     check_option_dir: bool,
     option_dir_resolution: Option<OptionDirResolution>,
@@ -174,6 +176,8 @@ impl ConfigEditor {
         let aimedb_input = loaded.server.aimedb.clone().unwrap_or_default();
         let free_play_text_input = loaded.gameplay.free_play_text.clone().unwrap_or_default();
         let custom_version_input = loaded.gameplay.custom_version.clone().unwrap_or_default();
+        let amfs_input = loaded.advanced.amfs.clone().unwrap_or_default();
+        let appdata_input = loaded.advanced.appdata.clone().unwrap_or_default();
         let option_input = loaded.advanced.option.clone().unwrap_or_default();
         let option_dir_resolution = check_option_dir.then(|| {
             resolve_option_dir(&loaded.base_dir, loaded.config.advanced.option.as_deref())
@@ -220,6 +224,8 @@ impl ConfigEditor {
             aimedb_input,
             free_play_text_input,
             custom_version_input,
+            amfs_input,
+            appdata_input,
             option_input,
             check_option_dir,
             option_dir_resolution,
@@ -370,21 +376,19 @@ impl ConfigEditor {
             .and_then(OptionDirResolution::conflict_message)
     }
 
-    fn option_placeholder(&self) -> String {
+    fn option_placeholder(&self) -> &'static str {
         if !self.loaded.config.advanced.vfs {
-            return format!("默认（{DEFAULT_OPTION_DIR}）");
+            return DEFAULT_OPTION_DIR;
         }
         match self.option_dir_resolution.as_ref() {
             Some(OptionDirResolution::AutoDetected {
                 display_relative, ..
-            }) => format!("自动检测：{display_relative}"),
+            }) => display_relative,
             Some(OptionDirResolution::AutoFallback {
                 display_relative, ..
-            }) => format!("自动检测（默认 {display_relative}）"),
-            Some(OptionDirResolution::Conflict { .. }) => "自动检测冲突，请指定路径".to_owned(),
-            Some(OptionDirResolution::Configured { .. }) | None => {
-                format!("自动检测（默认 {DEFAULT_OPTION_DIR}）")
-            }
+            }) => display_relative,
+            Some(OptionDirResolution::Conflict { .. }) => "存在多个目录，请指定路径",
+            Some(OptionDirResolution::Configured { .. }) | None => DEFAULT_OPTION_DIR,
         }
     }
 
@@ -1538,10 +1542,27 @@ impl ConfigEditor {
                 .spacing([16.0, 8.0])
                 .show(ui, |ui| {
                     ui.label("AMFS 路径");
-                    changed |= ui.add(text_input(&mut a.amfs, 240.0)).changed();
+                    if ui
+                        .add(text_input(&mut self.amfs_input, 240.0).hint_text(DEFAULT_AMFS_DIR))
+                        .changed()
+                    {
+                        let trimmed = self.amfs_input.trim();
+                        a.amfs = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+                        changed = true;
+                    }
                     ui.end_row();
                     ui.label("AppData 路径");
-                    changed |= ui.add(text_input(&mut a.appdata, 240.0)).changed();
+                    if ui
+                        .add(
+                            text_input(&mut self.appdata_input, 240.0)
+                                .hint_text(DEFAULT_APPDATA_DIR),
+                        )
+                        .changed()
+                    {
+                        let trimmed = self.appdata_input.trim();
+                        a.appdata = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+                        changed = true;
+                    }
                     ui.end_row();
                     ui.label("Option 路径");
                     if ui
@@ -1801,11 +1822,8 @@ impl ConfigEditor {
             "Advanced.NetEnv",
             cfg.advanced.net_env != def.advanced.net_env,
         );
-        exp.set("Advanced.Amfs", cfg.advanced.amfs != def.advanced.amfs);
-        exp.set(
-            "Advanced.Appdata",
-            cfg.advanced.appdata != def.advanced.appdata,
-        );
+        exp.set("Advanced.Amfs", cfg.advanced.amfs.is_some());
+        exp.set("Advanced.Appdata", cfg.advanced.appdata.is_some());
         exp.set("Advanced.Option", cfg.advanced.option.is_some());
         exp.set(
             "Advanced.PcbidSerial",
@@ -2048,27 +2066,49 @@ mod tests {
     #[test]
     fn option_input_unspecified_cleared_and_explicit_behavior() {
         let empty = ConfigEditor::from_toml(
-            "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n[Advanced]\nOption = \"\"\n",
+            "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n[Advanced]\nAmfs = \"\"\nAppdata = \"  \"\nOption = \"\"\n",
         )
         .unwrap();
+        assert!(empty.amfs_input.is_empty());
+        assert!(empty.appdata_input.is_empty());
         assert!(empty.option_input.is_empty());
+        assert_eq!(empty.config().advanced.amfs, None);
+        assert_eq!(empty.config().advanced.appdata, None);
         assert_eq!(empty.config().advanced.option, None);
-        assert!(empty.to_toml().contains("#Option = \"../option\""));
-        assert!(!empty.to_toml().contains("\nOption = \"\""));
+        let empty_toml = empty.to_toml();
+        assert!(empty_toml.contains("#Amfs = \"amfs\""));
+        assert!(empty_toml.contains("#Appdata = \"appdata\""));
+        assert!(empty_toml.contains("#Option = \"../option\""));
+        assert!(!empty_toml.contains("\nAmfs = \"\""));
+        assert!(!empty_toml.contains("\nAppdata = \"\""));
+        assert!(!empty_toml.contains("\nOption = \"\""));
 
         let mut explicit = ConfigEditor::from_toml(
-            "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n[Advanced]\nOption = \"../option\"\n",
+            "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n[Advanced]\nAmfs = \"custom_amfs\"\nAppdata = \"custom_appdata\"\nOption = \"../option\"\n",
         )
         .unwrap();
+        assert_eq!(explicit.amfs_input, "custom_amfs");
+        assert_eq!(explicit.appdata_input, "custom_appdata");
         assert_eq!(explicit.option_input, "../option");
-        assert!(explicit.to_toml().contains("\nOption = \"../option\""));
+        let explicit_toml = explicit.to_toml();
+        assert!(explicit_toml.contains("\nAmfs = \"custom_amfs\""));
+        assert!(explicit_toml.contains("\nAppdata = \"custom_appdata\""));
+        assert!(explicit_toml.contains("\nOption = \"../option\""));
 
         // 模拟用户删空输入框后保存：必须写成注释行而不是空字符串
+        explicit.amfs_input.clear();
+        explicit.appdata_input.clear();
         explicit.option_input.clear();
+        explicit.loaded_mut().config.advanced.amfs = None;
+        explicit.loaded_mut().config.advanced.appdata = None;
         explicit.loaded_mut().config.advanced.option = None;
         explicit.mark_changed();
         let cleared_toml = explicit.to_toml();
+        assert!(cleared_toml.contains("#Amfs = \"amfs\""));
+        assert!(cleared_toml.contains("#Appdata = \"appdata\""));
         assert!(cleared_toml.contains("#Option = \"../option\""));
+        assert!(!cleared_toml.contains("\nAmfs = \"\""));
+        assert!(!cleared_toml.contains("\nAppdata = \"\""));
         assert!(!cleared_toml.contains("\nOption = \"\""));
     }
 
@@ -2086,9 +2126,7 @@ mod tests {
         ));
         let bin = root.join("bin");
         std::fs::create_dir_all(bin.join("option")).unwrap();
-        std::fs::create_dir_all(root.join("option")).unwrap();
         std::fs::write(bin.join("option").join("a.dat"), b"1").unwrap();
-        std::fs::write(root.join("option").join("b.dat"), b"2").unwrap();
 
         let loaded = LoadedConfig::parse(
             &bin,
@@ -2096,8 +2134,15 @@ mod tests {
         )
         .unwrap();
         let mut editor = ConfigEditor::from_loaded(loaded, EnvironmentOptions::default());
+        assert!(editor.option_dir_conflict_message().is_none());
+        assert_eq!(editor.option_placeholder(), "option");
+
+        // 两个非空目录时显示简短冲突 placeholder
+        std::fs::create_dir_all(root.join("option")).unwrap();
+        std::fs::write(root.join("option").join("b.dat"), b"2").unwrap();
+        editor.refresh_option_dir();
         assert!(editor.option_dir_conflict_message().is_some());
-        assert_eq!(editor.option_placeholder(), "自动检测冲突，请指定路径");
+        assert_eq!(editor.option_placeholder(), "存在多个目录，请指定路径");
 
         // 指定 Option 后冲突消失
         editor.loaded_mut().config.advanced.option = Some("../option".to_owned());

@@ -625,3 +625,50 @@ fn option_dir_distinguishes_unspecified_empty_and_explicit() {
     assert!(rendered.contains("\nOption = \"../option\""));
     assert!(!rendered.contains("#Option = \"../option\""));
 }
+
+#[test]
+fn amfs_and_appdata_distinguish_unspecified_empty_and_explicit() {
+    let omitted = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n",
+    )
+    .unwrap();
+    assert!(omitted.is_valid());
+    assert_eq!(omitted.advanced.amfs, None);
+    assert_eq!(omitted.advanced.appdata, None);
+    assert_eq!(omitted.advanced.effective_amfs(), "amfs");
+    assert_eq!(omitted.advanced.effective_appdata(), "appdata");
+    let rendered = omitted.to_toml();
+    assert!(rendered.contains("#Amfs = \"amfs\""));
+    assert!(rendered.contains("#Appdata = \"appdata\""));
+
+    let blank = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n[Advanced]\nAmfs = \"\"\nAppdata = \"  \"\n",
+    )
+    .unwrap();
+    assert!(blank.is_valid());
+    assert_eq!(blank.advanced.amfs, None);
+    assert_eq!(blank.advanced.appdata, None);
+    assert!(!blank.explicit.has("Advanced.Amfs"));
+    assert!(!blank.explicit.has("Advanced.Appdata"));
+    let blank_toml = blank.to_toml();
+    assert!(blank_toml.contains("#Amfs = \"amfs\""));
+    assert!(blank_toml.contains("#Appdata = \"appdata\""));
+    assert!(!blank_toml.contains("\nAmfs = \"\""));
+    assert!(!blank_toml.contains("\nAppdata = \"\""));
+
+    let explicit = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n[Advanced]\nAmfs = \"amfs\"\nAppdata = \"custom_appdata\"\n",
+    )
+    .unwrap();
+    assert!(explicit.is_valid());
+    assert_eq!(explicit.advanced.amfs.as_deref(), Some("amfs"));
+    assert_eq!(explicit.advanced.appdata.as_deref(), Some("custom_appdata"));
+    assert_eq!(explicit.advanced.effective_amfs(), "amfs");
+    assert_eq!(explicit.advanced.effective_appdata(), "custom_appdata");
+    let explicit_toml = explicit.to_toml();
+    assert!(explicit_toml.contains("\nAmfs = \"amfs\""));
+    assert!(explicit_toml.contains("\nAppdata = \"custom_appdata\""));
+}

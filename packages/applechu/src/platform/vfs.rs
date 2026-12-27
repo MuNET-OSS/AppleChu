@@ -47,11 +47,11 @@ struct VfsConfig {
 pub fn init(api: &Api, config: &Config) {
     let amfs = winapi::fixup_path(&winapi::absolutize(
         config.base_dir(),
-        &config.advanced.amfs,
+        config.advanced.effective_amfs(),
     ));
     let appdata = winapi::fixup_path(&winapi::absolutize(
         config.base_dir(),
-        &config.advanced.appdata,
+        config.advanced.effective_appdata(),
     ));
     let option = match resolve_option_dir(config.base_dir(), config.advanced.option.as_deref()) {
         OptionDirResolution::Configured { resolved, .. }
