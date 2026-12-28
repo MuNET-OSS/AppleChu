@@ -253,6 +253,16 @@ mod fallback {
         false
     }
 
+    pub fn detach_to_standalone() {}
+
+    pub fn place_undocked_window(_scale_factor: f64) {}
+
+    pub fn prepare_for_dock() {}
+
+    pub fn dock_window(_parent_raw: usize) -> bool {
+        false
+    }
+
     pub fn request_host_reembed() -> bool {
         false
     }
@@ -269,7 +279,7 @@ mod windows_impl {
     use std::sync::{Mutex, OnceLock};
 
     use windows_sys::Win32::Foundation::{
-        FreeLibrary, BOOL, HWND, LPARAM, LRESULT, RECT, TRUE, WPARAM,
+        FreeLibrary, SetLastError, BOOL, HWND, LPARAM, LRESULT, RECT, TRUE, WPARAM,
     };
     use windows_sys::Win32::Graphics::Gdi::{
         EnumDisplayMonitors, GetMonitorInfoW, InvalidateRect, MonitorFromWindow, HDC, HMONITOR,
@@ -838,6 +848,7 @@ mod windows_impl {
     const WM_APP_FORCE_CLOSE: u32 = 0x8044;
 
     static ORIG_WNDPROC: AtomicIsize = AtomicIsize::new(0);
+    static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
     static EMBED_PARENT: AtomicIsize = AtomicIsize::new(0);
     static HOST_HWND: AtomicIsize = AtomicIsize::new(0);
     static HOST_CMD_HANDLER: OnceLock<Box<dyn Fn(HostWindowCommand) + Send + Sync>> =
@@ -876,19 +887,7 @@ mod windows_impl {
             if found.is_null() {
                 return false;
             }
-
-            let valid_parent = embed_parent
-                .filter(|&raw| raw != 0)
-                .map(|raw| raw as HWND)
-                .filter(|&hwnd| IsWindow(hwnd) != 0);
-
-            if let Some(parent) = valid_parent {
-                HOST_HWND.store(parent as isize, Ordering::Release);
-                EMBED_PARENT.store(parent as isize, Ordering::Release);
-            } else {
-                HOST_HWND.store(0, Ordering::Release);
-                EMBED_PARENT.store(0, Ordering::Release);
-            }
+            MAIN_HWND.store(found as isize, Ordering::Release);
 
             // 先装钩子拦截后续 SetParent 触发的非客户区消息
             if ORIG_WNDPROC.load(Ordering::Acquire) == 0 {
@@ -899,7 +898,9 @@ mod windows_impl {
                 }
             }
 
-            let Some(parent) = valid_parent else {
+            let Some(parent_raw) = embed_parent else {
+                HOST_HWND.store(0, Ordering::Release);
+                EMBED_PARENT.store(0, Ordering::Release);
                 let style = GetWindowLongPtrW(found, GWL_STYLE) as u32;
                 let next = style | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
                 if next != style {
@@ -908,11 +909,12 @@ mod windows_impl {
                 return true;
             };
 
-            dock_window(found, parent as usize)
+            dock_window(parent_raw)
         }
     }
 
-    pub fn detach_to_standalone(hwnd: HWND) {
+    pub fn detach_to_standalone() {
+        let hwnd = MAIN_HWND.load(Ordering::Acquire) as HWND;
         if hwnd.is_null() {
             return;
         }
@@ -927,7 +929,8 @@ mod windows_impl {
         }
     }
 
-    pub fn place_undocked_window(hwnd: HWND, scale_factor: f64) {
+    pub fn place_undocked_window(scale_factor: f64) {
+        let hwnd = MAIN_HWND.load(Ordering::Acquire) as HWND;
         if hwnd.is_null() {
             return;
         }
@@ -991,7 +994,8 @@ mod windows_impl {
         }
     }
 
-    pub fn prepare_for_dock(hwnd: HWND) {
+    pub fn prepare_for_dock() {
+        let hwnd = MAIN_HWND.load(Ordering::Acquire) as HWND;
         if hwnd.is_null() {
             return;
         }
@@ -1017,7 +1021,8 @@ mod windows_impl {
         }
     }
 
-    pub fn dock_window(hwnd: HWND, parent_raw: usize) -> bool {
+    pub fn dock_window(parent_raw: usize) -> bool {
+        let hwnd = MAIN_HWND.load(Ordering::Acquire) as HWND;
         if hwnd.is_null() || parent_raw == 0 {
             return false;
         }
@@ -1026,23 +1031,28 @@ mod windows_impl {
             if IsWindow(parent) == 0 {
                 return false;
             }
+            let prev_style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+            let prev_ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+
             HOST_HWND.store(parent as isize, Ordering::Release);
             EMBED_PARENT.store(parent as isize, Ordering::Release);
 
-            let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
-            let next_style = (style & !(EMBED_STRIP_STYLE | WS_MAXIMIZE | WS_MINIMIZE))
+            let next_style = (prev_style & !(EMBED_STRIP_STYLE | WS_MAXIMIZE | WS_MINIMIZE))
                 | WS_CHILD
                 | WS_CLIPSIBLINGS
                 | WS_CLIPCHILDREN
                 | WS_VISIBLE;
             SetWindowLongPtrW(hwnd, GWL_STYLE, next_style as isize);
 
-            let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-            let next_ex = ex_style & !EMBED_STRIP_EXSTYLE;
+            let next_ex = prev_ex_style & !EMBED_STRIP_EXSTYLE;
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next_ex as isize);
 
-            if SetParent(hwnd, parent).is_null() {
+            // SetParent 顶层窗口原父为 NULL 需结合 GetLastError 区分成功与失败
+            SetLastError(0);
+            if SetParent(hwnd, parent).is_null() && GetLastError() != 0 {
                 EMBED_PARENT.store(0, Ordering::Release);
+                SetWindowLongPtrW(hwnd, GWL_STYLE, prev_style as isize);
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, prev_ex_style as isize);
                 return false;
             }
 

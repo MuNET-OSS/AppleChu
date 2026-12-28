@@ -135,7 +135,15 @@ impl Palette {
             let key = k.trim();
             let val = v.trim();
             match key {
-                "dark" => dark = Some(val == "1" || val.eq_ignore_ascii_case("true")),
+                "dark" => {
+                    dark = match val {
+                        "1" => Some(true),
+                        "0" => Some(false),
+                        _ if val.eq_ignore_ascii_case("true") => Some(true),
+                        _ if val.eq_ignore_ascii_case("false") => Some(false),
+                        _ => return None,
+                    };
+                }
                 "bg" => bg = parse_hex_color(val),
                 "surface" => surface = parse_hex_color(val),
                 "surface2" => surface2 = parse_hex_color(val),
@@ -226,7 +234,7 @@ impl Palette {
 
 fn parse_hex_color(raw: &str) -> Option<Color32> {
     let hex = raw.strip_prefix('#')?;
-    if hex.len() != 6 {
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     let r = u8::from_str_radix(&hex[0..2], 16).ok()?;

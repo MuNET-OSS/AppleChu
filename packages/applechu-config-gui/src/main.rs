@@ -7,11 +7,11 @@ mod fonts;
 mod http;
 mod installer;
 mod platform;
-#[cfg(windows)]
-mod software;
 mod updater;
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use applechu_config_gui::theme;
 use clap::Parser;
@@ -43,7 +43,11 @@ fn main() {
         updater::clean_leftovers_for(extra_exe);
     }
 
-    let embed_parent = args.embed_parent.or_else(embed_parent_from_env);
+    let embed_parent = if cfg!(windows) {
+        args.embed_parent.or_else(embed_parent_from_env)
+    } else {
+        None
+    };
     if let Some(palette) = theme_from_env() {
         theme::set_palette(palette);
     }
@@ -62,46 +66,117 @@ fn main() {
         viewport = viewport.with_icon(icon);
     }
 
-    #[cfg(windows)]
-    {
-        if let Err(error) = software::run(viewport, embed_parent, launch) {
-            platform::show_error_dialog(APP_TITLE, &format!("启动配置器失败：{error}"));
+    struct EframeHost {
+        app: app::ConfigApp,
+        managed_by_host: bool,
+        is_docked: bool,
+        force_close: bool,
+        pending_cmds: Arc<Mutex<VecDeque<platform::HostWindowCommand>>>,
+    }
+
+    impl eframe::App for EframeHost {
+        fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+            let ctx = ui.ctx().clone();
+            let cmds: Vec<_> = self
+                .pending_cmds
+                .lock()
+                .map(|mut q| q.drain(..).collect())
+                .unwrap_or_default();
+            for cmd in cmds {
+                match cmd {
+                    platform::HostWindowCommand::Undock => {
+                        if self.is_docked {
+                            let scale = f64::from(ctx.pixels_per_point());
+                            self.is_docked = false;
+                            platform::detach_to_standalone();
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                            platform::place_undocked_window(scale);
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                        } else {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                        }
+                    }
+                    platform::HostWindowCommand::Dock(parent) => {
+                        platform::prepare_for_dock();
+                        if platform::dock_window(parent) {
+                            self.is_docked = true;
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
+                        } else {
+                            let scale = f64::from(ctx.pixels_per_point());
+                            platform::detach_to_standalone();
+                            platform::place_undocked_window(scale);
+                        }
+                    }
+                    platform::HostWindowCommand::ForceClose => {
+                        self.force_close = true;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                }
+            }
+
+            // 弹出态点关闭转交宿主回嵌
+            if self.managed_by_host
+                && !self.is_docked
+                && !self.force_close
+                && ctx.input(|i| i.viewport().close_requested())
+                && platform::request_host_reembed()
+            {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
+
+            self.app.ui(ui);
         }
     }
 
-    #[cfg(not(windows))]
-    {
-        struct EframeHost(app::ConfigApp);
-        impl eframe::App for EframeHost {
-            fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-                self.0.ui(ui);
+    let options = eframe::NativeOptions {
+        viewport,
+        renderer: eframe::Renderer::Wgpu,
+        ..Default::default()
+    };
+    if let Err(error) = eframe::run_native(
+        APP_TITLE,
+        options,
+        Box::new(move |cc| {
+            fonts::install(&cc.egui_ctx);
+            theme::apply(&cc.egui_ctx);
+
+            let attached = platform::install_window_subclass(embed_parent);
+            let is_docked = embed_parent.is_some() && attached;
+            if is_docked {
+                cc.egui_ctx
+                    .send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            } else if embed_parent.is_some() {
+                platform::detach_to_standalone();
+                cc.egui_ctx
+                    .send_viewport_cmd(egui::ViewportCommand::Decorations(true));
+                cc.egui_ctx
+                    .send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                platform::place_undocked_window(f64::from(cc.egui_ctx.pixels_per_point()));
             }
-        }
-        let options = eframe::NativeOptions {
-            viewport,
-            ..Default::default()
-        };
-        if let Err(error) = eframe::run_native(
-            APP_TITLE,
-            options,
-            Box::new(move |cc| {
-                fonts::install(&cc.egui_ctx);
-                theme::apply(&cc.egui_ctx);
-                let attached = platform::install_window_subclass(embed_parent);
-                if attached && embed_parent.is_some() {
-                    cc.egui_ctx
-                        .send_viewport_cmd(egui::ViewportCommand::Visible(true));
+
+            let pending_cmds = Arc::new(Mutex::new(VecDeque::new()));
+            let cmds_tx = pending_cmds.clone();
+            let ctx_tx = cc.egui_ctx.clone();
+            platform::set_host_command_handler(Box::new(move |cmd| {
+                if let Ok(mut q) = cmds_tx.lock() {
+                    q.push_back(cmd);
                 }
-                let theme_dirty = app::spawn_theme_file_watcher(cc.egui_ctx.clone());
-                Ok(Box::new(EframeHost(app::ConfigApp::new(
-                    launch,
-                    theme_dirty,
-                    embed_parent.is_some(),
-                ))))
-            }),
-        ) {
-            platform::show_error_dialog(APP_TITLE, &format!("启动配置器失败：{error}"));
-        }
+                ctx_tx.request_repaint();
+            }));
+
+            let theme_dirty = app::spawn_theme_file_watcher(cc.egui_ctx.clone());
+            Ok(Box::new(EframeHost {
+                app: app::ConfigApp::new(launch, theme_dirty, is_docked),
+                managed_by_host: is_docked,
+                is_docked,
+                force_close: false,
+                pending_cmds,
+            }))
+        }),
+    ) {
+        platform::show_error_dialog(APP_TITLE, &format!("启动配置器失败：{error}"));
     }
 }
 

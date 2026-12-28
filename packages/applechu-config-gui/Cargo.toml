@@ -18,21 +18,26 @@ default = ["standalone"]
 standalone = [
     "dep:clap",
     "dep:eframe",
-    "dep:egui-winit",
-    "dep:raw-window-handle",
     "dep:rfd",
     "dep:self-replace-safe",
     "dep:serde",
     "dep:serde_json",
     "dep:sha2",
     "dep:windows-sys",
-    "dep:winit",
     "egui/default_fonts",
 ]
 
 [dependencies]
 applechu-config.workspace = true
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage"], optional = true }
+eframe = { version = "0.36.2", default-features = false, features = [
+    "accesskit",
+    "default_fonts",
+    "links",
+    "wgpu",
+    "wayland",
+    "x11",
+], optional = true }
 egui = { version = "0.36.2", default-features = false }
 # 只开 xdg-portal（Linux 后端），不要开 common-controls-v6，避免无清单环境启动报错
 rfd = { version = "0.17", default-features = false, features = ["xdg-portal"], optional = true }
@@ -41,24 +46,6 @@ serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
 sha2 = { workspace = true, optional = true }
 windows-sys = { workspace = true, optional = true }
-
-[target.'cfg(windows)'.dependencies]
-egui-winit = { version = "0.36.2", default-features = false, features = [
-    "accesskit",
-    "clipboard",
-    "links",
-], optional = true }
-raw-window-handle = { version = "0.6.2", optional = true }
-winit = { version = "0.30.13", optional = true }
-
-[target.'cfg(not(windows))'.dependencies]
-eframe = { version = "0.36.2", default-features = false, features = [
-    "accesskit",
-    "default_fonts",
-    "glow",
-    "wayland",
-    "x11",
-], optional = true }
 
 [build-dependencies]
 embed-resource = "3"

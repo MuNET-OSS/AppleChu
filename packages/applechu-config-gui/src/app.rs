@@ -1188,9 +1188,9 @@ pub fn spawn_theme_file_watcher(ctx: egui::Context) -> Option<Arc<AtomicBool>> {
                 if last_modified == Some(modified) {
                     continue;
                 }
-                last_modified = Some(modified);
                 if let Ok(text) = std::fs::read_to_string(&path) {
                     if let Some(next) = theme::Palette::from_spec(&text) {
+                        last_modified = Some(modified);
                         if next != theme::palette() {
                             theme::set_palette(next);
                             dirty_bg.store(true, Ordering::Release);
