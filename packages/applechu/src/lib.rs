@@ -112,14 +112,22 @@ pub extern "C" fn chumod_init(info: *const ChuModInfo, api: *const ChuModAPI) ->
             DiagnosticLevel::Error => api.log_error(&diagnostic.message),
         }
     }
-    if !config.is_valid() {
+    let option_conflict = crate::platform::vfs::option_conflict_diagnostic(config);
+    if let Some(diagnostic) = &option_conflict {
+        api.log_error(&diagnostic.message);
+    }
+    if !config.is_valid() || option_conflict.is_some() {
         if let Err(error) = config.ensure_initial_file() {
             api.log_warn(&format!("Failed to write initial AppleChu.toml: {error}"));
+        }
+        let mut errors: Vec<_> = config.diagnostics().to_vec();
+        if let Some(diagnostic) = option_conflict {
+            errors.push(diagnostic);
         }
         crate::util::fatal::show_config_error_and_exit(
             "AppleChu - 配置错误",
             &config.config_path(),
-            config.diagnostics(),
+            &errors,
         );
     }
     match config.sync() {

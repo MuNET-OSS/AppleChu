@@ -7,6 +7,7 @@ mod skip_outro;
 mod skip_song;
 mod skip_version_check;
 mod skip_warning;
+pub(crate) mod state_machine;
 pub(crate) mod upsert_symbols;
 
 use crate::config::Config;

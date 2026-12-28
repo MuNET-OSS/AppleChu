@@ -258,7 +258,7 @@ fn render(cfg: &Config, mode: Mode<'_>) -> String {
     );
     w.comment("自动游玩热键（取消注释即启用；游玩中开启会在结算时屏蔽成绩上传）");
     w.opt_vk("Gameplay", "AutoplayKey", cfg.gameplay.autoplay_key, "Home");
-    w.comment("热键重开当前歌曲（取消注释即启用）");
+    w.comment("热键重开当前歌曲（实验性，取消注释即启用）");
     w.opt_vk(
         "Gameplay",
         "RestartSongKey",
@@ -267,18 +267,12 @@ fn render(cfg: &Config, mode: Mode<'_>) -> String {
     );
     w.comment("打歌中途热键跳关（取消注释即启用）");
     w.opt_vk("Gameplay", "SkipSongKey", cfg.gameplay.skip_song_key, "F6");
-    w.comment("提前结束本局热键（选歌/打歌途中可用，取消注释即启用）");
+    w.comment("提前结束本局热键（实验性，选歌/打歌途中可用，取消注释即启用）");
     w.opt_vk("Gameplay", "EndPlayKey", cfg.gameplay.end_play_key, "F7");
     w.unknown_for("Gameplay");
 
     // [Unlocker]
     w.section("Unlocker", "内容解锁（内存改写 XML，不改磁盘文件）");
-    w.bool(
-        "Unlocker",
-        "Enable",
-        cfg.unlocker.enable,
-        "总开关（设为 true 后下方各项生效）",
-    );
     w.bool("Unlocker", "Chara", cfg.unlocker.chara, "");
     w.bool("Unlocker", "Music", cfg.unlocker.music, "");
     w.bool("Unlocker", "NamePlate", cfg.unlocker.nameplate, "");
@@ -344,9 +338,25 @@ fn render(cfg: &Config, mode: Mode<'_>) -> String {
     );
     w.bool("Advanced", "NetEnv", cfg.advanced.net_env, "");
     w.comment("虚拟目录与序列号");
-    w.str("Advanced", "Amfs", &cfg.advanced.amfs, "");
-    w.str("Advanced", "Appdata", &cfg.advanced.appdata, "");
-    w.str("Advanced", "Option", &cfg.advanced.option, "");
+    w.opt_str(
+        "Advanced",
+        "Amfs",
+        cfg.advanced.amfs.as_deref(),
+        crate::DEFAULT_AMFS_DIR,
+    );
+    w.opt_str(
+        "Advanced",
+        "Appdata",
+        cfg.advanced.appdata.as_deref(),
+        crate::DEFAULT_APPDATA_DIR,
+    );
+    w.comment("Option 目录路径（留空或注释则自动搜索，发现多个非空目录时禁止启动）");
+    w.opt_str(
+        "Advanced",
+        "Option",
+        cfg.advanced.option.as_deref(),
+        crate::DEFAULT_OPTION_DIR,
+    );
     w.str("Advanced", "PcbidSerial", &cfg.advanced.pcbid_serial, "");
     w.comment("自定义倒计时秒数（取消注释生效，范围 -128~127）");
     w.opt_i8(

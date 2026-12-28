@@ -3,60 +3,45 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::{
-    is_protected_option_pack, is_valid_pack_name, option_root_virtual_matches,
-    register_virtual_option_pack, resolve_path, select_option_path, wildcard_match, VfsConfig,
-    CONFIG,
+    is_protected_option_pack, is_valid_pack_name, option_conflict_diagnostic,
+    option_root_virtual_matches, register_virtual_option_pack, resolve_path, wildcard_match,
+    VfsConfig, CONFIG,
 };
+use crate::config::Config;
 
-#[test]
-fn configured_option_directory_wins_when_non_empty() {
-    let root = temporary_directory("configured");
-    let configured = root.join("custom-option");
-    let fallback = root.join("option");
-    fs::create_dir_all(&configured).expect("必须能创建配置目录");
-    fs::create_dir_all(&fallback).expect("必须能创建回退目录");
-    fs::write(configured.join("present.dat"), b"configured").expect("必须能写入配置资源");
-    fs::write(fallback.join("present.dat"), b"fallback").expect("必须能写入回退资源");
-
-    assert_eq!(select_option_path(&root, &configured), configured);
-
-    remove_test_tree(&root);
+fn make_config(bin_dir: &std::path::Path, extra_toml: &str) -> Config {
+    let source =
+        format!("ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n{extra_toml}");
+    Config::parse(bin_dir, &source).expect("测试配置必须可解析")
 }
 
 #[test]
-fn empty_configured_directory_uses_candidates_in_order() {
-    let root = temporary_directory("order");
+fn option_conflict_diagnostic_checks_unspecified_and_vfs_flags() {
+    let root = temporary_directory("conflict");
     let parent = root.parent().expect("临时目录必须有父目录");
-    let configured = root.join("custom-option");
-    let candidates = [
-        root.join("option"),
-        parent.join("option"),
-        root.join("options"),
-        parent.join("options"),
-    ];
-    fs::create_dir_all(&configured).expect("必须能创建空配置目录");
-    for candidate in &candidates {
-        fs::create_dir_all(candidate).expect("必须能创建候选目录");
-        fs::write(candidate.join("present.dat"), b"resource").expect("必须能写入候选资源");
-    }
+    let opt_in_bin = root.join("option");
+    let opt_in_parent = parent.join("option");
+    fs::create_dir_all(&opt_in_bin).expect("必须能创建 bin/option");
+    fs::create_dir_all(&opt_in_parent).expect("必须能创建 ../option");
+    fs::write(opt_in_bin.join("a.dat"), b"1").expect("必须能写入测试文件");
 
-    assert_eq!(select_option_path(&root, &configured), candidates[0]);
-    fs::remove_file(candidates[0].join("present.dat")).expect("必须能删除第一候选资源");
-    assert_eq!(select_option_path(&root, &configured), candidates[1]);
-    fs::remove_file(candidates[1].join("present.dat")).expect("必须能删除第二候选资源");
-    assert_eq!(select_option_path(&root, &configured), candidates[2]);
-    fs::remove_file(candidates[2].join("present.dat")).expect("必须能删除第三候选资源");
-    assert_eq!(select_option_path(&root, &configured), candidates[3]);
+    // 只有一个非空目录时不冲突
+    let single = make_config(&root, "");
+    assert!(option_conflict_diagnostic(&single).is_none());
 
-    remove_test_tree(&root);
-}
+    // 两个非空目录且未指定 Option -> 返回冲突错误诊断
+    fs::write(opt_in_parent.join("b.dat"), b"2").expect("必须能写入测试文件");
+    let conflict = option_conflict_diagnostic(&single).expect("双非空目录必须返回冲突诊断");
+    assert_eq!(conflict.level, crate::config::DiagnosticLevel::Error);
+    assert!(conflict.message.contains("检测到多个非空 Option 目录"));
 
-#[test]
-fn missing_candidates_keep_configured_option_path() {
-    let root = temporary_directory("fallback");
-    let configured = root.join("custom-option");
+    // 显式指定 Option -> 不冲突
+    let explicit = make_config(&root, "[Advanced]\nOption = \"../option\"\n");
+    assert!(option_conflict_diagnostic(&explicit).is_none());
 
-    assert_eq!(select_option_path(&root, &configured), configured);
+    // 关闭 Vfs -> 不冲突
+    let vfs_off = make_config(&root, "[Advanced]\nVfs = false\n");
+    assert!(option_conflict_diagnostic(&vfs_off).is_none());
 
     remove_test_tree(&root);
 }

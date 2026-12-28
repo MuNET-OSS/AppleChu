@@ -30,6 +30,8 @@ pub type DeviceIoControlFn = unsafe extern "system" fn(
 ) -> i32;
 pub type ExitWindowsExFn = unsafe extern "system" fn(u32, u32) -> i32;
 pub type GetComputerNameAFn = unsafe extern "system" fn(*mut c_char, *mut u32) -> i32;
+pub type GetDynamicTimeZoneInformationFn =
+    unsafe extern "system" fn(*mut DynamicTimeZoneInformation) -> u32;
 pub type GetLocalTimeFn = unsafe extern "system" fn(*mut SystemTime);
 pub type GetProcAddressFn = unsafe extern "system" fn(usize, *const c_char) -> *const c_void;
 pub type GetSystemTimeAsFileTimeFn = unsafe extern "system" fn(*mut FileTime);
@@ -41,6 +43,8 @@ pub type RegQueryValueExAFn =
     unsafe extern "system" fn(usize, *const c_char, *mut u32, *mut u32, *mut u8, *mut u32) -> u32;
 pub type RegQueryValueExWFn =
     unsafe extern "system" fn(usize, *const u16, *mut u32, *mut u32, *mut u8, *mut u32) -> u32;
+pub type SetDynamicTimeZoneInformationFn =
+    unsafe extern "system" fn(*const DynamicTimeZoneInformation) -> i32;
 pub type SetLocalTimeFn = unsafe extern "system" fn(*const SystemTime) -> i32;
 pub type SetSystemTimeFn = unsafe extern "system" fn(*const SystemTime) -> i32;
 pub type SetTimeZoneInformationFn = unsafe extern "system" fn(*const TimeZoneInformation) -> i32;
@@ -75,6 +79,37 @@ pub struct TimeZoneInformation {
     pub daylight_name: [u16; 32],
     pub daylight_date: SystemTime,
     pub daylight_bias: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct DynamicTimeZoneInformation {
+    pub bias: i32,
+    pub standard_name: [u16; 32],
+    pub standard_date: SystemTime,
+    pub standard_bias: i32,
+    pub daylight_name: [u16; 32],
+    pub daylight_date: SystemTime,
+    pub daylight_bias: i32,
+    pub time_zone_key_name: [u16; 128],
+    pub dynamic_daylight_time_disabled: u8,
+}
+
+// [u16; 128] 超过标准库数组 Default 实现上限，需手动提供零值初始化
+impl Default for DynamicTimeZoneInformation {
+    fn default() -> Self {
+        Self {
+            bias: 0,
+            standard_name: [0; 32],
+            standard_date: SystemTime::default(),
+            standard_bias: 0,
+            daylight_name: [0; 32],
+            daylight_date: SystemTime::default(),
+            daylight_bias: 0,
+            time_zone_key_name: [0; 128],
+            dynamic_daylight_time_disabled: 0,
+        }
+    }
 }
 
 #[link(name = "kernel32")]

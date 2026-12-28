@@ -80,6 +80,9 @@ enable=1
     assert_eq!(cfg.cabinet.test_key, VirtualKey::new(0x39));
     assert_eq!(cfg.cabinet.service_key, VirtualKey::new(0x38));
     assert_eq!(cfg.cabinet.coin_key, VirtualKey::new(0x7D));
+    assert_eq!(cfg.advanced.amfs, None);
+    assert_eq!(cfg.advanced.appdata, None);
+    assert_eq!(cfg.advanced.option, None);
     assert!(cfg.display.windowed);
     assert!(cfg.display.framed);
     assert!(cfg.gameplay.free_play);
@@ -90,11 +93,15 @@ enable=1
     assert!(!toml.contains("aime.mumur.net"));
     assert!(toml.contains("Aime = \"file\""));
     assert!(toml.contains("Controller = \"keyboard\""));
-    assert!(toml.contains("TestKey = \"9\""));
-    assert!(toml.contains("ServiceKey = \"8\""));
+    assert!(toml.contains("TestKey = \"Alpha9\""));
+    assert!(toml.contains("ServiceKey = \"Alpha8\""));
     assert!(toml.contains("CoinKey = \"F14\""));
     assert!(toml.contains("Windowed = true"));
     assert!(toml.contains("FreePlay = true"));
+
+    let reparsed = LoadedConfig::parse(".", &toml).unwrap();
+    assert_eq!(reparsed.cabinet.test_key, VirtualKey::new(0x39));
+    assert_eq!(reparsed.cabinet.service_key, VirtualKey::new(0x38));
     // 与默认一致的项不应作为非注释行写入
     assert!(!toml.contains("\nFramed = true"));
     assert!(!toml.contains("\nMode = \"SP\""));
@@ -120,9 +127,11 @@ fn migrates_dist_template_defaults_and_empty_vfs_paths() {
     assert!(cfg.is_valid(), "诊断: {:?}", cfg.diagnostics());
     assert_eq!(cfg.server.default, "127.0.0.1");
     assert_eq!(cfg.cabinet.mode, CabinetMode::Cvt);
-    assert_eq!(cfg.advanced.amfs, "amfs");
-    assert_eq!(cfg.advanced.option, "../option");
-    assert_eq!(cfg.advanced.appdata, "appdata");
+    assert_eq!(cfg.advanced.amfs, None);
+    assert_eq!(cfg.advanced.effective_amfs(), "amfs");
+    assert_eq!(cfg.advanced.option, None);
+    assert_eq!(cfg.advanced.appdata, None);
+    assert_eq!(cfg.advanced.effective_appdata(), "appdata");
     assert!(cfg.display.windowed);
     assert!(!cfg.display.framed);
     assert!(cfg.display.dpi_aware);
@@ -213,8 +222,8 @@ id=A69E-01A88888888
     assert_eq!(cfg.cabinet.test_key, VirtualKey::new(115));
     assert_eq!(cfg.cabinet.service_key, VirtualKey::new(116));
     assert_eq!(cfg.cabinet.coin_key, VirtualKey::new(117));
-    assert_eq!(cfg.advanced.amfs, "custom_amfs");
-    assert_eq!(cfg.advanced.option, "option");
+    assert_eq!(cfg.advanced.amfs.as_deref(), Some("custom_amfs"));
+    assert_eq!(cfg.advanced.option.as_deref(), Some("option"));
     assert_eq!(cfg.advanced.hardware.led_port0, 20);
     assert_eq!(cfg.advanced.hardware.led_port1, 21);
     assert_eq!(cfg.advanced.hardware.led_serial_port, "COM9");

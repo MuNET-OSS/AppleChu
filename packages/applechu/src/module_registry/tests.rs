@@ -66,7 +66,7 @@ DpiAware = true
 [Gameplay]
 AutoplayKey = "Home"
 [Unlocker]
-Enable = true
+Music = true
 [Advanced.Platform]
 HookPlatformModules = false
 "#,

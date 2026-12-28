@@ -5,7 +5,9 @@ use std::sync::Mutex;
 
 use once_cell::sync::OnceCell;
 
-use crate::config::Config;
+use applechu_config::{resolve_option_dir, OptionDirResolution};
+
+use crate::config::{Config, ConfigDiagnostic};
 use crate::iohook::proc_addr;
 use crate::platform::reg_hook::{self, RegValue, HKEY_LOCAL_MACHINE};
 use crate::platform::{path_hook, winapi};
@@ -45,14 +47,28 @@ struct VfsConfig {
 pub fn init(api: &Api, config: &Config) {
     let amfs = winapi::fixup_path(&winapi::absolutize(
         config.base_dir(),
-        &config.advanced.amfs,
+        config.advanced.effective_amfs(),
     ));
     let appdata = winapi::fixup_path(&winapi::absolutize(
         config.base_dir(),
-        &config.advanced.appdata,
+        config.advanced.effective_appdata(),
     ));
-    let configured_option = winapi::absolutize(config.base_dir(), &config.advanced.option);
-    let option = winapi::fixup_path(&select_option_path(config.base_dir(), &configured_option));
+    let option = match resolve_option_dir(config.base_dir(), config.advanced.option.as_deref()) {
+        OptionDirResolution::Configured { resolved, .. }
+        | OptionDirResolution::AutoDetected { resolved, .. }
+        | OptionDirResolution::AutoFallback { resolved, .. } => winapi::fixup_path(&resolved),
+        conflict @ OptionDirResolution::Conflict { .. } => {
+            let message = conflict
+                .conflict_message()
+                .unwrap_or_else(|| "检测到多个非空 Option 目录，禁止启动。".to_owned());
+            api.log_error(&message);
+            crate::util::fatal::show_config_error_and_exit(
+                "AppleChu - Option 目录冲突",
+                &config.config_path(),
+                &[ConfigDiagnostic::error(message)],
+            );
+        }
+    };
     let nthome = winapi::fixup_path(std::path::Path::new(&winapi::userprofile()));
 
     winapi::mkdir_rec(&amfs);
@@ -429,29 +445,17 @@ fn push_registry_key() {
     );
 }
 
-fn select_option_path(base_dir: &Path, configured: &Path) -> PathBuf {
-    if is_non_empty_directory(configured) {
-        return configured.to_path_buf();
+/// 仅在 VFS 与平台模块启用时检查未指定 Option 路径的多目录冲突。
+pub fn option_conflict_diagnostic(config: &Config) -> Option<ConfigDiagnostic> {
+    if !(config.advanced.vfs
+        && config.advanced.platform.hook_platform
+        && config.advanced.platform.hook_platform_modules)
+    {
+        return None;
     }
-
-    let parent_dir = base_dir.parent().unwrap_or(base_dir);
-    let candidates = [
-        base_dir.join("option"),
-        parent_dir.join("option"),
-        base_dir.join("options"),
-        parent_dir.join("options"),
-    ];
-    candidates
-        .into_iter()
-        .find(|candidate| is_non_empty_directory(candidate))
-        .unwrap_or_else(|| configured.to_path_buf())
-}
-
-fn is_non_empty_directory(path: &Path) -> bool {
-    let Ok(mut entries) = std::fs::read_dir(path) else {
-        return false;
-    };
-    entries.next().is_some_and(|entry| entry.is_ok())
+    resolve_option_dir(config.base_dir(), config.advanced.option.as_deref())
+        .conflict_message()
+        .map(ConfigDiagnostic::error)
 }
 
 #[cfg(test)]

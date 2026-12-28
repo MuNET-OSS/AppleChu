@@ -850,7 +850,11 @@ mod tests {
 
     #[test]
     fn matches_rule_ignoring_case() {
-        let config = UnlockerConfig::default();
+        let config = UnlockerConfig {
+            chara: true,
+            music: true,
+            ..UnlockerConfig::default()
+        };
         assert_eq!(find_rule(&config, "Chara.xml"), Some(0));
         assert_eq!(find_rule(&config, "MUSIC.XML"), Some(1));
         assert_eq!(find_rule(&config, "Other.xml"), None);
@@ -860,7 +864,7 @@ mod tests {
     #[test]
     fn respects_disabled_rule() {
         let config = UnlockerConfig {
-            chara: false,
+            music: true,
             ..UnlockerConfig::default()
         };
         assert_eq!(find_rule(&config, "Chara.xml"), None);

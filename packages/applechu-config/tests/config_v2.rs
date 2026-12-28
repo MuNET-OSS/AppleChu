@@ -219,10 +219,80 @@ fn invalid_values_and_split_without_dlls_fail_validation() {
 }
 
 #[test]
-fn virtual_key_zero_compat_and_digit_zero_roundtrip() {
-    assert_eq!(VirtualKey::parse_str("0"), Some(VirtualKey::new(0x00)));
-    assert_eq!(VirtualKey::new(0x30).display_name(), "0x30");
-    assert_eq!(VirtualKey::parse_str("0x30"), Some(VirtualKey::new(0x30)));
+fn virtual_key_alpha_keypad_and_roundtrip() {
+    for d in 0u8..=9 {
+        let digit = d.to_string();
+        let vk = VirtualKey::new(0x30 + d);
+        let alpha = format!("Alpha{d}");
+        assert_eq!(VirtualKey::parse_str(&digit), Some(vk));
+        assert_eq!(VirtualKey::parse_str(&alpha), Some(vk));
+        assert_eq!(VirtualKey::parse_str(&format!("Digit{d}")), Some(vk));
+        assert_eq!(VirtualKey::parse_str(&format!("D{d}")), Some(vk));
+        assert_eq!(vk.display_name(), alpha);
+
+        let kp = VirtualKey::new(0x60 + d);
+        let keypad = format!("Keypad{d}");
+        assert_eq!(VirtualKey::parse_str(&keypad), Some(kp));
+        assert_eq!(VirtualKey::parse_str(&format!("Numpad{d}")), Some(kp));
+        assert_eq!(kp.display_name(), keypad);
+    }
+    assert_eq!(
+        VirtualKey::parse_str("VK_NUMPAD1"),
+        Some(VirtualKey::new(0x61))
+    );
+
+    let keypad_ops = [
+        (0x6A, "KeypadMultiply", &["NumpadMultiply", "Multiply"][..]),
+        (0x6B, "KeypadPlus", &["NumpadPlus", "NumpadAdd", "Add"][..]),
+        (
+            0x6D,
+            "KeypadMinus",
+            &["NumpadMinus", "NumpadSubtract", "Subtract"][..],
+        ),
+        (
+            0x6E,
+            "KeypadPeriod",
+            &["NumpadPeriod", "NumpadDecimal", "Decimal"][..],
+        ),
+        (0x6F, "KeypadDivide", &["NumpadDivide", "Divide"][..]),
+    ];
+    for (code, display, aliases) in keypad_ops {
+        let vk = VirtualKey::new(code);
+        assert_eq!(vk.display_name(), display);
+        assert_eq!(VirtualKey::parse_str(display), Some(vk));
+        for alias in aliases {
+            assert_eq!(VirtualKey::parse_str(alias), Some(vk));
+        }
+    }
+
+    assert_eq!(VirtualKey::parse_str("None"), Some(VirtualKey::new(0x00)));
+    assert_eq!(VirtualKey::parse_str("0x00"), Some(VirtualKey::new(0x00)));
+    assert_eq!(
+        VirtualKey::parse_value(&toml::Value::Integer(0)),
+        Some(VirtualKey::new(0x00))
+    );
+    assert_eq!(VirtualKey::new(0x00).display_name(), "0x00");
+    assert_eq!(VirtualKey::parse_str("112"), None);
+
+    let cfg = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n[Cabinet]\nTestKey = 0x31\n",
+    )
+    .unwrap();
+    let rendered = cfg.to_toml();
+    assert!(rendered.contains("TestKey = \"Alpha1\""));
+    let reparsed = LoadedConfig::parse(".", &rendered).unwrap();
+    assert_eq!(reparsed.cabinet.test_key, VirtualKey::new(0x31));
+
+    for code in 0u8..=255 {
+        let vk = VirtualKey::new(code);
+        assert_eq!(
+            VirtualKey::parse_str(&vk.display_name()),
+            Some(vk),
+            "roundtrip failed for 0x{code:02X} ({})",
+            vk.display_name()
+        );
+    }
 }
 
 #[test]
@@ -526,8 +596,18 @@ fn validate_preserves_parse_errors_and_ascii_symbols_and_merges_unknown_sections
     assert!(!cfg.is_valid());
     assert!(cfg.errors().iter().any(|d| d.message.contains("MaxTracks")));
 
-    assert_eq!(VirtualKey::parse_str(";"), Some(VirtualKey::new(b';')));
-    assert_eq!(VirtualKey::parse_str(","), Some(VirtualKey::new(b',')));
+    assert_eq!(VirtualKey::parse_str(";"), Some(VirtualKey::new(0xBA)));
+    assert_eq!(VirtualKey::parse_str(","), Some(VirtualKey::new(0xBC)));
+    assert_eq!(VirtualKey::parse_str("-"), Some(VirtualKey::new(0xBD)));
+    assert_eq!(VirtualKey::parse_str("."), Some(VirtualKey::new(0xBE)));
+    assert_eq!(VirtualKey::parse_str("/"), Some(VirtualKey::new(0xBF)));
+    assert_eq!(VirtualKey::parse_str("`"), Some(VirtualKey::new(0xC0)));
+    assert_eq!(VirtualKey::parse_str("["), Some(VirtualKey::new(0xDB)));
+    assert_eq!(VirtualKey::parse_str("\\"), Some(VirtualKey::new(0xDC)));
+    assert_eq!(VirtualKey::parse_str("]"), Some(VirtualKey::new(0xDD)));
+    assert_eq!(VirtualKey::parse_str("'"), Some(VirtualKey::new(0xDE)));
+    assert_eq!(VirtualKey::new(0xBD).display_name(), "Minus");
+    assert_eq!(VirtualKey::parse_str("Minus"), Some(VirtualKey::new(0xBD)));
 
     let merged = LoadedConfig::parse(
         ".",
@@ -583,4 +663,190 @@ fn skip_version_check_defaults_true_and_roundtrips() {
     let reparsed = LoadedConfig::parse(".", &rendered).unwrap();
     assert!(reparsed.is_valid());
     assert!(!reparsed.advanced.skip_version_check);
+}
+
+#[test]
+fn option_dir_distinguishes_unspecified_empty_and_explicit() {
+    // 缺省/注释 -> None，渲染为注释行
+    let omitted = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n",
+    )
+    .unwrap();
+    assert!(omitted.is_valid());
+    assert_eq!(omitted.advanced.option, None);
+    assert!(!omitted.explicit.has("Advanced.Option"));
+    assert!(omitted.to_toml().contains("#Option = \"../option\""));
+
+    // 空字符串或纯空白 -> None，不标 explicit，渲染为注释行而非空字符串
+    for raw in [
+        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n[Advanced]\nOption = \"\"\n",
+        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n[Advanced]\nOption = \"   \"\n",
+    ] {
+        let blank = LoadedConfig::parse(".", raw).unwrap();
+        assert!(blank.is_valid());
+        assert_eq!(blank.advanced.option, None);
+        assert!(!blank.explicit.has("Advanced.Option"));
+        let rendered = blank.to_toml();
+        assert!(rendered.contains("#Option = \"../option\""));
+        assert!(!rendered.contains("\nOption = \"\""));
+    }
+
+    // 显式指定（即使等于默认相对路径）-> Some(...)，渲染保持生效行
+    let explicit = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n[Advanced]\nOption = \"../option\"\n",
+    )
+    .unwrap();
+    assert!(explicit.is_valid());
+    assert_eq!(explicit.advanced.option.as_deref(), Some("../option"));
+    assert!(explicit.explicit.has("Advanced.Option"));
+    let rendered = explicit.to_toml();
+    assert!(rendered.contains("\nOption = \"../option\""));
+    assert!(!rendered.contains("#Option = \"../option\""));
+}
+
+#[test]
+fn amfs_and_appdata_distinguish_unspecified_empty_and_explicit() {
+    let omitted = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n",
+    )
+    .unwrap();
+    assert!(omitted.is_valid());
+    assert_eq!(omitted.advanced.amfs, None);
+    assert_eq!(omitted.advanced.appdata, None);
+    assert_eq!(omitted.advanced.effective_amfs(), "amfs");
+    assert_eq!(omitted.advanced.effective_appdata(), "appdata");
+    let rendered = omitted.to_toml();
+    assert!(rendered.contains("#Amfs = \"amfs\""));
+    assert!(rendered.contains("#Appdata = \"appdata\""));
+
+    let blank = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n[Advanced]\nAmfs = \"\"\nAppdata = \"  \"\n",
+    )
+    .unwrap();
+    assert!(blank.is_valid());
+    assert_eq!(blank.advanced.amfs, None);
+    assert_eq!(blank.advanced.appdata, None);
+    assert!(!blank.explicit.has("Advanced.Amfs"));
+    assert!(!blank.explicit.has("Advanced.Appdata"));
+    let blank_toml = blank.to_toml();
+    assert!(blank_toml.contains("#Amfs = \"amfs\""));
+    assert!(blank_toml.contains("#Appdata = \"appdata\""));
+    assert!(!blank_toml.contains("\nAmfs = \"\""));
+    assert!(!blank_toml.contains("\nAppdata = \"\""));
+
+    let explicit = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n[Advanced]\nAmfs = \"amfs\"\nAppdata = \"custom_appdata\"\n",
+    )
+    .unwrap();
+    assert!(explicit.is_valid());
+    assert_eq!(explicit.advanced.amfs.as_deref(), Some("amfs"));
+    assert_eq!(explicit.advanced.appdata.as_deref(), Some("custom_appdata"));
+    assert_eq!(explicit.advanced.effective_amfs(), "amfs");
+    assert_eq!(explicit.advanced.effective_appdata(), "custom_appdata");
+    let explicit_toml = explicit.to_toml();
+    assert!(explicit_toml.contains("\nAmfs = \"amfs\""));
+    assert!(explicit_toml.contains("\nAppdata = \"custom_appdata\""));
+}
+
+#[test]
+fn unlocker_defaults_off_and_compat_with_legacy_enable() {
+    let default_cfg = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n",
+    )
+    .unwrap();
+    assert!(default_cfg.is_valid());
+    assert!(!default_cfg.unlocker.any_enabled());
+    let default_toml = default_cfg.to_toml();
+    assert!(!default_toml.contains("Enable ="));
+    assert!(default_toml.contains("#Chara = false"));
+    assert!(default_toml.contains("#Music = false"));
+    assert!(default_toml.contains("#NamePlate = false"));
+    assert!(default_toml.contains("#SystemVoice = false"));
+    assert!(default_toml.contains("#Event = false"));
+    assert!(default_toml.contains("#MapIcon = false"));
+    assert!(default_toml.contains("#Trophy = false"));
+
+    let single = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n[Unlocker]\nMusic = true\n",
+    )
+    .unwrap();
+    assert!(single.is_valid());
+    assert!(single.unlocker.any_enabled());
+    assert!(single.unlocker.music);
+    assert!(!single.unlocker.chara);
+    let single_toml = single.to_toml();
+    assert!(single_toml.contains("\nMusic = true"));
+    assert!(!single_toml.contains("Enable ="));
+
+    // 旧版 v2 Enable = true：缺省子项展开为旧版默认集合，显式子项保留，静默消化 Enable
+    let legacy_on = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n[Unlocker]\nEnable = true\nChara = false\nEvent = true\n",
+    )
+    .unwrap();
+    assert!(legacy_on.is_valid());
+    assert!(
+        legacy_on.diagnostics().is_empty(),
+        "旧版 Enable 不应产生警告: {:?}",
+        legacy_on.diagnostics()
+    );
+    assert!(!legacy_on.unlocker.chara);
+    assert!(legacy_on.unlocker.music);
+    assert!(legacy_on.unlocker.nameplate);
+    assert!(legacy_on.unlocker.system_voice);
+    assert!(legacy_on.unlocker.event);
+    assert!(legacy_on.unlocker.map_icon);
+    assert!(legacy_on.unlocker.trophy);
+    let legacy_on_toml = legacy_on.to_toml();
+    assert!(!legacy_on_toml.contains("Enable ="));
+    assert!(!legacy_on_toml.contains("#~ Enable"));
+    assert!(legacy_on_toml.contains("#Chara = false"));
+    assert!(legacy_on_toml.contains("\nMusic = true"));
+    assert!(legacy_on_toml.contains("\nEvent = true"));
+
+    // 旧版 v2 Enable = false：忽略遗留子项并全部关闭
+    let legacy_off = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n[Unlocker]\nEnable = false\nMusic = true\nChara = true\n",
+    )
+    .unwrap();
+    assert!(legacy_off.is_valid());
+    assert!(legacy_off.diagnostics().is_empty());
+    assert!(!legacy_off.unlocker.any_enabled());
+    let legacy_off_toml = legacy_off.to_toml();
+    assert!(!legacy_off_toml.contains("Enable ="));
+    assert!(legacy_off_toml.contains("#Music = false"));
+    assert!(legacy_off_toml.contains("#Chara = false"));
+}
+
+#[test]
+fn force_2ch_audio_defaults_true_and_roundtrips() {
+    let default_cfg = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n",
+    )
+    .unwrap();
+    assert!(default_cfg.is_valid());
+    assert!(default_cfg.display.force_2ch_audio);
+    assert!(default_cfg.to_toml().contains("#Force2chAudio = true"));
+
+    let disabled_cfg = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n[Display]\nForce2chAudio = false\n",
+    )
+    .unwrap();
+    assert!(disabled_cfg.is_valid());
+    assert!(!disabled_cfg.display.force_2ch_audio);
+    let rendered = disabled_cfg.to_toml();
+    assert!(rendered.contains("\nForce2chAudio = false"));
+    let reparsed = LoadedConfig::parse(".", &rendered).unwrap();
+    assert!(reparsed.is_valid());
+    assert!(!reparsed.display.force_2ch_audio);
 }

@@ -807,17 +807,9 @@ fn jump_target(text: &[u8], text_base: usize, target: usize) -> Option<usize> {
 }
 
 fn hotkey_name(vk: i32) -> String {
-    match vk {
-        VK_HOME => "Home".to_owned(),
-        0x21 => "PageUp".to_owned(),
-        0x22 => "PageDown".to_owned(),
-        0x23 => "End".to_owned(),
-        0x2D => "Insert".to_owned(),
-        0x2E => "Delete".to_owned(),
-        0x70..=0x87 => format!("F{}", vk - 0x70 + 1),
-        0x30..=0x39 | 0x41..=0x5A => char::from_u32(vk as u32).unwrap_or('?').to_string(),
-        _ => format!("VK 0x{vk:02X}"),
-    }
+    u8::try_from(vk)
+        .map(|code| crate::config::VirtualKey::new(code).display_name())
+        .unwrap_or_else(|_| format!("VK 0x{vk:02X}"))
 }
 
 fn read_u32(api: &Api, addr: usize) -> Option<u32> {

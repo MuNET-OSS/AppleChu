@@ -35,13 +35,32 @@ impl VirtualKey {
         if let Some(hex) = key.strip_prefix("0x").or_else(|| key.strip_prefix("0X")) {
             return u8::from_str_radix(hex, 16).ok().map(Self);
         }
-        if key.bytes().all(|byte| byte.is_ascii_digit()) {
-            return key.parse::<u8>().ok().map(Self);
+        // 单字符必须在清理 '-', '_', ' ' 之前处理，避免 '-' 被删空，并防止单字母误落入前缀分支
+        if key.len() == 1 {
+            let ch = key.as_bytes()[0];
+            let code = match ch {
+                b'0'..=b'9' => 0x30 + (ch - b'0'),
+                b'A'..=b'Z' | b'a'..=b'z' => ch.to_ascii_uppercase(),
+                b';' => 0xBA,
+                b'=' | b'+' => 0xBB,
+                b',' => 0xBC,
+                b'-' => 0xBD,
+                b'.' => 0xBE,
+                b'/' => 0xBF,
+                b'`' | b'~' => 0xC0,
+                b'[' => 0xDB,
+                b'\\' => 0xDC,
+                b']' => 0xDD,
+                b'\'' => 0xDE,
+                _ => return None,
+            };
+            return Some(Self(code));
         }
 
         let normalized = key.replace([' ', '-', '_'], "").to_ascii_uppercase();
         let normalized = normalized.strip_prefix("VK").unwrap_or(&normalized);
         let code = match normalized {
+            "NONE" => 0x00,
             "BACKSPACE" | "BACK" => 0x08,
             "TAB" => 0x09,
             "ENTER" | "RETURN" => 0x0D,
@@ -56,18 +75,39 @@ impl VirtualKey {
             "PAGEDOWN" | "NEXT" => 0x22,
             "END" => 0x23,
             "HOME" => 0x24,
-            "LEFT" => 0x25,
-            "UP" => 0x26,
-            "RIGHT" => 0x27,
-            "DOWN" => 0x28,
+            "LEFT" | "LEFTARROW" => 0x25,
+            "UP" | "UPARROW" => 0x26,
+            "RIGHT" | "RIGHTARROW" => 0x27,
+            "DOWN" | "DOWNARROW" => 0x28,
             "INSERT" => 0x2D,
             "DELETE" | "DEL" => 0x2E,
-            key if key.len() == 1 && key.is_ascii() => key.as_bytes()[0],
-            key if key.starts_with('F') => {
-                let number = key[1..].parse::<u8>().ok()?;
-                (1..=24).contains(&number).then_some(0x70 + number - 1)?
+            "KEYPADMULTIPLY" | "NUMPADMULTIPLY" | "MULTIPLY" => 0x6A,
+            "KEYPADPLUS" | "NUMPADPLUS" | "NUMPADADD" | "ADD" => 0x6B,
+            "KEYPADMINUS" | "NUMPADMINUS" | "NUMPADSUBTRACT" | "SUBTRACT" => 0x6D,
+            "KEYPADPERIOD" | "NUMPADPERIOD" | "NUMPADDECIMAL" | "DECIMAL" => 0x6E,
+            "KEYPADDIVIDE" | "NUMPADDIVIDE" | "DIVIDE" => 0x6F,
+            "SEMICOLON" | "OEM1" => 0xBA,
+            "EQUALS" | "EQUAL" | "PLUS" | "OEMPLUS" => 0xBB,
+            "COMMA" | "OEMCOMMA" => 0xBC,
+            "MINUS" | "OEMMINUS" => 0xBD,
+            "PERIOD" | "OEMPERIOD" => 0xBE,
+            "SLASH" | "OEM2" => 0xBF,
+            "BACKQUOTE" | "BACKTICK" | "GRAVE" | "OEM3" => 0xC0,
+            "LEFTBRACKET" | "OPENBRACKET" | "OEM4" => 0xDB,
+            "BACKSLASH" | "OEM5" => 0xDC,
+            "RIGHTBRACKET" | "CLOSEBRACKET" | "OEM6" => 0xDD,
+            "QUOTE" | "APOSTROPHE" | "OEM7" => 0xDE,
+            key => {
+                if let Some(digit) = parse_digit_suffix(key, &["ALPHA", "DIGIT", "D"]) {
+                    0x30 + digit
+                } else if let Some(digit) = parse_digit_suffix(key, &["KEYPAD", "NUMPAD"]) {
+                    0x60 + digit
+                } else {
+                    let rest = key.strip_prefix('F')?;
+                    let number = rest.parse::<u8>().ok()?;
+                    (1..=24).contains(&number).then_some(0x70 + number - 1)?
+                }
             }
-            _ => return None,
         };
         Some(Self(code))
     }
@@ -95,13 +135,34 @@ impl VirtualKey {
             0x28 => Some("Down"),
             0x2D => Some("Insert"),
             0x2E => Some("Delete"),
-            // 0x30 单独输出十六进制，避免回读时与旧版禁用键码 "0" 混淆
-            0x31..=0x39 | 0x41..=0x5A => {
+            0x30..=0x39 => {
+                return format!("Alpha{}", self.0 - 0x30);
+            }
+            0x41..=0x5A => {
                 return char::from(self.0).to_string();
             }
+            0x60..=0x69 => {
+                return format!("Keypad{}", self.0 - 0x60);
+            }
+            0x6A => Some("KeypadMultiply"),
+            0x6B => Some("KeypadPlus"),
+            0x6D => Some("KeypadMinus"),
+            0x6E => Some("KeypadPeriod"),
+            0x6F => Some("KeypadDivide"),
             0x70..=0x87 => {
                 return format!("F{}", self.0 - 0x70 + 1);
             }
+            0xBA => Some("Semicolon"),
+            0xBB => Some("Equals"),
+            0xBC => Some("Comma"),
+            0xBD => Some("Minus"),
+            0xBE => Some("Period"),
+            0xBF => Some("Slash"),
+            0xC0 => Some("BackQuote"),
+            0xDB => Some("LeftBracket"),
+            0xDC => Some("Backslash"),
+            0xDD => Some("RightBracket"),
+            0xDE => Some("Quote"),
             _ => None,
         };
         match named {
@@ -109,6 +170,17 @@ impl VirtualKey {
             None => format!("0x{:02X}", self.0),
         }
     }
+}
+
+fn parse_digit_suffix(s: &str, prefixes: &[&str]) -> Option<u8> {
+    for prefix in prefixes {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            if rest.len() == 1 && rest.as_bytes()[0].is_ascii_digit() {
+                return Some(rest.as_bytes()[0] - b'0');
+            }
+        }
+    }
+    None
 }
 
 impl fmt::Display for VirtualKey {

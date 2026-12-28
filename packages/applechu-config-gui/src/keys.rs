@@ -80,9 +80,68 @@ pub fn egui_key_to_vk(key: Key) -> Option<VirtualKey> {
         Key::ArrowDown => 0x28,
         Key::Insert => 0x2D,
         Key::Delete => 0x2E,
+        Key::Semicolon => 0xBA,
+        Key::Equals | Key::Plus => 0xBB,
+        Key::Comma => 0xBC,
+        Key::Minus => 0xBD,
+        Key::Period => 0xBE,
+        Key::Slash => 0xBF,
+        Key::Backtick => 0xC0,
+        Key::OpenBracket => 0xDB,
+        Key::Backslash => 0xDC,
+        Key::CloseBracket => 0xDD,
+        Key::Quote => 0xDE,
         _ => return None,
     };
     Some(VirtualKey::new(code))
+}
+
+fn resolve_key_with_checker(key: Key, is_down: impl Fn(u8) -> bool) -> Option<VirtualKey> {
+    let pair = match key {
+        Key::Num0 => (0x60, 0x30),
+        Key::Num1 => (0x61, 0x31),
+        Key::Num2 => (0x62, 0x32),
+        Key::Num3 => (0x63, 0x33),
+        Key::Num4 => (0x64, 0x34),
+        Key::Num5 => (0x65, 0x35),
+        Key::Num6 => (0x66, 0x36),
+        Key::Num7 => (0x67, 0x37),
+        Key::Num8 => (0x68, 0x38),
+        Key::Num9 => (0x69, 0x39),
+        Key::Plus => (0x6B, 0xBB),
+        Key::Minus => (0x6D, 0xBD),
+        Key::Period => (0x6E, 0xBE),
+        Key::Slash => (0x6F, 0xBF),
+        _ => return egui_key_to_vk(key),
+    };
+    let code = if is_down(pair.0) { pair.0 } else { pair.1 };
+    Some(VirtualKey::new(code))
+}
+
+pub(crate) fn resolve_recorded_key(key: Key) -> Option<VirtualKey> {
+    resolve_key_with_checker(key, is_vk_down)
+}
+
+pub(crate) fn resolve_recorded_text(text: &str) -> Option<VirtualKey> {
+    // egui 没有星号对应的 Key 枚举，录制时通过文本事件补抓小键盘 *
+    if text == "*" && is_vk_down(0x6A) {
+        return Some(VirtualKey::new(0x6A));
+    }
+    None
+}
+
+#[cfg(windows)]
+fn is_vk_down(vk: u8) -> bool {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetAsyncKeyState(vkey: i32) -> i16;
+    }
+    unsafe { GetAsyncKeyState(vk as i32) & (0x8000u16 as i16) != 0 }
+}
+
+#[cfg(not(windows))]
+fn is_vk_down(_vk: u8) -> bool {
+    false
 }
 
 #[cfg(test)]
@@ -95,5 +154,75 @@ mod tests {
         assert_eq!(egui_key_to_vk(Key::Home), Some(VirtualKey::new(0x24)));
         assert_eq!(egui_key_to_vk(Key::Num0), Some(VirtualKey::new(0x30)));
         assert_eq!(egui_key_to_vk(Key::A), Some(VirtualKey::new(0x41)));
+        assert_eq!(egui_key_to_vk(Key::Semicolon), Some(VirtualKey::new(0xBA)));
+        assert_eq!(egui_key_to_vk(Key::Equals), Some(VirtualKey::new(0xBB)));
+        assert_eq!(egui_key_to_vk(Key::Plus), Some(VirtualKey::new(0xBB)));
+        assert_eq!(egui_key_to_vk(Key::Comma), Some(VirtualKey::new(0xBC)));
+        assert_eq!(egui_key_to_vk(Key::Minus), Some(VirtualKey::new(0xBD)));
+        assert_eq!(egui_key_to_vk(Key::Period), Some(VirtualKey::new(0xBE)));
+        assert_eq!(egui_key_to_vk(Key::Slash), Some(VirtualKey::new(0xBF)));
+        assert_eq!(egui_key_to_vk(Key::Backtick), Some(VirtualKey::new(0xC0)));
+        assert_eq!(
+            egui_key_to_vk(Key::OpenBracket),
+            Some(VirtualKey::new(0xDB))
+        );
+        assert_eq!(egui_key_to_vk(Key::Backslash), Some(VirtualKey::new(0xDC)));
+        assert_eq!(
+            egui_key_to_vk(Key::CloseBracket),
+            Some(VirtualKey::new(0xDD))
+        );
+        assert_eq!(egui_key_to_vk(Key::Quote), Some(VirtualKey::new(0xDE)));
+    }
+
+    #[test]
+    fn distinguishes_main_and_keypad_keys() {
+        assert_eq!(
+            resolve_key_with_checker(Key::Num1, |vk| vk == 0x61),
+            Some(VirtualKey::new(0x61))
+        );
+        assert_eq!(
+            resolve_key_with_checker(Key::Num1, |_| false),
+            Some(VirtualKey::new(0x31))
+        );
+        assert_eq!(
+            resolve_key_with_checker(Key::Num0, |vk| vk == 0x60),
+            Some(VirtualKey::new(0x60))
+        );
+        assert_eq!(
+            resolve_key_with_checker(Key::Num9, |vk| vk == 0x69),
+            Some(VirtualKey::new(0x69))
+        );
+        assert_eq!(
+            resolve_key_with_checker(Key::Plus, |vk| vk == 0x6B),
+            Some(VirtualKey::new(0x6B))
+        );
+        assert_eq!(
+            resolve_key_with_checker(Key::Plus, |_| false),
+            Some(VirtualKey::new(0xBB))
+        );
+        assert_eq!(
+            resolve_key_with_checker(Key::Minus, |vk| vk == 0x6D),
+            Some(VirtualKey::new(0x6D))
+        );
+        assert_eq!(
+            resolve_key_with_checker(Key::Minus, |_| false),
+            Some(VirtualKey::new(0xBD))
+        );
+        assert_eq!(
+            resolve_key_with_checker(Key::Period, |vk| vk == 0x6E),
+            Some(VirtualKey::new(0x6E))
+        );
+        assert_eq!(
+            resolve_key_with_checker(Key::Period, |_| false),
+            Some(VirtualKey::new(0xBE))
+        );
+        assert_eq!(
+            resolve_key_with_checker(Key::Slash, |vk| vk == 0x6F),
+            Some(VirtualKey::new(0x6F))
+        );
+        assert_eq!(
+            resolve_key_with_checker(Key::Slash, |_| false),
+            Some(VirtualKey::new(0xBF))
+        );
     }
 }

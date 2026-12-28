@@ -3,6 +3,7 @@
 mod build_id;
 mod card;
 mod migrate;
+mod option_dir;
 mod render;
 mod schema;
 mod segatools;
@@ -31,13 +32,16 @@ pub use card::{
     replace_aime_card, ParsedCard,
 };
 pub use migrate::migrate_v1_to_v2;
+pub use option_dir::{
+    resolve_option_dir, OptionDirCandidate, OptionDirResolution, DEFAULT_OPTION_DIR,
+};
 pub use render::{render_example_toml, render_full_toml, render_initial_toml, render_user_toml};
 pub use schema::{
     is_valid_keychip, AdvancedAmdaemonConfig, AdvancedConfig, AdvancedDnsConfig,
     AdvancedHardwareConfig, AdvancedKeychipConfig, AdvancedKeysConfig, AdvancedPlatformConfig,
     CabinetConfig, Config, ConfigDiagnostic, DiagnosticLevel, DisplayConfig, ExplicitFlags,
-    GameplayConfig, ServerConfig, UnknownEntries, UnlockerConfig, DEFAULT_CELLS, DEFAULT_IR,
-    EXAMPLE_KEYCHIP,
+    GameplayConfig, ServerConfig, UnknownEntries, UnlockerConfig, DEFAULT_AMFS_DIR,
+    DEFAULT_APPDATA_DIR, DEFAULT_CELLS, DEFAULT_IR, EXAMPLE_KEYCHIP,
 };
 pub use segatools::{migrate_segatools_ini, SEGATOOLS_FILENAME};
 pub use segatools_compat::{
