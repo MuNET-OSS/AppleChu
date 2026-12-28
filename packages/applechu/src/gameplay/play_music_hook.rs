@@ -12,7 +12,7 @@ const PENDING_STATE_OFFSET: usize = 0x14;
 // PlayMusic::State_Play::update 内 FPO 形态读取多人标记的指令偏移：
 // 83 EC 54 53 55 56 57 6A 01 8B F9 E8 <4> E8 <4> 80 BF <disp32> 00
 const PLAY_UPDATE_FPO_PARTY_OPCODE_OFF: usize = 21;
-const PLAY_MUSIC_STATE_RTTI: &[u8] = b".?AV?$StateMachineParam@VPlayMusic@projGame@@";
+pub(crate) const PLAY_MUSIC_STATE_RTTI: &[u8] = b".?AV?$StateMachineParam@VPlayMusic@projGame@@";
 
 type UpdateFn = unsafe extern "thiscall" fn(*mut u8) -> *mut c_void;
 type GetPlayDataFn = unsafe extern "thiscall" fn(*mut c_void) -> *mut u8;

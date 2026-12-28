@@ -4,6 +4,7 @@ use std::sync::OnceLock;
 
 use crate::gameplay::hotkeys::EdgeHotkey;
 use crate::gameplay::play_music_hook;
+use crate::gameplay::state_machine::{find_bytes, GameImage};
 use crate::util::api::Api;
 use crate::util::pattern;
 
@@ -15,6 +16,7 @@ const SELECT_OBJ_OFFSET: usize = 0x68;
 const SELECT_MUSIC_OBJ_OFFSET: usize = 0x6C;
 // GameObjectBase::release / hide 虚表槽位（vtable[7]）
 const VIEW_OBJ_HIDE_VTABLE_OFF: usize = 0x1C;
+const PLAY_SELECT_STATE_RTTI: &[u8] = b".?AV?$StateMachineParam@VPlaySelect@projGame@@";
 
 // Play::State_PlayMusicResult::update 尾部汇总了结算收尾、游客判定与目标状态索引
 const PLAY_MUSIC_RESULT_TAIL_PATTERN: &str = concat!(
@@ -224,6 +226,8 @@ struct EndPlaySymbols {
     timer_off: usize,
     hide_timer_fn: usize,
     hide_extra_fn: usize,
+    hide_select_button_fn: usize,
+    stop_select_preview_fn: usize,
     view_mgr_slot: usize,
     view_mgr_get_obj_fn: usize,
     music_info_type_id_slot: usize,
@@ -325,13 +329,15 @@ pub fn init(api: &Api, key: i32) -> Result<(), String> {
     HOTKEY.configure(key);
 
     api.log_info(&format!(
-        "EndPlay enabled: TotalResult={}, GameOver={}, select_parent @ 0x{:08X}, music_parent @ 0x{:08X}, s4 @ 0x{:08X}, s5 @ 0x{:08X}",
+        "EndPlay enabled: TotalResult={}, GameOver={}, select_parent @ 0x{:08X}, music_parent @ 0x{:08X}, s4 @ 0x{:08X}, s5 @ 0x{:08X}, hide_btn @ 0x{:08X}, stop_preview @ 0x{:08X}",
         sym.total_result_state,
         sym.game_over_state,
         sym.play_select_parent_update,
         sym.play_music_parent_update,
         sym.play_select_s4_update,
         sym.play_select_s5_update,
+        sym.hide_select_button_fn,
+        sym.stop_select_preview_fn,
     ));
     Ok(())
 }
@@ -467,6 +473,7 @@ unsafe fn perform_select_exit_cleanup(this: *mut u8, sym: &EndPlaySymbols) {
     if !music_obj.is_null() {
         let hide_music: VoidThiscallFn = std::mem::transmute(sym.hide_music_fn);
         hide_music(music_obj);
+        hide_view_object(music_obj);
     }
 
     let select_obj = this
@@ -498,11 +505,35 @@ unsafe fn perform_select_exit_cleanup(this: *mut u8, sym: &EndPlaySymbols) {
     if !select_obj.is_null() {
         let hide_extra: U8ArgThiscallFn = std::mem::transmute(sym.hide_extra_fn);
         hide_extra(select_obj, 0);
+
+        // 跳过 PlayMusic 直达结算时需主动收起滑条按钮 停止卸载试听并立即隐藏选歌主视图
+        let hide_button: VoidThiscallFn = std::mem::transmute(sym.hide_select_button_fn);
+        hide_button(select_obj);
+
+        let stop_preview: VoidThiscallFn = std::mem::transmute(sym.stop_select_preview_fn);
+        stop_preview(select_obj);
+
+        hide_view_object(select_obj);
     }
 
     this.add(RUNNING_FLAG_OFFSET)
         .cast::<i32>()
         .write_unaligned(0);
+}
+
+unsafe fn hide_view_object(obj: *mut c_void) {
+    if obj.is_null() {
+        return;
+    }
+    let vtable = *(obj as *const *const usize);
+    if vtable.is_null() {
+        return;
+    }
+    let hide_addr = *(vtable.byte_add(VIEW_OBJ_HIDE_VTABLE_OFF));
+    if hide_addr != 0 {
+        let hide: VoidThiscallFn = std::mem::transmute(hide_addr);
+        hide(obj);
+    }
 }
 
 unsafe extern "fastcall" fn hooked_parent_select_update(
@@ -587,16 +618,7 @@ unsafe fn cleanup_music_views_and_restore_bg(sym: &EndPlaySymbols) {
 
     let info_id = *(sym.music_info_type_id_slot as *const u32);
     let info_obj = get_obj(view_mgr, info_id);
-    if !info_obj.is_null() {
-        let vtable = *(info_obj as *const *const usize);
-        if !vtable.is_null() {
-            let hide_addr = *(vtable.byte_add(VIEW_OBJ_HIDE_VTABLE_OFF));
-            if hide_addr != 0 {
-                let hide: VoidThiscallFn = std::mem::transmute(hide_addr);
-                hide(info_obj);
-            }
-        }
-    }
+    hide_view_object(info_obj);
 
     let stage_id = *(sym.music_stage_type_id_slot as *const u32);
     let stage_obj = get_obj(view_mgr, stage_id);
@@ -806,6 +828,10 @@ fn discover_symbols(api: &Api) -> Result<EndPlaySymbols, String> {
     let set_common_bg_mode_fn = resolve_rel32_call(api, bg_reset_addr + COMMON_BG_SET_MODE_REL_OFF)
         .ok_or_else(|| "Failed to resolve CommonBgObject::setMode".to_owned())?;
 
+    let game = GameImage::read(api)?;
+    let hide_select_button_fn = discover_hide_select_button_in_image(&game)?;
+    let stop_select_preview_fn = discover_stop_select_preview_in_image(&game)?;
+
     Ok(EndPlaySymbols {
         play_select_parent_update: parent_addr,
         play_music_parent_update: music_parent_addr,
@@ -823,6 +849,8 @@ fn discover_symbols(api: &Api) -> Result<EndPlaySymbols, String> {
         timer_off,
         hide_timer_fn,
         hide_extra_fn,
+        hide_select_button_fn,
+        stop_select_preview_fn,
         view_mgr_slot,
         view_mgr_get_obj_fn,
         music_info_type_id_slot,
@@ -846,6 +874,153 @@ fn discover_symbols(api: &Api) -> Result<EndPlaySymbols, String> {
         total_result_state,
         game_over_state,
     })
+}
+
+fn discover_hide_select_button_in_image(game: &GameImage) -> Result<usize, String> {
+    let states = game
+        .discover_state_machine_states(PLAY_SELECT_STATE_RTTI)
+        .ok_or_else(|| "PlaySelect state machine was not found".to_owned())?;
+
+    let mut matched = Vec::new();
+    for state in states {
+        if state.update == 0 {
+            continue;
+        }
+        let Some(body) = game.func_slice(state.update, 0x300) else {
+            continue;
+        };
+        for target in iter_direct_targets(game, state.update, body, false) {
+            if is_select_hide_button(game, target) && !matched.contains(&target) {
+                matched.push(target);
+            }
+        }
+    }
+
+    if matched.len() != 1 {
+        return Err(format!(
+            "PlaySelectObject button hide identification matched {} candidates",
+            matched.len()
+        ));
+    }
+    Ok(matched[0])
+}
+
+fn is_select_hide_button(game: &GameImage, func_va: usize) -> bool {
+    let Some(body) = game.func_slice(func_va, 0x20) else {
+        return false;
+    };
+    // mov ecx, [ecx+8]; mov ecx, [ecx+8]; jmp ButtonObject::hide
+    if body.len() < 11 || body[..7] != [0x8B, 0x49, 0x08, 0x8B, 0x49, 0x08, 0xE9] {
+        return false;
+    }
+    let Some(btn_hide) = game.resolve_rel32_call_in(func_va, body, 7) else {
+        return false;
+    };
+    let Some(btn_body) = game.func_slice(btn_hide, 0x30) else {
+        return false;
+    };
+    if find_bytes(btn_body, &[0xFF, 0xD0]).is_none() {
+        return false;
+    }
+    iter_direct_targets(game, btn_hide, btn_body, true)
+        .into_iter()
+        .any(|impl_hide| {
+            game.func_slice(impl_hide, 0x60)
+                .is_some_and(|b| find_bytes(b, &[0xF3, 0xAB]).is_some())
+        })
+}
+
+fn discover_stop_select_preview_in_image(game: &GameImage) -> Result<usize, String> {
+    let states = game
+        .discover_state_machine_states(play_music_hook::PLAY_MUSIC_STATE_RTTI)
+        .ok_or_else(|| "PlayMusic state machine was not found".to_owned())?;
+
+    let mut matched = Vec::new();
+    for state in states {
+        if state.update == 0 {
+            continue;
+        }
+        let Some(body) = game.func_slice(state.update, 0x160) else {
+            continue;
+        };
+        for target in iter_direct_targets(game, state.update, body, false) {
+            if is_select_stop_and_unload_preview(game, target) && !matched.contains(&target) {
+                matched.push(target);
+            }
+        }
+    }
+
+    if matched.len() != 1 {
+        return Err(format!(
+            "PlaySelectObject preview stop/unload identification matched {} candidates",
+            matched.len()
+        ));
+    }
+    Ok(matched[0])
+}
+
+fn iter_direct_targets(
+    game: &GameImage,
+    func_va: usize,
+    body: &[u8],
+    include_jmp: bool,
+) -> Vec<usize> {
+    let mut targets = Vec::new();
+    let mut i = 0usize;
+    while i + 5 <= body.len() {
+        if body[i] == 0xE8 || (include_jmp && body[i] == 0xE9) {
+            if let Some(target) = game.resolve_rel32_call_in(func_va, body, i + 1) {
+                targets.push(target);
+            }
+        }
+        i += 1;
+    }
+    targets
+}
+
+fn is_music_preview_stop(game: &GameImage, func_va: usize) -> bool {
+    let Some(body) = game.func_slice(func_va, 0xA0) else {
+        return false;
+    };
+    // 试听双缓冲 BGM 槽位 0x2C/0x2D 与曲目 ID 重置值 -1
+    find_bytes(body, &0x2Cu32.to_le_bytes()).is_some()
+        && find_bytes(body, &0x2Du32.to_le_bytes()).is_some()
+        && find_bytes(body, &u32::MAX.to_le_bytes()).is_some()
+}
+
+fn is_music_preview_stop_and_unload(game: &GameImage, func_va: usize, stop_fn: usize) -> bool {
+    let Some(body) = game.func_slice(func_va, 0x60) else {
+        return false;
+    };
+    // 试听 CueSheet 槽位 4/5
+    if find_bytes(body, &4u32.to_le_bytes()).is_none()
+        || find_bytes(body, &5u32.to_le_bytes()).is_none()
+    {
+        return false;
+    }
+    iter_direct_targets(game, func_va, body, true)
+        .into_iter()
+        .any(|t| t == stop_fn)
+}
+
+fn is_select_stop_and_unload_preview(game: &GameImage, func_va: usize) -> bool {
+    let Some(body) = game.func_slice(func_va, 0x60) else {
+        return false;
+    };
+    if body.len() < 20 {
+        return false;
+    }
+    let targets = iter_direct_targets(game, func_va, body, true);
+    let Some(stop_fn) = targets
+        .iter()
+        .copied()
+        .find(|&t| is_music_preview_stop(game, t))
+    else {
+        return false;
+    };
+    targets
+        .into_iter()
+        .any(|t| is_music_preview_stop_and_unload(game, t, stop_fn))
 }
 
 fn parse_track_index_offset(api: &Api, raw_addr: usize) -> Result<usize, String> {
@@ -1019,5 +1194,181 @@ mod tests {
             assert_eq!(bytes[spec.hide_timer_rel - 1], Some(0xE8));
             assert_eq!(bytes[spec.hide_extra_rel - 1], Some(0xE8));
         }
+    }
+
+    #[test]
+    fn discover_stop_select_preview_finds_unique_candidate_from_play_music_states() {
+        const BASE: usize = 0x0040_0000;
+        const TEXT_OFF: usize = 0x1000;
+        const TEXT_SIZE: usize = 0x2000;
+        const RDATA_OFF: usize = 0x3000;
+
+        fn write_u32(buf: &mut [u8], off: usize, val: u32) {
+            buf[off..off + 4].copy_from_slice(&val.to_le_bytes());
+        }
+
+        fn write_rel(buf: &mut [u8], disp_off: usize, target_off: usize) {
+            let rel = (target_off as isize - (disp_off + 4) as isize) as i32;
+            buf[disp_off..disp_off + 4].copy_from_slice(&rel.to_le_bytes());
+        }
+
+        let mut image = vec![0xCCu8; 0x4000];
+        let text_base = BASE + TEXT_OFF;
+
+        let name = b".?AV?$StateMachineParam@VPlayMusic@projGame@@$0BF@@earth@@\0";
+        let name_off = RDATA_OFF + 0x10;
+        image[name_off..name_off + name.len()].copy_from_slice(name);
+        let td_va = (BASE + name_off - 8) as u32;
+        let col_off = RDATA_OFF + 0x80;
+        write_u32(&mut image, col_off, 0);
+        write_u32(&mut image, col_off + 4, 0);
+        write_u32(&mut image, col_off + 8, 0);
+        write_u32(&mut image, col_off + 12, td_va);
+        let vt_off = RDATA_OFF + 0xA0;
+        write_u32(&mut image, vt_off - 4, (BASE + col_off) as u32);
+        write_u32(&mut image, vt_off, (text_base + 0x10) as u32);
+
+        let ctor = TEXT_OFF + 0x100;
+        let init = TEXT_OFF + 0x140;
+        let s4_upd = TEXT_OFF + 0x200;
+        let select_stop_unload = TEXT_OFF + 0x300;
+        let preview_stop = TEXT_OFF + 0x400;
+        let preview_unload = TEXT_OFF + 0x480;
+        let stop_bgm = TEXT_OFF + 0x500;
+        image[stop_bgm] = 0xC3;
+
+        image[ctor] = 0xC7;
+        image[ctor + 1] = 0x06;
+        write_u32(&mut image, ctor + 2, (BASE + vt_off) as u32);
+        image[ctor + 6] = 0xE8;
+        write_rel(&mut image, ctor + 7, init);
+        image[ctor + 11] = 0xC3;
+
+        image[init..init + 2].copy_from_slice(&[0xC7, 0x41]);
+        image[init + 2] = 4 + 4 * 12 + 4;
+        write_u32(&mut image, init + 3, (BASE + s4_upd) as u32);
+        image[init + 7] = 0xC3;
+
+        image[s4_upd..s4_upd + 3].copy_from_slice(&[0x8B, 0x4E, 0x78]);
+        image[s4_upd + 3] = 0xE8;
+        write_rel(&mut image, s4_upd + 4, select_stop_unload);
+        image[s4_upd + 8] = 0xC3;
+
+        let mut p = select_stop_unload;
+        image[p..p + 4].copy_from_slice(&[0x56, 0x8B, 0x71, 0x08]);
+        p += 4;
+        image[p] = 0xE8;
+        write_rel(&mut image, p + 1, preview_stop);
+        p += 5;
+        image[p..p + 5].copy_from_slice(&[0x68, 0x00, 0x00, 0x00, 0x00]);
+        p += 5;
+        image[p] = 0xE8;
+        write_rel(&mut image, p + 1, stop_bgm);
+        p += 5;
+        image[p] = 0xE9;
+        write_rel(&mut image, p + 1, preview_unload);
+
+        let mut p = preview_stop;
+        image[p..p + 3].copy_from_slice(&[0xC7, 0x04, 0x24]);
+        write_u32(&mut image, p + 3, 0x2C);
+        p += 7;
+        image[p..p + 3].copy_from_slice(&[0xC7, 0x04, 0x24]);
+        write_u32(&mut image, p + 3, 0x2D);
+        p += 7;
+        image[p..p + 2].copy_from_slice(&[0xC7, 0x86]);
+        write_u32(&mut image, p + 2, 0x94);
+        write_u32(&mut image, p + 6, u32::MAX);
+        p += 10;
+        image[p] = 0xC3;
+
+        let mut p = preview_unload;
+        image[p] = 0xE8;
+        write_rel(&mut image, p + 1, preview_stop);
+        p += 5;
+        image[p..p + 3].copy_from_slice(&[0xC7, 0x04, 0x24]);
+        write_u32(&mut image, p + 3, 4);
+        p += 7;
+        image[p..p + 3].copy_from_slice(&[0xC7, 0x04, 0x24]);
+        write_u32(&mut image, p + 3, 5);
+        p += 7;
+        image[p] = 0xC3;
+
+        let game = GameImage::from_parts(image, BASE, text_base, TEXT_SIZE);
+        assert_eq!(
+            discover_stop_select_preview_in_image(&game).unwrap(),
+            BASE + select_stop_unload
+        );
+    }
+
+    #[test]
+    fn discover_hide_select_button_finds_unique_candidate_from_play_select_states() {
+        const BASE: usize = 0x0040_0000;
+        const TEXT_OFF: usize = 0x1000;
+        const TEXT_SIZE: usize = 0x2000;
+        const RDATA_OFF: usize = 0x3000;
+
+        fn write_u32(buf: &mut [u8], off: usize, val: u32) {
+            buf[off..off + 4].copy_from_slice(&val.to_le_bytes());
+        }
+
+        fn write_rel(buf: &mut [u8], disp_off: usize, target_off: usize) {
+            let rel = (target_off as isize - (disp_off + 4) as isize) as i32;
+            buf[disp_off..disp_off + 4].copy_from_slice(&rel.to_le_bytes());
+        }
+
+        let mut image = vec![0xCCu8; 0x4000];
+        let text_base = BASE + TEXT_OFF;
+
+        let name = b".?AV?$StateMachineParam@VPlaySelect@projGame@@$0O@@earth@@\0";
+        let name_off = RDATA_OFF + 0x10;
+        image[name_off..name_off + name.len()].copy_from_slice(name);
+        let td_va = (BASE + name_off - 8) as u32;
+        let col_off = RDATA_OFF + 0x80;
+        write_u32(&mut image, col_off, 0);
+        write_u32(&mut image, col_off + 4, 0);
+        write_u32(&mut image, col_off + 8, 0);
+        write_u32(&mut image, col_off + 12, td_va);
+        let vt_off = RDATA_OFF + 0xA0;
+        write_u32(&mut image, vt_off - 4, (BASE + col_off) as u32);
+        write_u32(&mut image, vt_off, (text_base + 0x10) as u32);
+
+        let ctor = TEXT_OFF + 0x100;
+        let init = TEXT_OFF + 0x140;
+        let s8_upd = TEXT_OFF + 0x200;
+        let select_hide_btn = TEXT_OFF + 0x300;
+        let btn_hide = TEXT_OFF + 0x380;
+        let btn_impl_hide = TEXT_OFF + 0x400;
+
+        image[ctor] = 0xC7;
+        image[ctor + 1] = 0x06;
+        write_u32(&mut image, ctor + 2, (BASE + vt_off) as u32);
+        image[ctor + 6] = 0xE8;
+        write_rel(&mut image, ctor + 7, init);
+        image[ctor + 11] = 0xC3;
+
+        image[init..init + 2].copy_from_slice(&[0xC7, 0x41]);
+        image[init + 2] = 4 + 8 * 12 + 4;
+        write_u32(&mut image, init + 3, (BASE + s8_upd) as u32);
+        image[init + 7] = 0xC3;
+
+        image[s8_upd..s8_upd + 3].copy_from_slice(&[0x8B, 0x4E, 0x68]);
+        image[s8_upd + 3] = 0xE8;
+        write_rel(&mut image, s8_upd + 4, select_hide_btn);
+        image[s8_upd + 8] = 0xC3;
+
+        image[select_hide_btn..select_hide_btn + 7]
+            .copy_from_slice(&[0x8B, 0x49, 0x08, 0x8B, 0x49, 0x08, 0xE9]);
+        write_rel(&mut image, select_hide_btn + 7, btn_hide);
+
+        image[btn_hide..btn_hide + 7].copy_from_slice(&[0x56, 0x8B, 0xF1, 0xFF, 0xD0, 0x5E, 0xE9]);
+        write_rel(&mut image, btn_hide + 7, btn_impl_hide);
+
+        image[btn_impl_hide..btn_impl_hide + 3].copy_from_slice(&[0xF3, 0xAB, 0xC3]);
+
+        let game = GameImage::from_parts(image, BASE, text_base, TEXT_SIZE);
+        assert_eq!(
+            discover_hide_select_button_in_image(&game).unwrap(),
+            BASE + select_hide_btn
+        );
     }
 }

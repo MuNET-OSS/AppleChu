@@ -253,14 +253,19 @@ impl GameImage {
                 };
                 self.collect_mov_mem_imm32(body, Some(1), &mut slots);
 
-                let tail_start = body.len().saturating_sub(10);
-                cur = body[tail_start..]
-                    .iter()
-                    .rposition(|&b| b == 0xE9)
-                    .and_then(|rel| {
-                        let jmp_pos = tail_start + rel;
-                        self.resolve_rel32_call_in(func_va, body, jmp_pos + 1)
-                    });
+                cur = if body.len() >= 5 {
+                    let tail_limit = body.len() - 5;
+                    let tail_start = body.len().saturating_sub(10);
+                    (tail_start..=tail_limit)
+                        .rev()
+                        .find(|&jmp_pos| {
+                            body[jmp_pos] == 0xE9
+                                && body[jmp_pos + 5..].iter().all(|&b| b == 0xCC || b == 0x90)
+                        })
+                        .and_then(|jmp_pos| self.resolve_rel32_call_in(func_va, body, jmp_pos + 1))
+                } else {
+                    None
+                };
             }
         }
 
@@ -533,6 +538,60 @@ pub(crate) mod tests {
         assert_eq!(
             states.iter().find(|s| s.index == 36).unwrap().enter,
             s36_enter
+        );
+    }
+
+    #[test]
+    fn tail_jmp_containing_e9_in_rel32_displacement_is_still_followed() {
+        let mut image = vec![0xCCu8; 0x3000];
+        let text_base = TEST_GAME_BASE + TEST_TEXT_OFF;
+        let vt_va = build_rtti(
+            &mut image,
+            b".?AV?$StateMachineParam@VE9Disp@projGame@@$04@earth@@\0",
+            TEST_RDATA_OFF + 0x20,
+            None,
+            TEST_RDATA_OFF + 0x80,
+            TEST_RDATA_OFF + 0xC0,
+            (text_base + 0x10) as u32,
+        );
+
+        let s0_enter = text_base + 0x600;
+        let s1_enter = text_base + 0x620;
+        let ctor = TEST_TEXT_OFF + 0x100;
+        let chain1 = TEST_TEXT_OFF + 0x200;
+        // rel32 = (chain2 - (chain1 + 7 + 5)) = 0xE9 使位移字节含 0xE9
+        let chain2 = chain1 + 7 + 5 + 0xE9;
+
+        let mut p = ctor;
+        image[p] = 0xC7;
+        image[p + 1] = 0x06;
+        write_u32(&mut image, p + 2, vt_va);
+        p += 6;
+        image[p] = 0xE8;
+        write_rel(&mut image, p, chain1);
+        image[p + 5] = 0xC3;
+
+        image[chain1..chain1 + 3].copy_from_slice(&[0xC7, 0x41, 0x10]);
+        write_u32(&mut image, chain1 + 3, s1_enter as u32);
+        image[chain1 + 7] = 0xE9;
+        write_rel(&mut image, chain1 + 7, chain2);
+        assert_eq!(image[chain1 + 8], 0xE9);
+
+        image[chain2..chain2 + 3].copy_from_slice(&[0xC7, 0x41, 0x04]);
+        write_u32(&mut image, chain2 + 3, s0_enter as u32);
+        image[chain2 + 7] = 0xC3;
+
+        let game = GameImage::from_parts(image, TEST_GAME_BASE, text_base, TEST_TEXT_SIZE);
+        let states = game
+            .discover_state_machine_states(b".?AV?$StateMachineParam@VE9Disp@projGame@@")
+            .expect("should follow tail jmp even when rel32 contains 0xE9");
+        assert_eq!(
+            states.iter().find(|s| s.index == 0).unwrap().enter,
+            s0_enter
+        );
+        assert_eq!(
+            states.iter().find(|s| s.index == 1).unwrap().enter,
+            s1_enter
         );
     }
 
