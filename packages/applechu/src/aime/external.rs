@@ -8,7 +8,26 @@ fn string_to_wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+const ERROR_BAD_EXE_FORMAT: u32 = 193;
 const S_OK: i32 = 0;
+
+#[derive(Debug)]
+pub enum ExternalAimeIoLoadError {
+    BadExeFormat { path: String },
+    Other(String),
+}
+
+impl std::fmt::Display for ExternalAimeIoLoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BadExeFormat { path } => write!(
+                f,
+                "无法加载外部 AimeIO DLL（{path}）：文件位数或格式与当前进程不匹配（Win32 错误 {ERROR_BAD_EXE_FORMAT}）"
+            ),
+            Self::Other(msg) => f.write_str(msg),
+        }
+    }
+}
 
 type GetApiVersionFn = unsafe extern "C" fn() -> u16;
 type InitFn = unsafe extern "C" fn() -> i32;
@@ -79,17 +98,22 @@ unsafe fn resolve(module: HMODULE, name: &[u8]) -> Option<*const c_void> {
 }
 
 impl ExternalAimeIo {
-    pub unsafe fn load(path: &str) -> Result<Self, String> {
+    pub unsafe fn load(path: &str) -> Result<Self, ExternalAimeIoLoadError> {
         let wide = string_to_wide(path);
         let module = LoadLibraryW(wide.as_ptr());
         if module.is_null() {
-            return Err(format!(
-                "LoadLibraryW failed for {path}, Win32 error {}",
-                GetLastError()
-            ));
+            let err = GetLastError();
+            if err == ERROR_BAD_EXE_FORMAT {
+                return Err(ExternalAimeIoLoadError::BadExeFormat {
+                    path: path.to_owned(),
+                });
+            }
+            return Err(ExternalAimeIoLoadError::Other(format!(
+                "LoadLibraryW failed for {path}, Win32 error {err}"
+            )));
         }
 
-        let loaded = Self::load_from_module(module);
+        let loaded = Self::load_from_module(module).map_err(ExternalAimeIoLoadError::Other);
         if loaded.is_err() {
             FreeLibrary(module);
         }

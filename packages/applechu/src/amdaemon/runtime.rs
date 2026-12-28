@@ -19,18 +19,21 @@ pub fn initialize(
             DiagnosticLevel::Error => api.log_error(&diagnostic.message),
         }
     }
-    let option_conflict = crate::platform::vfs::option_conflict_diagnostic(config);
-    if let Some(diagnostic) = &option_conflict {
+    let mut extra_errors = Vec::new();
+    if let Some(diagnostic) = crate::platform::vfs::option_conflict_diagnostic(config) {
         api.log_error(&diagnostic.message);
+        extra_errors.push(diagnostic);
     }
-    if !config.is_valid() || option_conflict.is_some() {
+    for diagnostic in crate::config::io_dll_arch_diagnostics(config) {
+        api.log_error(&diagnostic.message);
+        extra_errors.push(diagnostic);
+    }
+    if !config.is_valid() || !extra_errors.is_empty() {
         if let Err(error) = config.ensure_initial_file() {
             api.log_warn(&format!("Failed to write initial AppleChu.toml: {error}"));
         }
         let mut errors: Vec<_> = config.diagnostics().to_vec();
-        if let Some(diagnostic) = option_conflict {
-            errors.push(diagnostic);
-        }
+        errors.extend(extra_errors);
         crate::util::fatal::show_config_error_and_exit(
             "AppleChu AM Daemon - 配置错误",
             &config.config_path(),

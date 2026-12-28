@@ -10,11 +10,11 @@ use std::time::Duration;
 
 use once_cell::sync::Lazy;
 
-use crate::config::{Config, ControllerMode};
+use crate::config::{Config, ConfigDiagnostic, ControllerMode};
 use crate::util::api::Api;
 
 use self::config::ChuniIoConfig;
-use self::external::ExternalChuniIo;
+use self::external::{ExternalChuniIo, ExternalChuniIoLoadError};
 
 type SliderCallback = Arc<dyn Fn([u8; 32]) + Send + Sync + 'static>;
 
@@ -66,7 +66,14 @@ pub fn init(api: &Api, config: &Config) {
             )),
         }
 
-        match unsafe { ExternalChuniIo::load(&path) } {
+        let resolved = applechu_config::resolve_io_dll_path(config.base_dir(), &path);
+        let load_path = if resolved.exists() {
+            resolved.to_string_lossy().into_owned()
+        } else {
+            path.clone()
+        };
+
+        match unsafe { ExternalChuniIo::load(&load_path) } {
             Ok(external) => {
                 let version = external.api_version;
                 // 单 DLL 模式由 32 位游戏侧发布 JVS 状态供 64 位 AM Daemon 读取
@@ -78,9 +85,23 @@ pub fn init(api: &Api, config: &Config) {
                     *guard = Some(external);
                 }
                 api.log_info(&format!(
-                    "External ChuniIO loaded: {path}, API {version:#06x}"
+                    "External ChuniIO loaded: {load_path}, API {version:#06x}"
                 ));
                 return;
+            }
+            Err(err @ ExternalChuniIoLoadError::BadExeFormat { .. }) => {
+                let msg = err.to_string();
+                api.log_error(&msg);
+                let title = if cfg!(target_pointer_width = "64") {
+                    "AppleChu AM Daemon - 配置错误"
+                } else {
+                    "AppleChu - 配置错误"
+                };
+                crate::util::fatal::show_config_error_and_exit(
+                    title,
+                    &config.config_path(),
+                    &[ConfigDiagnostic::error(msg)],
+                );
             }
             Err(err) => {
                 api.log_warn(&format!(

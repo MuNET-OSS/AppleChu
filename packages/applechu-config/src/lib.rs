@@ -2,6 +2,7 @@
 
 mod build_id;
 mod card;
+mod dll_arch;
 mod migrate;
 mod option_dir;
 mod render;
@@ -30,6 +31,10 @@ pub use version::{
 pub use card::{
     find_aime_card, find_felica_card, is_blank_card_file, parse_aime_id, parse_felica_id,
     replace_aime_card, ParsedCard,
+};
+pub use dll_arch::{
+    inspect_configured_io_dlls, inspect_pe_arch_bytes, inspect_pe_arch_file, resolve_io_dll_path,
+    DllArch, IoDllIssue, IoDllIssueKind, IoDllSlot, PeArchInspection,
 };
 pub use migrate::migrate_v1_to_v2;
 pub use option_dir::{

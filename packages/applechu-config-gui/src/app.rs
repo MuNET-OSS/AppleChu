@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use applechu_config::{
     current_channel, verify_dll_consistency_with_embedded, AimeMode, DllConsistencyReport,
-    DllVersionRelation, LoadedConfig, ReleaseChannel, VERSION,
+    DllVersionRelation, IoDllIssue, IoDllSlot, LoadedConfig, ReleaseChannel, VERSION,
 };
 use applechu_config_gui::{
     is_config_file, section_card, theme, ConfigEditor, DropTarget, EditorAction, EditorShowOptions,
@@ -706,8 +706,21 @@ impl EditorState {
                 if let Some((target, _)) =
                     self.drop_rects.iter().find(|(_, rect)| rect.contains(pos))
                 {
-                    match self.apply_dropped_file(*target, &path) {
-                        Ok(()) => self.set_status("已填入拖入的文件路径", false),
+                    let target = *target;
+                    match self.apply_dropped_file(target, &path) {
+                        Ok(()) => {
+                            let slot = match target {
+                                DropTarget::Aime => IoDllSlot::Aime,
+                                DropTarget::ControllerDll => IoDllSlot::ControllerSingle,
+                                DropTarget::ChuniIo32 => IoDllSlot::ChuniIo32,
+                                DropTarget::ChuniIo64 => IoDllSlot::ChuniIo64,
+                            };
+                            if self.editor.io_dll_issue_for(slot).is_some() {
+                                self.status = None;
+                            } else {
+                                self.set_status("已填入拖入的文件路径", false);
+                            }
+                        }
                         Err(msg) => self.set_status(msg, true),
                     }
                     return;
@@ -767,6 +780,12 @@ impl EditorState {
         let has_migration = self.editor.migrated_from_v1();
         let has_segatools_migration = self.migrated_from_segatools;
         let option_conflict = self.editor.option_dir_conflict_message();
+        let io_dll_warnings: Vec<String> = self
+            .editor
+            .io_dll_issues()
+            .iter()
+            .map(IoDllIssue::message)
+            .collect();
         let errors: Vec<String> = self
             .editor
             .errors()
@@ -777,6 +796,7 @@ impl EditorState {
             && !has_migration
             && !has_segatools_migration
             && option_conflict.is_none()
+            && io_dll_warnings.is_empty()
             && errors.is_empty()
         {
             return;
@@ -892,6 +912,15 @@ impl EditorState {
                         BANNER_INFO_BG,
                         BANNER_INFO_TEXT,
                         "已从 segatools.ini 载入配置，点击保存将生成 AppleChu.toml 并将旧文件移至 backup 目录",
+                    );
+                }
+
+                if !io_dll_warnings.is_empty() {
+                    banner_box(
+                        ui,
+                        BANNER_WARN_BG,
+                        BANNER_WARN_TEXT,
+                        &io_dll_warnings.join("\n"),
                     );
                 }
 
@@ -1018,6 +1047,7 @@ impl EditorState {
         let focused = ctx.input(|i| i.focused);
         if focused && !self.was_focused {
             self.editor.refresh_option_dir();
+            self.editor.refresh_io_dll_issues();
         }
         self.was_focused = focused;
         self.drop_rects.clear();

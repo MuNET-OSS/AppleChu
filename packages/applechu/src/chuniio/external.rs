@@ -2,8 +2,28 @@ mod debug_output;
 
 use std::ffi::c_void;
 
-use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
+use windows_sys::Win32::Foundation::{FreeLibrary, GetLastError, HMODULE};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+
+const ERROR_BAD_EXE_FORMAT: u32 = 193;
+
+#[derive(Debug)]
+pub enum ExternalChuniIoLoadError {
+    BadExeFormat { path: String },
+    Other(String),
+}
+
+impl std::fmt::Display for ExternalChuniIoLoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BadExeFormat { path } => write!(
+                f,
+                "无法加载外部 ChuniIO DLL（{path}）：文件位数或格式与当前进程不匹配（Win32 错误 {ERROR_BAD_EXE_FORMAT}）"
+            ),
+            Self::Other(msg) => f.write_str(msg),
+        }
+    }
+}
 
 fn string_to_wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(std::iter::once(0)).collect()
@@ -78,17 +98,25 @@ unsafe fn resolve_any(module: HMODULE, names: &[&[u8]]) -> Option<*const c_void>
 }
 
 impl ExternalChuniIo {
-    pub unsafe fn load(path: &str) -> Result<Self, String> {
+    pub unsafe fn load(path: &str) -> Result<Self, ExternalChuniIoLoadError> {
         let wide = string_to_wide(path);
         let module = LoadLibraryW(wide.as_ptr());
         if module.is_null() {
-            return Err(format!("LoadLibraryW failed for {path}"));
+            let err = GetLastError();
+            if err == ERROR_BAD_EXE_FORMAT {
+                return Err(ExternalChuniIoLoadError::BadExeFormat {
+                    path: path.to_owned(),
+                });
+            }
+            return Err(ExternalChuniIoLoadError::Other(format!(
+                "LoadLibraryW failed for {path}, Win32 error {err}"
+            )));
         }
 
         #[cfg(target_arch = "x86")]
         crate::proxy::loader::stdio_capture::rebind_loaded_crts();
 
-        let loaded = Self::load_from_module(module);
+        let loaded = Self::load_from_module(module).map_err(ExternalChuniIoLoadError::Other);
         if loaded.is_err() {
             debug_output::uninstall(module);
             FreeLibrary(module);

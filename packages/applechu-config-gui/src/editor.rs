@@ -1,9 +1,10 @@
 //! 可嵌入的纯 `egui` AppleChu v2 配置编辑器组件。
 
 use applechu_config::{
-    resolve_option_dir, AimeMode, CabinetMode, Config, ConfigDiagnostic, ConfigError,
-    ControllerMode, DiagnosticLevel, LoadedConfig, OptionDirResolution, VirtualKey,
-    DEFAULT_AMFS_DIR, DEFAULT_APPDATA_DIR, DEFAULT_OPTION_DIR,
+    inspect_configured_io_dlls, resolve_option_dir, AimeMode, CabinetMode, Config,
+    ConfigDiagnostic, ConfigError, ControllerMode, DiagnosticLevel, IoDllIssue, IoDllSlot,
+    LoadedConfig, OptionDirResolution, VirtualKey, DEFAULT_AMFS_DIR, DEFAULT_APPDATA_DIR,
+    DEFAULT_OPTION_DIR,
 };
 use egui::{Align2, Color32, CornerRadius, Id, Rect, RichText, Stroke, Vec2};
 
@@ -13,6 +14,8 @@ use crate::model::{
 };
 use crate::theme;
 
+const BANNER_WARN_BG: Color32 = Color32::from_rgb(0xFF, 0xF1, 0xC9);
+const BANNER_WARN_TEXT: Color32 = Color32::from_rgb(0x7A, 0x52, 0x00);
 const BANNER_ERR_BG: Color32 = Color32::from_rgb(0xFD, 0xE4, 0xE4);
 const BANNER_ERR_TEXT: Color32 = Color32::from_rgb(0x9E, 0x1C, 0x1C);
 const BANNER_INFO_BG: Color32 = Color32::from_rgb(0xE3, 0xF0, 0xFD);
@@ -121,6 +124,7 @@ pub struct ConfigEditor {
     option_input: String,
     check_option_dir: bool,
     option_dir_resolution: Option<OptionDirResolution>,
+    io_dll_issues: Vec<IoDllIssue>,
     key_inputs: [String; 7],
 }
 
@@ -182,6 +186,11 @@ impl ConfigEditor {
         let option_dir_resolution = check_option_dir.then(|| {
             resolve_option_dir(&loaded.base_dir, loaded.config.advanced.option.as_deref())
         });
+        let io_dll_issues = if check_option_dir {
+            inspect_configured_io_dlls(&loaded.base_dir, &loaded.config)
+        } else {
+            Vec::new()
+        };
         let key_inputs = [
             loaded.cabinet.test_key.display_name(),
             loaded.cabinet.service_key.display_name(),
@@ -229,6 +238,7 @@ impl ConfigEditor {
             option_input,
             check_option_dir,
             option_dir_resolution,
+            io_dll_issues,
             key_inputs,
         }
     }
@@ -361,6 +371,22 @@ impl ConfigEditor {
         }
     }
 
+    /// 重新检测当前激活的外部 IO DLL 架构与格式（仅在启用本地检测的模式下生效）。
+    pub fn refresh_io_dll_issues(&mut self) {
+        if self.check_option_dir {
+            self.io_dll_issues =
+                inspect_configured_io_dlls(&self.loaded.base_dir, &self.loaded.config);
+        }
+    }
+
+    pub fn io_dll_issues(&self) -> &[IoDllIssue] {
+        &self.io_dll_issues
+    }
+
+    pub fn io_dll_issue_for(&self, slot: IoDllSlot) -> Option<&IoDllIssue> {
+        self.io_dll_issues.iter().find(|issue| issue.slot == slot)
+    }
+
     pub fn option_dir_resolution(&self) -> Option<&OptionDirResolution> {
         self.option_dir_resolution.as_ref()
     }
@@ -397,6 +423,7 @@ impl ConfigEditor {
         self.sync_explicit_flags();
         self.loaded.validate();
         self.refresh_option_dir();
+        self.refresh_io_dll_issues();
     }
 
     /// 将选定或拖入的文件路径文本写入对应目标字段。
@@ -597,12 +624,18 @@ impl ConfigEditor {
     fn draw_internal_banners(&self, ui: &mut egui::Ui, scope_id: Id) {
         let has_migration = self.loaded.migrated_from_v1;
         let option_conflict = self.option_dir_conflict_message();
+        let io_dll_warnings: Vec<String> =
+            self.io_dll_issues.iter().map(IoDllIssue::message).collect();
         let errors: Vec<String> = self
             .errors()
             .into_iter()
             .map(|d| d.message.clone())
             .collect();
-        if !has_migration && option_conflict.is_none() && errors.is_empty() {
+        if !has_migration
+            && option_conflict.is_none()
+            && io_dll_warnings.is_empty()
+            && errors.is_empty()
+        {
             return;
         }
 
@@ -621,6 +654,14 @@ impl ConfigEditor {
                         BANNER_INFO_BG,
                         BANNER_INFO_TEXT,
                         "已转换旧版配置，保存后生效为 ConfigVersion = 2",
+                    );
+                }
+                if !io_dll_warnings.is_empty() {
+                    banner_box(
+                        ui,
+                        BANNER_WARN_BG,
+                        BANNER_WARN_TEXT,
+                        &io_dll_warnings.join("\n"),
                     );
                 }
                 if let Some(conflict) = option_conflict.as_deref() {
@@ -1052,6 +1093,14 @@ impl ConfigEditor {
                         }
                     });
                     drop_rects.push((DropTarget::Aime, resp.response.rect));
+                    if let Some(issue) = self.io_dll_issue_for(IoDllSlot::Aime) {
+                        banner_box(
+                            ui,
+                            BANNER_WARN_BG,
+                            BANNER_WARN_TEXT,
+                            &issue.inline_message(),
+                        );
+                    }
                 }
                 AimeKind::Com => {
                     if options.show_drop_hints {
@@ -1153,6 +1202,14 @@ impl ConfigEditor {
                         }
                     });
                     drop_rects.push((DropTarget::ControllerDll, resp.response.rect));
+                    if let Some(issue) = self.io_dll_issue_for(IoDllSlot::ControllerSingle) {
+                        banner_box(
+                            ui,
+                            BANNER_WARN_BG,
+                            BANNER_WARN_TEXT,
+                            &issue.inline_message(),
+                        );
+                    }
                 }
                 ControllerKind::Split => {
                     let resp32 = ui.horizontal(|ui| {
@@ -1187,6 +1244,14 @@ impl ConfigEditor {
                         }
                     });
                     drop_rects.push((DropTarget::ChuniIo32, resp32.response.rect));
+                    if let Some(issue) = self.io_dll_issue_for(IoDllSlot::ChuniIo32) {
+                        banner_box(
+                            ui,
+                            BANNER_WARN_BG,
+                            BANNER_WARN_TEXT,
+                            &issue.inline_message(),
+                        );
+                    }
 
                     let resp64 = ui.horizontal(|ui| {
                         ui.label("64 位 DLL");
@@ -1220,6 +1285,14 @@ impl ConfigEditor {
                         }
                     });
                     drop_rects.push((DropTarget::ChuniIo64, resp64.response.rect));
+                    if let Some(issue) = self.io_dll_issue_for(IoDllSlot::ChuniIo64) {
+                        banner_box(
+                            ui,
+                            BANNER_WARN_BG,
+                            BANNER_WARN_TEXT,
+                            &issue.inline_message(),
+                        );
+                    }
                 }
                 ControllerKind::Keyboard | ControllerKind::Native => {
                     if options.show_drop_hints {
@@ -2350,5 +2423,63 @@ mod tests {
         assert!(editor.option_dir_conflict_message().is_none());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn io_dll_arch_warnings_update_on_load_apply_and_mode_switch() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        fn fake_pe(machine: u16) -> Vec<u8> {
+            let mut buf = vec![0u8; 0x100];
+            buf[0..2].copy_from_slice(&0x5A4Du16.to_le_bytes());
+            buf[0x3C..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+            buf[0x80..0x84].copy_from_slice(&0x0000_4550u32.to_le_bytes());
+            buf[0x84..0x86].copy_from_slice(&machine.to_le_bytes());
+            buf
+        }
+
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "applechu-editor-dll-arch-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("x86.dll"), fake_pe(0x014C)).unwrap();
+        std::fs::write(dir.join("x64.dll"), fake_pe(0x8664)).unwrap();
+
+        let loaded = LoadedConfig::parse(
+            &dir,
+            "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n[Cabinet]\nController = \"split\"\nChuniIo32 = \"x86.dll\"\nChuniIo64 = \"x86.dll\"\n",
+        )
+        .unwrap();
+        let mut editor = ConfigEditor::from_loaded(loaded, EnvironmentOptions::default());
+        assert_eq!(editor.io_dll_issues().len(), 1);
+        assert!(editor.io_dll_issue_for(IoDllSlot::ChuniIo64).is_some());
+        assert!(editor.io_dll_issue_for(IoDllSlot::ChuniIo32).is_none());
+        // 警告不阻塞保存
+        assert!(editor.can_save());
+
+        // 换成 64 位 DLL 后警告消失
+        editor
+            .apply_file_path(DropTarget::ChuniIo64, "x64.dll".to_owned())
+            .unwrap();
+        assert!(editor.io_dll_issues().is_empty());
+
+        // 拖入 32 位 AimeIO DLL 立即产生警告
+        editor
+            .apply_file_path(DropTarget::Aime, "x86.dll".to_owned())
+            .unwrap();
+        assert_eq!(editor.io_dll_issues().len(), 1);
+        assert!(editor.io_dll_issue_for(IoDllSlot::Aime).is_some());
+
+        // 切换回非 DLL 模式后警告消失
+        editor.loaded_mut().config.cabinet.aime = AimeMode::File(None);
+        editor.mark_changed();
+        assert!(editor.io_dll_issues().is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

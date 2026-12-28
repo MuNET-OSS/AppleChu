@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use once_cell::sync::Lazy;
 
 #[cfg(target_arch = "x86_64")]
-use crate::config::{AimeMode, Config};
+use crate::config::{AimeMode, Config, ConfigDiagnostic};
 use crate::iohook::uart;
 use crate::iohook::{self, Irp, IrpOp};
 #[cfg(target_arch = "x86_64")]
@@ -17,6 +17,8 @@ use crate::util::api::Api;
 pub mod external;
 mod sg_nfc;
 
+#[cfg(target_arch = "x86_64")]
+use self::external::ExternalAimeIoLoadError;
 use self::external::{AimeIoVfdState, ExternalAimeIo};
 #[cfg(target_arch = "x86_64")]
 use self::sg_nfc::SgNfcConfig;
@@ -240,6 +242,15 @@ pub fn init(api: &Api, config: &Config) {
                 api.log_info(&format!(
                     "External Aime IO loaded: {dll_path}, API {version:#06x}"
                 ));
+            }
+            Err(err @ ExternalAimeIoLoadError::BadExeFormat { .. }) => {
+                let msg = err.to_string();
+                api.log_error(&msg);
+                crate::util::fatal::show_config_error_and_exit(
+                    "AppleChu AM Daemon - 配置错误",
+                    &config.config_path(),
+                    &[ConfigDiagnostic::error(msg)],
+                );
             }
             Err(err) => {
                 api.log_warn(&format!(

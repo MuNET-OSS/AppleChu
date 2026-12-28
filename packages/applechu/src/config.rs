@@ -63,3 +63,14 @@ impl Config {
         self.0.write_initial_if_missing()
     }
 }
+
+/// 仅在启用设备模拟（`hook_devices`）时校验激活的外部 IO DLL 架构。
+pub fn io_dll_arch_diagnostics(config: &Config) -> Vec<ConfigDiagnostic> {
+    if !config.advanced.platform.hook_devices {
+        return Vec::new();
+    }
+    applechu_config::inspect_configured_io_dlls(config.base_dir(), config)
+        .into_iter()
+        .map(|issue| ConfigDiagnostic::error(issue.message()))
+        .collect()
+}
