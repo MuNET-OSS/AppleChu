@@ -148,3 +148,97 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           files: AppleChu.zip
+
+  release-nightly:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build
+    # 串行更新 nightly tag 与 Release，避免连续推送并发执行互相覆盖
+    concurrency:
+      group: applechu-nightly-release
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # 拉取完整历史以判断祖先提交，避免旧构建覆盖新 nightly
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: AppleChu
+          path: AppleChu
+
+      - name: Publish nightly release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+
+          $meta = Get-Content -LiteralPath AppleChu/build-meta.json -Raw | ConvertFrom-Json
+          # 避免带 v* tag 的 main 提交以 dev 渠道覆盖 nightly
+          if ($meta.channel -ne 'ci') {
+            Write-Host "跳过 nightly Release 发布：当前构建渠道为 $($meta.channel)"
+            exit 0
+          }
+
+          # 防止较慢的旧提交构建在排队结束后倒退覆盖已发布的新 nightly
+          & git fetch --force origin refs/tags/nightly:refs/tags/nightly 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            $existingSha = (& git rev-parse --verify --quiet 'refs/tags/nightly^{commit}' 2>$null)
+            if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($existingSha)) {
+              $existingSha = $existingSha.Trim()
+              if ($existingSha -ne $env:GITHUB_SHA) {
+                & git merge-base --is-ancestor $env:GITHUB_SHA $existingSha 2>$null
+                if ($LASTEXITCODE -eq 0) {
+                  Write-Host "跳过 nightly Release 发布：现有 nightly ($existingSha) 已包含当前提交 ($($env:GITHUB_SHA))"
+                  exit 0
+                }
+              }
+            }
+          }
+
+          Remove-Item -LiteralPath AppleChu/build-meta.json -ErrorAction SilentlyContinue
+          Compress-Archive -Path AppleChu/* -DestinationPath AppleChu.zip -Force
+
+          # workflow 仅监听 v* tag，且版本号仅匹配 v* tag，移动 nightly tag 不会触发循环构建或干扰版本号
+          & git tag -f nightly $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) {
+            throw "更新本地 nightly tag 失败（退出码：$LASTEXITCODE）"
+          }
+          & git push --force origin refs/tags/nightly
+          if ($LASTEXITCODE -ne 0) {
+            throw "推送 nightly tag 到远端失败（退出码：$LASTEXITCODE）"
+          }
+
+          # 删除并重建 Release（保留 tag），以刷新发布时间和 Releases 列表排序
+          & gh release view nightly --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -eq 0) {
+            & gh release delete nightly --repo $env:GITHUB_REPOSITORY --yes
+            if ($LASTEXITCODE -ne 0) {
+              throw "删除旧 nightly Release 失败（退出码：$LASTEXITCODE）"
+            }
+          }
+
+          $notes = @(
+            '自动构建自 `main` 分支最新提交（预发布版本，可能包含未稳定变更）。'
+            ''
+            ('- 版本：`{0}`' -f $meta.version)
+            ('- 提交：`{0}`' -f $env:GITHUB_SHA)
+          ) -join "`n"
+
+          & gh release create nightly AppleChu.zip `
+            --repo $env:GITHUB_REPOSITORY `
+            --title "Nightly ($($meta.version))" `
+            --notes $notes `
+            --prerelease `
+            --latest=false `
+            --verify-tag
+          if ($LASTEXITCODE -ne 0) {
+            throw "创建 nightly Release 失败（退出码：$LASTEXITCODE）"
+          }
