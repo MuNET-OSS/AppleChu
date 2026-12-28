@@ -240,6 +240,22 @@ mod fallback {
     }
 
     pub fn harden_dll_search_path() {}
+
+    pub enum HostWindowCommand {
+        Undock,
+        Dock(usize),
+        ForceClose,
+    }
+
+    pub fn set_host_command_handler(_handler: Box<dyn Fn(HostWindowCommand) + Send + Sync>) {}
+
+    pub fn install_window_subclass(_embed_parent: Option<usize>) -> bool {
+        false
+    }
+
+    pub fn request_host_reembed() -> bool {
+        false
+    }
 }
 
 #[cfg(windows)]
@@ -249,10 +265,15 @@ mod windows_impl {
     use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
     use std::ptr;
+    use std::sync::atomic::{AtomicIsize, Ordering};
+    use std::sync::{Mutex, OnceLock};
 
-    use windows_sys::Win32::Foundation::{FreeLibrary, BOOL, LPARAM, RECT, TRUE};
+    use windows_sys::Win32::Foundation::{
+        FreeLibrary, BOOL, HWND, LPARAM, LRESULT, RECT, TRUE, WPARAM,
+    };
     use windows_sys::Win32::Graphics::Gdi::{
-        EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
+        EnumDisplayMonitors, GetMonitorInfoW, InvalidateRect, MonitorFromWindow, HDC, HMONITOR,
+        MONITORINFO, MONITOR_DEFAULTTONEAREST,
     };
     use windows_sys::Win32::System::LibraryLoader::{
         GetProcAddress, LoadLibraryExW, SetDefaultDllDirectories, SetDllDirectoryW,
@@ -262,9 +283,19 @@ mod windows_impl {
         RegCloseKey, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE,
         KEY_READ, REG_SZ,
     };
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        MessageBoxW, MB_ICONERROR, MB_OK, SW_SHOWNORMAL,
+        CallWindowProcW, DefWindowProcW, EnumThreadWindows, GetClassNameW, GetClientRect,
+        GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, IsIconic, IsWindow, IsZoomed,
+        MessageBoxW, PostMessageW, SetForegroundWindow, SetParent, SetWindowLongPtrW, SetWindowPos,
+        ShowWindow, GWLP_WNDPROC, GWL_EXSTYLE, GWL_STYLE, MB_ICONERROR, MB_OK, STYLESTRUCT,
+        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_RESTORE, SW_SHOWNORMAL,
+        WINDOWPOS, WM_ERASEBKGND, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCPAINT, WM_STYLECHANGING,
+        WM_WINDOWPOSCHANGING, WS_BORDER, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+        WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_STATICEDGE,
+        WS_EX_TOOLWINDOW, WS_EX_WINDOWEDGE, WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZE,
+        WS_MINIMIZEBOX, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
     };
 
     const MONITORINFOF_PRIMARY: u32 = 1;
@@ -792,6 +823,372 @@ mod windows_impl {
                     LoadLibraryExW(wide.as_ptr(), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
             }
         }
+    }
+
+    pub enum HostWindowCommand {
+        Undock,
+        Dock(usize),
+        ForceClose,
+    }
+
+    // WM_APP + 0x41..0x44 宿主热切换消息号
+    const WM_APP_UNDOCK: u32 = 0x8041;
+    const WM_APP_DOCK: u32 = 0x8042;
+    const WM_APP_REEMBED_REQUEST: u32 = 0x8043;
+    const WM_APP_FORCE_CLOSE: u32 = 0x8044;
+
+    static ORIG_WNDPROC: AtomicIsize = AtomicIsize::new(0);
+    static EMBED_PARENT: AtomicIsize = AtomicIsize::new(0);
+    static HOST_HWND: AtomicIsize = AtomicIsize::new(0);
+    static HOST_CMD_HANDLER: OnceLock<Box<dyn Fn(HostWindowCommand) + Send + Sync>> =
+        OnceLock::new();
+    static LAST_UNDOCK_RECT: Mutex<Option<RECT>> = Mutex::new(None);
+
+    pub fn set_host_command_handler(handler: Box<dyn Fn(HostWindowCommand) + Send + Sync>) {
+        let _ = HOST_CMD_HANDLER.set(handler);
+    }
+
+    const EMBED_STRIP_STYLE: u32 = WS_CAPTION
+        | WS_THICKFRAME
+        | WS_MINIMIZEBOX
+        | WS_MAXIMIZEBOX
+        | WS_SYSMENU
+        | WS_POPUP
+        | WS_BORDER
+        | WS_DLGFRAME;
+
+    const EMBED_STRIP_EXSTYLE: u32 = WS_EX_DLGMODALFRAME
+        | WS_EX_TOOLWINDOW
+        | WS_EX_WINDOWEDGE
+        | WS_EX_CLIENTEDGE
+        | WS_EX_STATICEDGE
+        | WS_EX_APPWINDOW;
+
+    pub fn install_window_subclass(embed_parent: Option<usize>) -> bool {
+        unsafe {
+            let mut found: HWND = ptr::null_mut();
+            let thread_id = GetCurrentThreadId();
+            EnumThreadWindows(
+                thread_id,
+                Some(find_thread_main_window),
+                (&mut found as *mut HWND) as LPARAM,
+            );
+            if found.is_null() {
+                return false;
+            }
+
+            let valid_parent = embed_parent
+                .filter(|&raw| raw != 0)
+                .map(|raw| raw as HWND)
+                .filter(|&hwnd| IsWindow(hwnd) != 0);
+
+            if let Some(parent) = valid_parent {
+                HOST_HWND.store(parent as isize, Ordering::Release);
+                EMBED_PARENT.store(parent as isize, Ordering::Release);
+            } else {
+                HOST_HWND.store(0, Ordering::Release);
+                EMBED_PARENT.store(0, Ordering::Release);
+            }
+
+            // 先装钩子拦截后续 SetParent 触发的非客户区消息
+            if ORIG_WNDPROC.load(Ordering::Acquire) == 0 {
+                let prev =
+                    SetWindowLongPtrW(found, GWLP_WNDPROC, subclass_wndproc as *const () as isize);
+                if prev != 0 {
+                    ORIG_WNDPROC.store(prev, Ordering::Release);
+                }
+            }
+
+            let Some(parent) = valid_parent else {
+                let style = GetWindowLongPtrW(found, GWL_STYLE) as u32;
+                let next = style | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
+                if next != style {
+                    SetWindowLongPtrW(found, GWL_STYLE, next as isize);
+                }
+                return true;
+            };
+
+            dock_window(found, parent as usize)
+        }
+    }
+
+    pub fn detach_to_standalone(hwnd: HWND) {
+        if hwnd.is_null() {
+            return;
+        }
+        unsafe {
+            EMBED_PARENT.store(0, Ordering::Release);
+            let _ = SetParent(hwnd, ptr::null_mut());
+            let next_style =
+                (WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_CLIPSIBLINGS | WS_VISIBLE) & !WS_CHILD;
+            SetWindowLongPtrW(hwnd, GWL_STYLE, next_style as isize);
+            let next_ex = WS_EX_APPWINDOW | WS_EX_WINDOWEDGE;
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next_ex as isize);
+        }
+    }
+
+    pub fn place_undocked_window(hwnd: HWND, scale_factor: f64) {
+        if hwnd.is_null() {
+            return;
+        }
+        unsafe {
+            let saved = LAST_UNDOCK_RECT.lock().ok().and_then(|guard| *guard);
+            let (x, y, w, h) = if let Some(r) = saved {
+                let rw = (r.right - r.left).max(660);
+                let rh = (r.bottom - r.top).max(480);
+                (r.left, r.top, rw, rh)
+            } else {
+                let scale = scale_factor.clamp(1.0, 3.0);
+                let default_w = (960.0 * scale).round() as i32;
+                let default_h = (680.0 * scale).round() as i32;
+
+                let host = HOST_HWND.load(Ordering::Acquire) as HWND;
+                let anchor_hwnd = if !host.is_null() && IsWindow(host) != 0 {
+                    host
+                } else {
+                    hwnd
+                };
+
+                let mut anchor_rect = RECT {
+                    left: 120,
+                    top: 120,
+                    right: 120 + default_w,
+                    bottom: 120 + default_h,
+                };
+                let _ = GetWindowRect(anchor_hwnd, &mut anchor_rect);
+
+                let mut x =
+                    anchor_rect.left + ((anchor_rect.right - anchor_rect.left) - default_w) / 2;
+                let mut y =
+                    anchor_rect.top + ((anchor_rect.bottom - anchor_rect.top) - default_h) / 2;
+
+                let mon = MonitorFromWindow(anchor_hwnd, MONITOR_DEFAULTTONEAREST);
+                if !mon.is_null() {
+                    let mut info: MONITORINFO = std::mem::zeroed();
+                    info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+                    if GetMonitorInfoW(mon, &mut info) != 0 {
+                        let work = info.rcWork;
+                        let max_x = (work.right - default_w).max(work.left);
+                        let max_y = (work.bottom - default_h).max(work.top);
+                        x = x.clamp(work.left, max_x);
+                        y = y.clamp(work.top, max_y);
+                    }
+                }
+                (x, y, default_w, default_h)
+            };
+
+            SetWindowPos(
+                hwnd,
+                ptr::null_mut(),
+                x,
+                y,
+                w,
+                h,
+                SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+            );
+            let _ = SetForegroundWindow(hwnd);
+            let _ = InvalidateRect(hwnd, ptr::null(), 0);
+        }
+    }
+
+    pub fn prepare_for_dock(hwnd: HWND) {
+        if hwnd.is_null() {
+            return;
+        }
+        unsafe {
+            if EMBED_PARENT.load(Ordering::Acquire) == 0 {
+                let iconic = IsIconic(hwnd) != 0;
+                let zoomed = IsZoomed(hwnd) != 0;
+                if !iconic && !zoomed {
+                    let mut rect: RECT = std::mem::zeroed();
+                    if GetWindowRect(hwnd, &mut rect) != 0
+                        && (rect.right - rect.left) >= 400
+                        && (rect.bottom - rect.top) >= 300
+                    {
+                        if let Ok(mut guard) = LAST_UNDOCK_RECT.lock() {
+                            *guard = Some(rect);
+                        }
+                    }
+                }
+                if iconic || zoomed {
+                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                }
+            }
+        }
+    }
+
+    pub fn dock_window(hwnd: HWND, parent_raw: usize) -> bool {
+        if hwnd.is_null() || parent_raw == 0 {
+            return false;
+        }
+        let parent = parent_raw as HWND;
+        unsafe {
+            if IsWindow(parent) == 0 {
+                return false;
+            }
+            HOST_HWND.store(parent as isize, Ordering::Release);
+            EMBED_PARENT.store(parent as isize, Ordering::Release);
+
+            let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+            let next_style = (style & !(EMBED_STRIP_STYLE | WS_MAXIMIZE | WS_MINIMIZE))
+                | WS_CHILD
+                | WS_CLIPSIBLINGS
+                | WS_CLIPCHILDREN
+                | WS_VISIBLE;
+            SetWindowLongPtrW(hwnd, GWL_STYLE, next_style as isize);
+
+            let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            let next_ex = ex_style & !EMBED_STRIP_EXSTYLE;
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next_ex as isize);
+
+            if SetParent(hwnd, parent).is_null() {
+                EMBED_PARENT.store(0, Ordering::Release);
+                return false;
+            }
+
+            let mut rect = RECT {
+                left: 0,
+                top: 0,
+                right: 760,
+                bottom: 560,
+            };
+            let _ = GetClientRect(parent, &mut rect);
+            let width = (rect.right - rect.left).max(1);
+            let height = (rect.bottom - rect.top).max(1);
+            SetWindowPos(
+                hwnd,
+                ptr::null_mut(),
+                0,
+                0,
+                width,
+                height,
+                SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+            let _ = InvalidateRect(hwnd, ptr::null(), 0);
+            true
+        }
+    }
+
+    pub fn request_host_reembed() -> bool {
+        let host = HOST_HWND.load(Ordering::Acquire) as HWND;
+        if host.is_null() {
+            return false;
+        }
+        unsafe {
+            if IsWindow(host) == 0 {
+                return false;
+            }
+            PostMessageW(host, WM_APP_REEMBED_REQUEST, 0, 0) != 0
+        }
+    }
+
+    unsafe extern "system" fn subclass_wndproc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match msg {
+            // 全区域软渲染无需 GDI 擦背景
+            WM_ERASEBKGND => return 1,
+            WM_APP_UNDOCK => {
+                if let Some(handler) = HOST_CMD_HANDLER.get() {
+                    handler(HostWindowCommand::Undock);
+                    return 1;
+                }
+                return 0;
+            }
+            WM_APP_DOCK => {
+                if let Some(handler) = HOST_CMD_HANDLER.get() {
+                    handler(HostWindowCommand::Dock(wparam));
+                    return 1;
+                }
+                return 0;
+            }
+            WM_APP_FORCE_CLOSE => {
+                if let Some(handler) = HOST_CMD_HANDLER.get() {
+                    handler(HostWindowCommand::ForceClose);
+                    return 1;
+                }
+                return 0;
+            }
+            _ => {}
+        }
+
+        let parent = EMBED_PARENT.load(Ordering::Acquire) as HWND;
+        if !parent.is_null() {
+            match msg {
+                WM_STYLECHANGING => {
+                    if lparam != 0 {
+                        let st = &mut *(lparam as *mut STYLESTRUCT);
+                        if (wparam as i32) == GWL_STYLE {
+                            st.styleNew = (st.styleNew & !EMBED_STRIP_STYLE)
+                                | WS_CHILD
+                                | WS_CLIPSIBLINGS
+                                | WS_CLIPCHILDREN;
+                        } else if (wparam as i32) == GWL_EXSTYLE {
+                            st.styleNew &= !EMBED_STRIP_EXSTYLE;
+                        }
+                    }
+                    return 0;
+                }
+                WM_NCCALCSIZE | WM_NCPAINT => {
+                    return 0;
+                }
+                WM_NCACTIVATE => {
+                    return 1;
+                }
+                WM_WINDOWPOSCHANGING if lparam != 0 && IsWindow(parent) != 0 => {
+                    let wp = &mut *(lparam as *mut WINDOWPOS);
+                    let mut rect = RECT {
+                        left: 0,
+                        top: 0,
+                        right: 0,
+                        bottom: 0,
+                    };
+                    if GetClientRect(parent, &mut rect) != 0 {
+                        let pw = rect.right - rect.left;
+                        let ph = rect.bottom - rect.top;
+                        if pw > 0 && ph > 0 {
+                            wp.x = 0;
+                            wp.y = 0;
+                            wp.cx = pw;
+                            wp.cy = ph;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let orig = ORIG_WNDPROC.load(Ordering::Acquire);
+        if orig != 0 {
+            let orig_fn: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT =
+                std::mem::transmute(orig);
+            CallWindowProcW(Some(orig_fn), hwnd, msg, wparam, lparam)
+        } else {
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+    }
+
+    unsafe extern "system" fn find_thread_main_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        if GetWindowTextLengthW(hwnd) <= 0 {
+            return TRUE;
+        }
+        let mut class_buf = [0u16; 64];
+        let len = GetClassNameW(hwnd, class_buf.as_mut_ptr(), class_buf.len() as i32);
+        if len > 0 {
+            let cls = String::from_utf16_lossy(&class_buf[..len as usize]);
+            if matches!(
+                cls.as_str(),
+                "Winit Thread Event Target" | "NVOpenGLPbuffer" | "IME" | "MSCTFIME UI"
+            ) {
+                return TRUE;
+            }
+        }
+        let out = lparam as *mut HWND;
+        *out = hwnd;
+        0
     }
 }
 

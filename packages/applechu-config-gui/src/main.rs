@@ -7,18 +7,23 @@ mod fonts;
 mod http;
 mod installer;
 mod platform;
+#[cfg(windows)]
+mod software;
 mod updater;
 
 use std::path::PathBuf;
 
 use applechu_config_gui::theme;
 use clap::Parser;
-use eframe::egui;
 
-const APP_TITLE: &str = "AppleChu 配置";
+pub(crate) const APP_TITLE: &str = "AppleChu 配置";
 const ICON_ICO: &[u8] = include_bytes!("../assets/icon.ico");
 
+#[used]
+static BUILD_MARKER: [u8; applechu_config::BUILD_MARKER_LEN] = applechu_config::BUILD_MARKER_ARRAY;
+
 fn main() {
+    std::hint::black_box(BUILD_MARKER.as_ptr());
     platform::harden_dll_search_path();
     updater::clean_leftovers();
 
@@ -38,30 +43,86 @@ fn main() {
         updater::clean_leftovers_for(extra_exe);
     }
 
+    let embed_parent = args.embed_parent.or_else(embed_parent_from_env);
+    if let Some(palette) = theme_from_env() {
+        theme::set_palette(palette);
+    }
     let launch = resolve_launch_target(args);
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(APP_TITLE)
         .with_inner_size([760.0, 560.0])
         .with_min_inner_size([660.0, 480.0]);
+    if embed_parent.is_some() {
+        viewport = viewport
+            .with_decorations(false)
+            .with_taskbar(false)
+            .with_visible(false);
+    }
     if let Some(icon) = decode_ico_rgba(ICON_ICO) {
         viewport = viewport.with_icon(icon);
     }
-    let options = eframe::NativeOptions {
-        viewport,
-        ..Default::default()
-    };
 
-    if let Err(error) = eframe::run_native(
-        APP_TITLE,
-        options,
-        Box::new(move |cc| {
-            fonts::install(&cc.egui_ctx);
-            theme::apply(&cc.egui_ctx);
-            Ok(Box::new(app::ConfigApp::new(launch)))
-        }),
-    ) {
-        platform::show_error_dialog(APP_TITLE, &format!("启动配置器失败：{error}"));
+    #[cfg(windows)]
+    {
+        if let Err(error) = software::run(viewport, embed_parent, launch) {
+            platform::show_error_dialog(APP_TITLE, &format!("启动配置器失败：{error}"));
+        }
     }
+
+    #[cfg(not(windows))]
+    {
+        struct EframeHost(app::ConfigApp);
+        impl eframe::App for EframeHost {
+            fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+                self.0.ui(ui);
+            }
+        }
+        let options = eframe::NativeOptions {
+            viewport,
+            ..Default::default()
+        };
+        if let Err(error) = eframe::run_native(
+            APP_TITLE,
+            options,
+            Box::new(move |cc| {
+                fonts::install(&cc.egui_ctx);
+                theme::apply(&cc.egui_ctx);
+                let attached = platform::install_window_subclass(embed_parent);
+                if attached && embed_parent.is_some() {
+                    cc.egui_ctx
+                        .send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                }
+                let theme_dirty = app::spawn_theme_file_watcher(cc.egui_ctx.clone());
+                Ok(Box::new(EframeHost(app::ConfigApp::new(
+                    launch,
+                    theme_dirty,
+                    embed_parent.is_some(),
+                ))))
+            }),
+        ) {
+            platform::show_error_dialog(APP_TITLE, &format!("启动配置器失败：{error}"));
+        }
+    }
+}
+
+fn embed_parent_from_env() -> Option<usize> {
+    std::env::var("APPLECHU_EMBED_PARENT")
+        .ok()
+        .and_then(|val| val.trim().parse::<usize>().ok())
+        .filter(|&hwnd| hwnd != 0)
+}
+
+fn theme_from_env() -> Option<theme::Palette> {
+    if let Ok(path) = std::env::var("APPLECHU_THEME_FILE") {
+        if let Ok(text) = std::fs::read_to_string(path.trim()) {
+            if let Some(palette) = theme::Palette::from_spec(&text) {
+                return Some(palette);
+            }
+        }
+    }
+    std::env::var("APPLECHU_THEME")
+        .ok()
+        .and_then(|spec| theme::Palette::from_spec(&spec))
 }
 
 fn resolve_launch_target(args: cli::CliArgs) -> app::LaunchTarget {
