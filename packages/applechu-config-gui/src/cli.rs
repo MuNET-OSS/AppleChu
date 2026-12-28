@@ -25,6 +25,9 @@ pub struct CliArgs {
     /// 内部重启标志：清理更新前另一份可执行文件留下的临时文件
     #[arg(long, hide = true)]
     pub cleanup_exe: Option<PathBuf>,
+
+    #[arg(long, hide = true)]
+    pub embed_parent: Option<usize>,
 }
 
 impl CliArgs {
@@ -81,5 +84,15 @@ mod tests {
             Some(PathBuf::from("/downloads/AppleChuConfig.exe"))
         );
         assert_eq!(cleanup.target, Some(PathBuf::from("/games/chuni/bin")));
+
+        let embed = CliArgs::try_parse_from([
+            "AppleChuConfig",
+            "--embed-parent",
+            "123456",
+            "/games/chuni/bin",
+        ])
+        .unwrap();
+        assert_eq!(embed.embed_parent, Some(123456));
+        assert_eq!(embed.target, Some(PathBuf::from("/games/chuni/bin")));
     }
 }

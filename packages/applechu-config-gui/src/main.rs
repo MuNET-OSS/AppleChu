@@ -9,16 +9,21 @@ mod installer;
 mod platform;
 mod updater;
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use applechu_config_gui::theme;
 use clap::Parser;
-use eframe::egui;
 
-const APP_TITLE: &str = "AppleChu 配置";
+pub(crate) const APP_TITLE: &str = "AppleChu 配置";
 const ICON_ICO: &[u8] = include_bytes!("../assets/icon.ico");
 
+#[used]
+static BUILD_MARKER: [u8; applechu_config::BUILD_MARKER_LEN] = applechu_config::BUILD_MARKER_ARRAY;
+
 fn main() {
+    std::hint::black_box(BUILD_MARKER.as_ptr());
     platform::harden_dll_search_path();
     updater::clean_leftovers();
 
@@ -38,30 +43,161 @@ fn main() {
         updater::clean_leftovers_for(extra_exe);
     }
 
+    let embed_parent = if cfg!(windows) {
+        args.embed_parent.or_else(embed_parent_from_env)
+    } else {
+        None
+    };
+    if let Some(palette) = theme_from_env() {
+        theme::set_palette(palette);
+    }
     let launch = resolve_launch_target(args);
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(APP_TITLE)
         .with_inner_size([760.0, 560.0])
         .with_min_inner_size([660.0, 480.0]);
+    if embed_parent.is_some() {
+        viewport = viewport
+            .with_decorations(false)
+            .with_taskbar(false)
+            .with_visible(false);
+    }
     if let Some(icon) = decode_ico_rgba(ICON_ICO) {
         viewport = viewport.with_icon(icon);
     }
+
+    struct EframeHost {
+        app: app::ConfigApp,
+        managed_by_host: bool,
+        is_docked: bool,
+        force_close: bool,
+        pending_cmds: Arc<Mutex<VecDeque<platform::HostWindowCommand>>>,
+    }
+
+    impl eframe::App for EframeHost {
+        fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+            let ctx = ui.ctx().clone();
+            let cmds: Vec<_> = self
+                .pending_cmds
+                .lock()
+                .map(|mut q| q.drain(..).collect())
+                .unwrap_or_default();
+            for cmd in cmds {
+                match cmd {
+                    platform::HostWindowCommand::Undock => {
+                        if self.is_docked {
+                            let scale = f64::from(ctx.pixels_per_point());
+                            self.is_docked = false;
+                            platform::detach_to_standalone();
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                            platform::place_undocked_window(scale);
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                        } else {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                        }
+                    }
+                    platform::HostWindowCommand::Dock(parent) => {
+                        platform::prepare_for_dock();
+                        if platform::dock_window(parent) {
+                            self.is_docked = true;
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
+                        } else {
+                            let scale = f64::from(ctx.pixels_per_point());
+                            platform::detach_to_standalone();
+                            platform::place_undocked_window(scale);
+                        }
+                    }
+                    platform::HostWindowCommand::ForceClose => {
+                        self.force_close = true;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                }
+            }
+
+            // 弹出态点关闭转交宿主回嵌
+            if self.managed_by_host
+                && !self.is_docked
+                && !self.force_close
+                && ctx.input(|i| i.viewport().close_requested())
+                && platform::request_host_reembed()
+            {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
+
+            self.app.ui(ui);
+        }
+    }
+
     let options = eframe::NativeOptions {
         viewport,
+        renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
-
     if let Err(error) = eframe::run_native(
         APP_TITLE,
         options,
         Box::new(move |cc| {
             fonts::install(&cc.egui_ctx);
             theme::apply(&cc.egui_ctx);
-            Ok(Box::new(app::ConfigApp::new(launch)))
+
+            let attached = platform::install_window_subclass(embed_parent);
+            let is_docked = embed_parent.is_some() && attached;
+            if is_docked {
+                cc.egui_ctx
+                    .send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            } else if embed_parent.is_some() {
+                platform::detach_to_standalone();
+                cc.egui_ctx
+                    .send_viewport_cmd(egui::ViewportCommand::Decorations(true));
+                cc.egui_ctx
+                    .send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                platform::place_undocked_window(f64::from(cc.egui_ctx.pixels_per_point()));
+            }
+
+            let pending_cmds = Arc::new(Mutex::new(VecDeque::new()));
+            let cmds_tx = pending_cmds.clone();
+            let ctx_tx = cc.egui_ctx.clone();
+            platform::set_host_command_handler(Box::new(move |cmd| {
+                if let Ok(mut q) = cmds_tx.lock() {
+                    q.push_back(cmd);
+                }
+                ctx_tx.request_repaint();
+            }));
+
+            let theme_dirty = app::spawn_theme_file_watcher(cc.egui_ctx.clone());
+            Ok(Box::new(EframeHost {
+                app: app::ConfigApp::new(launch, theme_dirty, is_docked),
+                managed_by_host: is_docked,
+                is_docked,
+                force_close: false,
+                pending_cmds,
+            }))
         }),
     ) {
         platform::show_error_dialog(APP_TITLE, &format!("启动配置器失败：{error}"));
     }
+}
+
+fn embed_parent_from_env() -> Option<usize> {
+    std::env::var("APPLECHU_EMBED_PARENT")
+        .ok()
+        .and_then(|val| val.trim().parse::<usize>().ok())
+        .filter(|&hwnd| hwnd != 0)
+}
+
+fn theme_from_env() -> Option<theme::Palette> {
+    if let Ok(path) = std::env::var("APPLECHU_THEME_FILE") {
+        if let Ok(text) = std::fs::read_to_string(path.trim()) {
+            if let Some(palette) = theme::Palette::from_spec(&text) {
+                return Some(palette);
+            }
+        }
+    }
+    std::env::var("APPLECHU_THEME")
+        .ok()
+        .and_then(|spec| theme::Palette::from_spec(&spec))
 }
 
 fn resolve_launch_target(args: cli::CliArgs) -> app::LaunchTarget {

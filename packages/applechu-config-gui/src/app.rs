@@ -2,7 +2,9 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use applechu_config::{
     current_channel, verify_dll_consistency_with_embedded, AimeMode, DllConsistencyReport,
@@ -12,18 +14,11 @@ use applechu_config_gui::{
     is_config_file, section_card, theme, ConfigEditor, DropTarget, EditorAction, EditorShowOptions,
     EnvironmentOptions, FilePickKind,
 };
-use eframe::egui::{self, Align2, Color32, CornerRadius, Rect, RichText, Stroke, StrokeKind, Vec2};
+use egui::{self, Align2, Color32, CornerRadius, Rect, RichText, Stroke, StrokeKind, Vec2};
 
 use crate::installer::{self, EmbeddedDlls, InstallOutcome, TargetDirInspection};
 use crate::platform;
 use crate::updater::{self, FeedEntry, UpdateManager, UpdateSnapshot};
-
-const BANNER_WARN_BG: Color32 = Color32::from_rgb(0xFF, 0xF1, 0xC9);
-const BANNER_WARN_TEXT: Color32 = Color32::from_rgb(0x7A, 0x52, 0x00);
-const BANNER_ERR_BG: Color32 = Color32::from_rgb(0xFD, 0xE4, 0xE4);
-const BANNER_ERR_TEXT: Color32 = Color32::from_rgb(0x9E, 0x1C, 0x1C);
-const BANNER_INFO_BG: Color32 = Color32::from_rgb(0xE3, 0xF0, 0xFD);
-const BANNER_INFO_TEXT: Color32 = Color32::from_rgb(0x16, 0x4E, 0x87);
 
 const DROP_OK_FILL: Color32 = Color32::from_rgba_premultiplied(7, 24, 10, 38);
 const DROP_OK_STROKE: Color32 = Color32::from_rgb(0x2E, 0xA0, 0x43);
@@ -491,12 +486,16 @@ impl EditorState {
                     .or_else(|| self.editor.aime_card_error())
                 {
                     ui.add_space(4.0);
-                    ui.label(RichText::new(err).color(BANNER_ERR_TEXT).size(12.5));
+                    ui.label(
+                        RichText::new(err)
+                            .color(theme::banner_err_text())
+                            .size(12.5),
+                    );
                 } else if !self.editor.is_valid() {
                     ui.add_space(4.0);
                     ui.label(
                         RichText::new("当前配置存在校验错误，无法直接保存")
-                            .color(BANNER_ERR_TEXT)
+                            .color(theme::banner_err_text())
                             .size(12.5),
                     );
                 }
@@ -650,7 +649,7 @@ impl EditorState {
                 ui.label("以后直接双击 chusanApp.exe 即可启动游戏。");
                 if let Some(detail) = detail {
                     ui.add_space(6.0);
-                    ui.label(RichText::new(detail).color(theme::TEXT_MUTED).size(12.5));
+                    ui.label(RichText::new(detail).color(theme::text_muted()).size(12.5));
                 }
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
@@ -762,8 +761,8 @@ impl EditorState {
         }
     }
 
-    fn draw_top_banners(&mut self, ui: &mut egui::Ui, embedded: EmbeddedDlls) {
-        let has_dll_banner = !self.dll_report.is_ok();
+    fn draw_top_banners(&mut self, ui: &mut egui::Ui, embedded: EmbeddedDlls, embedded_host: bool) {
+        let has_dll_banner = !embedded_host && !self.dll_report.is_ok();
         let has_migration = self.editor.migrated_from_v1();
         let has_segatools_migration = self.migrated_from_segatools;
         let option_conflict = self.editor.option_dir_conflict_message();
@@ -788,100 +787,102 @@ impl EditorState {
         egui::Panel::top("banners")
             .frame(
                 egui::Frame::new()
-                    .fill(theme::PAGE_BG)
-                    .stroke(Stroke::new(1.0, theme::BORDER))
+                    .fill(theme::page_bg())
+                    .stroke(Stroke::new(1.0, theme::border()))
                     .inner_margin(egui::Margin::symmetric(12, 8)),
             )
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 6.0;
-                if self.dll_report.has_read_error() {
-                    let details: Vec<String> = self
-                        .dll_report
-                        .read_errors()
-                        .into_iter()
-                        .map(|(name, err)| format!("{name}: {err}"))
-                        .collect();
-                    banner_box(
-                        ui,
-                        BANNER_ERR_BG,
-                        BANNER_ERR_TEXT,
-                        &format!("无法读取 DLL 版本信息（{}）", details.join("；")),
-                    );
-                } else if self.dll_report.has_mismatch() {
-                    let names = self.dll_report.affected_names().join("、");
-                    match self
-                        .dll_report
-                        .overall_mismatch_relation()
-                        .unwrap_or(DllVersionRelation::Different)
-                    {
-                        DllVersionRelation::Older => {
-                            if banner_action_box(
-                                ui,
-                                BANNER_INFO_BG,
-                                BANNER_INFO_TEXT,
-                                &format!("检测到新版组件（{names}）"),
-                                can_replace.then_some(("更新", true)),
-                            ) {
-                                action_to_run = Some(BannerAction::UpdateNow("已更新组件"));
+                if has_dll_banner {
+                    if self.dll_report.has_read_error() {
+                        let details: Vec<String> = self
+                            .dll_report
+                            .read_errors()
+                            .into_iter()
+                            .map(|(name, err)| format!("{name}: {err}"))
+                            .collect();
+                        banner_box(
+                            ui,
+                            theme::banner_err_bg(),
+                            theme::banner_err_text(),
+                            &format!("无法读取 DLL 版本信息（{}）", details.join("；")),
+                        );
+                    } else if self.dll_report.has_mismatch() {
+                        let names = self.dll_report.affected_names().join("、");
+                        match self
+                            .dll_report
+                            .overall_mismatch_relation()
+                            .unwrap_or(DllVersionRelation::Different)
+                        {
+                            DllVersionRelation::Older => {
+                                if banner_action_box(
+                                    ui,
+                                    theme::banner_info_bg(),
+                                    theme::banner_info_text(),
+                                    &format!("检测到新版组件（{names}）"),
+                                    can_replace.then_some(("更新", true)),
+                                ) {
+                                    action_to_run = Some(BannerAction::UpdateNow("已更新组件"));
+                                }
+                            }
+                            DllVersionRelation::Newer => {
+                                if banner_action_box(
+                                    ui,
+                                    theme::banner_warn_bg(),
+                                    theme::banner_warn_text(),
+                                    "当前目录的组件比此配置器更新，建议使用新版配置器",
+                                    can_replace.then_some(("仍要降级", false)),
+                                ) {
+                                    action_to_run =
+                                        Some(BannerAction::Confirm(ReplaceConfirmKind::Downgrade));
+                                }
+                            }
+                            DllVersionRelation::Unknown => {
+                                if banner_action_box(
+                                    ui,
+                                    theme::banner_err_bg(),
+                                    theme::banner_err_text(),
+                                    &format!(
+                                        "当前目录的 {names} 与此配置器版本不一致（非 AppleChu 文件）"
+                                    ),
+                                    can_replace.then_some(("替换", false)),
+                                ) {
+                                    action_to_run =
+                                        Some(BannerAction::Confirm(ReplaceConfirmKind::Unknown));
+                                }
+                            }
+                            DllVersionRelation::Different => {
+                                if banner_action_box(
+                                    ui,
+                                    theme::banner_warn_bg(),
+                                    theme::banner_warn_text(),
+                                    &format!("当前目录的 {names} 与此配置器版本不一致"),
+                                    can_replace.then_some(("替换", false)),
+                                ) {
+                                    action_to_run =
+                                        Some(BannerAction::Confirm(ReplaceConfirmKind::Different));
+                                }
                             }
                         }
-                        DllVersionRelation::Newer => {
-                            if banner_action_box(
-                                ui,
-                                BANNER_WARN_BG,
-                                BANNER_WARN_TEXT,
-                                "当前目录的组件比此配置器更新，建议使用新版配置器",
-                                can_replace.then_some(("仍要降级", false)),
-                            ) {
-                                action_to_run =
-                                    Some(BannerAction::Confirm(ReplaceConfirmKind::Downgrade));
-                            }
+                    } else if self.dll_report.has_missing() {
+                        let names = self.dll_report.missing_names().join("、");
+                        if banner_action_box(
+                            ui,
+                            theme::banner_warn_bg(),
+                            theme::banner_warn_text(),
+                            &format!("缺少组件（{names}）"),
+                            can_replace.then_some(("补全", true)),
+                        ) {
+                            action_to_run = Some(BannerAction::UpdateNow("已补全组件"));
                         }
-                        DllVersionRelation::Unknown => {
-                            if banner_action_box(
-                                ui,
-                                BANNER_ERR_BG,
-                                BANNER_ERR_TEXT,
-                                &format!(
-                                    "当前目录的 {names} 与此配置器版本不一致（非 AppleChu 文件）"
-                                ),
-                                can_replace.then_some(("替换", false)),
-                            ) {
-                                action_to_run =
-                                    Some(BannerAction::Confirm(ReplaceConfirmKind::Unknown));
-                            }
-                        }
-                        DllVersionRelation::Different => {
-                            if banner_action_box(
-                                ui,
-                                BANNER_WARN_BG,
-                                BANNER_WARN_TEXT,
-                                &format!("当前目录的 {names} 与此配置器版本不一致"),
-                                can_replace.then_some(("替换", false)),
-                            ) {
-                                action_to_run =
-                                    Some(BannerAction::Confirm(ReplaceConfirmKind::Different));
-                            }
-                        }
-                    }
-                } else if self.dll_report.has_missing() {
-                    let names = self.dll_report.missing_names().join("、");
-                    if banner_action_box(
-                        ui,
-                        BANNER_WARN_BG,
-                        BANNER_WARN_TEXT,
-                        &format!("缺少组件（{names}）"),
-                        can_replace.then_some(("补全", true)),
-                    ) {
-                        action_to_run = Some(BannerAction::UpdateNow("已补全组件"));
                     }
                 }
 
                 if has_migration {
                     banner_box(
                         ui,
-                        BANNER_INFO_BG,
-                        BANNER_INFO_TEXT,
+                        theme::banner_info_bg(),
+                        theme::banner_info_text(),
                         "已转换旧版配置，点击保存将备份原文件为 AppleChu.toml.v1.bak",
                     );
                 }
@@ -889,14 +890,14 @@ impl EditorState {
                 if has_segatools_migration {
                     banner_box(
                         ui,
-                        BANNER_INFO_BG,
-                        BANNER_INFO_TEXT,
+                        theme::banner_info_bg(),
+                        theme::banner_info_text(),
                         "已从 segatools.ini 载入配置，点击保存将生成 AppleChu.toml 并将旧文件移至 backup 目录",
                     );
                 }
 
                 if let Some(conflict) = option_conflict.as_deref() {
-                    banner_box(ui, BANNER_ERR_BG, BANNER_ERR_TEXT, conflict);
+                    banner_box(ui, theme::banner_err_bg(), theme::banner_err_text(), conflict);
                 }
 
                 if !errors.is_empty() {
@@ -905,7 +906,7 @@ impl EditorState {
                     } else {
                         errors.join("\n")
                     };
-                    banner_box(ui, BANNER_ERR_BG, BANNER_ERR_TEXT, &text);
+                    banner_box(ui, theme::banner_err_bg(), theme::banner_err_text(), &text);
                 }
             });
 
@@ -922,12 +923,13 @@ impl EditorState {
         embedded: EmbeddedDlls,
         updater: &UpdateManager,
         repaint: &Arc<dyn Fn() + Send + Sync>,
+        embedded_host: bool,
     ) {
         egui::Panel::bottom("bottom_bar")
             .frame(
                 egui::Frame::new()
-                    .fill(theme::BOTTOM_BG)
-                    .stroke(Stroke::new(1.0, theme::BORDER))
+                    .fill(theme::bottom_bg())
+                    .stroke(Stroke::new(1.0, theme::border()))
                     .inner_margin(egui::Margin::symmetric(12, 8)),
             )
             .show(ui, |ui| {
@@ -938,12 +940,14 @@ impl EditorState {
                         let dir_text = self.dir.to_string_lossy().to_string();
                         ui.add(
                             egui::Label::new(
-                                RichText::new(&dir_text).size(12.5).color(theme::TEXT_MUTED),
+                                RichText::new(&dir_text)
+                                    .size(12.5)
+                                    .color(theme::text_muted()),
                             )
                             .truncate(),
                         )
                         .on_hover_text(&dir_text);
-                        if ui.button("切换目录").clicked() {
+                        if !embedded_host && ui.button("切换目录").clicked() {
                             if let Some(dir) =
                                 platform::pick_folder("选择游戏 bin 目录", Some(&self.dir))
                             {
@@ -958,9 +962,9 @@ impl EditorState {
 
                         if let Some((msg, is_err)) = &self.status {
                             let color = if *is_err {
-                                BANNER_ERR_TEXT
+                                theme::banner_err_text()
                             } else {
-                                Color32::from_rgb(0x1F, 0x6F, 0x3D)
+                                theme::success_text()
                             };
                             ui.label(RichText::new(msg).small().color(color));
                         }
@@ -1012,6 +1016,7 @@ impl EditorState {
         updater: &UpdateManager,
         snapshot: &UpdateSnapshot,
         repaint: &Arc<dyn Fn() + Send + Sync>,
+        embedded_host: bool,
     ) {
         let ctx = ui.ctx().clone();
         // 用户从外部整理重复目录后切回配置器窗口时重新检测
@@ -1022,8 +1027,8 @@ impl EditorState {
         self.was_focused = focused;
         self.drop_rects.clear();
 
-        self.draw_top_banners(ui, embedded);
-        self.draw_bottom_bar(ui, embedded, updater, repaint);
+        self.draw_top_banners(ui, embedded, embedded_host);
+        self.draw_bottom_bar(ui, embedded, updater, repaint, embedded_host);
 
         let options = EditorShowOptions {
             use_builtin_theme: false,
@@ -1036,7 +1041,7 @@ impl EditorState {
 
         let mut open_version_page = false;
         let mut ui_action: Option<UpdateUiAction> = None;
-        let version_page_active = self.show_version_page;
+        let version_page_active = !embedded_host && self.show_version_page;
 
         let mut draw_version_page = |ui: &mut egui::Ui| {
             if let Some(action) = draw_version_overview_page(ui, snapshot) {
@@ -1044,17 +1049,21 @@ impl EditorState {
             }
         };
 
-        let output = self.editor.show_with_host(
-            ui,
-            &options,
-            version_page_active,
-            Some(|ui: &mut egui::Ui| {
-                if draw_sidebar_version_button(ui, snapshot, version_page_active) {
-                    open_version_page = true;
-                }
-            }),
-            Some(&mut draw_version_page),
-        );
+        let output = if embedded_host {
+            self.editor.show_with_options(ui, &options)
+        } else {
+            self.editor.show_with_host(
+                ui,
+                &options,
+                version_page_active,
+                Some(|ui: &mut egui::Ui| {
+                    if draw_sidebar_version_button(ui, snapshot, version_page_active) {
+                        open_version_page = true;
+                    }
+                }),
+                Some(&mut draw_version_page),
+            )
+        };
 
         if open_version_page {
             self.show_version_page = true;
@@ -1153,15 +1162,68 @@ pub struct ConfigApp {
     mode: AppMode,
     updater: UpdateManager,
     auto_check_started: bool,
+    embedded_host: bool,
+    theme_dirty: Option<Arc<AtomicBool>>,
+}
+
+// 后台监听主题文件变更 避免空闲轮询重绘
+pub fn spawn_theme_file_watcher(ctx: egui::Context) -> Option<Arc<AtomicBool>> {
+    let raw = std::env::var("APPLECHU_THEME_FILE").ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let path = PathBuf::from(trimmed);
+    let dirty = Arc::new(AtomicBool::new(false));
+    let dirty_bg = dirty.clone();
+    let _ = std::thread::Builder::new()
+        .name("applechu-theme-watch".to_owned())
+        .spawn(move || {
+            let mut last_modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+            loop {
+                std::thread::sleep(Duration::from_millis(300));
+                let Ok(modified) = std::fs::metadata(&path).and_then(|m| m.modified()) else {
+                    continue;
+                };
+                if last_modified == Some(modified) {
+                    continue;
+                }
+                if let Ok(text) = std::fs::read_to_string(&path) {
+                    if let Some(next) = theme::Palette::from_spec(&text) {
+                        last_modified = Some(modified);
+                        if next != theme::palette() {
+                            theme::set_palette(next);
+                            dirty_bg.store(true, Ordering::Release);
+                            ctx.request_repaint();
+                        }
+                    }
+                }
+            }
+        });
+    Some(dirty)
 }
 
 impl ConfigApp {
-    pub fn new(launch: LaunchTarget) -> Self {
+    pub fn new(
+        launch: LaunchTarget,
+        theme_dirty: Option<Arc<AtomicBool>>,
+        embedded_host: bool,
+    ) -> Self {
         let embedded = installer::embedded_dlls();
-        Self::new_with_embedded(launch, embedded)
+        Self::new_with_embedded_and_theme(launch, embedded, theme_dirty, embedded_host)
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn new_with_embedded(launch: LaunchTarget, embedded: EmbeddedDlls) -> Self {
+        Self::new_with_embedded_and_theme(launch, embedded, None, false)
+    }
+
+    fn new_with_embedded_and_theme(
+        launch: LaunchTarget,
+        embedded: EmbeddedDlls,
+        theme_dirty: Option<Arc<AtomicBool>>,
+        embedded_host: bool,
+    ) -> Self {
         let updater = UpdateManager::new();
         if launch.post_update_dlls {
             let dir = launch.cli_dir.unwrap_or(launch.exe_dir);
@@ -1171,7 +1233,9 @@ impl ConfigApp {
                 embedded,
                 mode: AppMode::Editor(Box::new(editor)),
                 updater,
-                auto_check_started: false,
+                auto_check_started: embedded_host,
+                embedded_host,
+                theme_dirty,
             };
         }
 
@@ -1184,7 +1248,9 @@ impl ConfigApp {
                 embedded,
                 mode: AppMode::Editor(Box::new(editor)),
                 updater,
-                auto_check_started: false,
+                auto_check_started: embedded_host,
+                embedded_host,
+                theme_dirty,
             };
         }
 
@@ -1206,7 +1272,9 @@ impl ConfigApp {
                     just_updated,
                 )),
                 updater,
-                auto_check_started: false,
+                auto_check_started: embedded_host,
+                embedded_host,
+                theme_dirty,
             }
         } else {
             let mut editor = EditorState::new(launch.exe_dir, embedded);
@@ -1217,7 +1285,9 @@ impl ConfigApp {
                 embedded,
                 mode: AppMode::Editor(Box::new(editor)),
                 updater,
-                auto_check_started: false,
+                auto_check_started: embedded_host,
+                embedded_host,
+                theme_dirty,
             }
         }
     }
@@ -1233,6 +1303,8 @@ impl ConfigApp {
             mode: AppMode::Editor(Box::new(EditorState::new(dir, embedded))),
             updater: UpdateManager::new(),
             auto_check_started: true,
+            embedded_host: false,
+            theme_dirty: None,
         }
     }
 
@@ -1275,12 +1347,14 @@ impl ConfigApp {
         };
 
         let mut ui_action: Option<UpdateUiAction> = None;
-        draw_installer_footer(
-            ui,
-            snapshot,
-            state.just_updated_version.as_deref(),
-            &mut ui_action,
-        );
+        if !self.embedded_host {
+            draw_installer_footer(
+                ui,
+                snapshot,
+                state.just_updated_version.as_deref(),
+                &mut ui_action,
+            );
+        }
 
         let mut finished: Option<InstallOutcome> = None;
         let mut open_local_dir: Option<PathBuf> = None;
@@ -1288,7 +1362,7 @@ impl ConfigApp {
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
-                    .fill(theme::PAGE_BG)
+                    .fill(theme::page_bg())
                     .inner_margin(egui::Margin::symmetric(36, 32)),
             )
             .show(ui, |ui| {
@@ -1297,7 +1371,7 @@ impl ConfigApp {
                     RichText::new("安装 AppleChu")
                         .size(22.0)
                         .strong()
-                        .color(theme::TEXT_PRIMARY),
+                        .color(theme::text_primary()),
                 );
                 ui.add_space(20.0);
 
@@ -1305,7 +1379,7 @@ impl ConfigApp {
                     RichText::new("游戏目录")
                         .size(13.5)
                         .strong()
-                        .color(theme::TEXT_PRIMARY),
+                        .color(theme::text_primary()),
                 );
                 ui.add_space(6.0);
 
@@ -1341,14 +1415,14 @@ impl ConfigApp {
                         } else {
                             "所选目录已有 AppleChu 文件，安装将覆盖现有组件"
                         };
-                        banner_box(ui, BANNER_WARN_BG, BANNER_WARN_TEXT, msg);
+                        banner_box(ui, theme::banner_warn_bg(), theme::banner_warn_text(), msg);
                         ui.add_space(6.0);
                     }
                     if insp.will_migrate_segatools {
                         banner_box(
                             ui,
-                            BANNER_INFO_BG,
-                            BANNER_INFO_TEXT,
+                            theme::banner_info_bg(),
+                            theme::banner_info_text(),
                             "检测到 segatools.ini，安装时将自动迁移配置并备份旧文件",
                         );
                         ui.add_space(6.0);
@@ -1357,8 +1431,8 @@ impl ConfigApp {
                         if let Some(bin_dir) = &insp.suggested_bin_dir {
                             if banner_action_box(
                                 ui,
-                                BANNER_WARN_BG,
-                                BANNER_WARN_TEXT,
+                                theme::banner_warn_bg(),
+                                theme::banner_warn_text(),
                                 "未在此目录找到 chusanApp.exe，检测到子目录 bin 中有游戏主程序",
                                 Some(("切换到 bin 目录", false)),
                             ) {
@@ -1367,8 +1441,8 @@ impl ConfigApp {
                         } else {
                             banner_box(
                                 ui,
-                                BANNER_WARN_BG,
-                                BANNER_WARN_TEXT,
+                                theme::banner_warn_bg(),
+                                theme::banner_warn_text(),
                                 "未在此目录找到 chusanApp.exe",
                             );
                         }
@@ -1380,7 +1454,7 @@ impl ConfigApp {
 
                 if let Some(err) = &state.error {
                     ui.add_space(10.0);
-                    banner_box(ui, BANNER_ERR_BG, BANNER_ERR_TEXT, err);
+                    banner_box(ui, theme::banner_err_bg(), theme::banner_err_text(), err);
                 }
 
                 if let Some(target_dir) = state.selected_dir.clone() {
@@ -1413,8 +1487,8 @@ impl ConfigApp {
                     ui.add_space(10.0);
                     if banner_action_box(
                         ui,
-                        BANNER_INFO_BG,
-                        BANNER_INFO_TEXT,
+                        theme::banner_info_bg(),
+                        theme::banner_info_text(),
                         "检测到当前目录存在 AppleChu.toml",
                         Some(("编辑当前目录配置", false)),
                     ) {
@@ -1447,9 +1521,14 @@ impl ConfigApp {
     }
 }
 
-impl eframe::App for ConfigApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+impl ConfigApp {
+    pub fn ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        if let Some(dirty) = &self.theme_dirty {
+            if dirty.swap(false, Ordering::AcqRel) {
+                theme::apply(&ctx);
+            }
+        }
         let repaint: Arc<dyn Fn() + Send + Sync> = {
             let ctx = ctx.clone();
             Arc::new(move || ctx.request_repaint())
@@ -1495,10 +1574,18 @@ impl eframe::App for ConfigApp {
 
         let snapshot = self.updater.snapshot();
         let embedded = self.embedded;
+        let embedded_host = self.embedded_host;
         match &mut self.mode {
             AppMode::Installer(_) => self.draw_installer(ui, &snapshot, &repaint),
             AppMode::Editor(editor) => {
-                editor.show(ui, embedded, &self.updater, &snapshot, &repaint);
+                editor.show(
+                    ui,
+                    embedded,
+                    &self.updater,
+                    &snapshot,
+                    &repaint,
+                    embedded_host,
+                );
             }
         }
     }
@@ -1525,8 +1612,8 @@ fn draw_installer_footer(
     egui::Panel::bottom("installer_footer")
         .frame(
             egui::Frame::new()
-                .fill(theme::BOTTOM_BG)
-                .stroke(Stroke::new(1.0, theme::BORDER))
+                .fill(theme::bottom_bg())
+                .stroke(Stroke::new(1.0, theme::border()))
                 .inner_margin(egui::Margin::symmetric(16, 8)),
         )
         .show(ui, |ui| {
@@ -1537,7 +1624,7 @@ fn draw_installer_footer(
                     ui.label(
                         RichText::new(format!("正在下载… {pct}%"))
                             .size(12.5)
-                            .color(theme::TEXT_PRIMARY),
+                            .color(theme::text_primary()),
                     );
                     ui.add(
                         egui::ProgressBar::new(snapshot.progress_fraction())
@@ -1555,8 +1642,12 @@ fn draw_installer_footer(
             if let Some(err) = &snapshot.download_error {
                 ui.horizontal(|ui| {
                     ui.add(
-                        egui::Label::new(RichText::new(err).size(12.5).color(BANNER_ERR_TEXT))
-                            .truncate(),
+                        egui::Label::new(
+                            RichText::new(err)
+                                .size(12.5)
+                                .color(theme::banner_err_text()),
+                        )
+                        .truncate(),
                     )
                     .on_hover_text(err);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1578,7 +1669,7 @@ fn draw_installer_footer(
                         RichText::new(format!("发现新版本 {}", entry.version))
                             .size(12.5)
                             .strong()
-                            .color(BANNER_INFO_TEXT),
+                            .color(theme::banner_info_text()),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if primary_button(ui, "立即更新") {
@@ -1587,7 +1678,7 @@ fn draw_installer_footer(
                         ui.label(
                             RichText::new(short_version_display())
                                 .size(12.0)
-                                .color(theme::TEXT_MUTED),
+                                .color(theme::text_muted()),
                         );
                     });
                 });
@@ -1599,26 +1690,30 @@ fn draw_installer_footer(
                     ui.label(
                         RichText::new(done_msg)
                             .size(12.0)
-                            .color(Color32::from_rgb(0x1F, 0x6F, 0x3D)),
+                            .color(theme::success_text()),
                     );
                 } else if snapshot.last_check_manual && snapshot.checking {
                     ui.label(
                         RichText::new("正在检查更新…")
                             .size(12.0)
-                            .color(theme::TEXT_MUTED),
+                            .color(theme::text_muted()),
                     );
                 } else if snapshot.last_check_manual {
                     if let Some(err) = &snapshot.check_error {
                         ui.add(
-                            egui::Label::new(RichText::new(err).size(12.0).color(BANNER_ERR_TEXT))
-                                .truncate(),
+                            egui::Label::new(
+                                RichText::new(err)
+                                    .size(12.0)
+                                    .color(theme::banner_err_text()),
+                            )
+                            .truncate(),
                         )
                         .on_hover_text(err);
                     } else if snapshot.check_done {
                         ui.label(
                             RichText::new("已是最新版本")
                                 .size(12.0)
-                                .color(theme::TEXT_MUTED),
+                                .color(theme::text_muted()),
                         );
                     }
                 }
@@ -1629,7 +1724,7 @@ fn draw_installer_footer(
                         egui::Label::new(
                             RichText::new(&version_label)
                                 .size(12.0)
-                                .color(theme::TEXT_MUTED),
+                                .color(theme::text_muted()),
                         )
                         .sense(egui::Sense::click()),
                     );
@@ -1669,14 +1764,14 @@ fn draw_sidebar_version_button(
 ) -> bool {
     if snapshot.downloading {
         let pct = format_percent(snapshot);
-        let fill = if selected {
-            theme::NAV_ACTIVE
+        let (fill, fg) = if selected {
+            (theme::nav_active(), theme::text_primary())
         } else {
-            theme::PRIMARY_BTN_BG
+            (theme::primary_btn_bg(), theme::primary_btn_fg())
         };
         let resp = egui::Frame::new()
             .fill(fill)
-            .stroke(Stroke::new(1.0, theme::ACCENT))
+            .stroke(Stroke::new(1.0, theme::accent()))
             .corner_radius(CornerRadius::same(7))
             .inner_margin(egui::Margin::symmetric(10, 6))
             .show(ui, |ui| {
@@ -1686,7 +1781,7 @@ fn draw_sidebar_version_button(
                     RichText::new(format!("更新中 {pct}%"))
                         .size(12.5)
                         .strong()
-                        .color(theme::TEXT_PRIMARY),
+                        .color(fg),
                 );
             })
             .response
@@ -1696,35 +1791,27 @@ fn draw_sidebar_version_button(
 
     if let Some(entry) = &snapshot.available {
         let fill = if selected {
-            theme::PRIMARY_BTN_HOVER
+            theme::primary_btn_hover()
         } else {
-            theme::PRIMARY_BTN_BG
+            theme::primary_btn_bg()
         };
+        let fg = theme::primary_btn_fg();
         let resp = egui::Frame::new()
             .fill(fill)
-            .stroke(Stroke::new(1.0, theme::ACCENT))
-            .corner_radius(CornerRadius::same(7))
+            .stroke(Stroke::new(1.0, theme::accent()))
+            .corner_radius(CornerRadius::same(8))
             .inner_margin(egui::Margin::symmetric(10, 6))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 1.0;
-                ui.label(
-                    RichText::new("有新版本")
-                        .size(12.5)
-                        .strong()
-                        .color(theme::TEXT_PRIMARY),
-                );
+                ui.label(RichText::new("有新版本").size(12.5).strong().color(fg));
                 ui.add(
-                    egui::Label::new(
-                        RichText::new(&entry.version)
-                            .size(11.0)
-                            .color(theme::TEXT_PRIMARY),
-                    )
-                    .truncate(),
+                    egui::Label::new(RichText::new(&entry.version).size(11.0).color(fg)).truncate(),
                 );
             })
             .response
-            .interact(egui::Sense::click());
+            .interact(egui::Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
         return resp
             .on_hover_text(format!("{}（点击查看更新）", entry.version))
             .clicked();
@@ -1733,39 +1820,40 @@ fn draw_sidebar_version_button(
     let channel = current_channel();
     let (primary_line, secondary_line) = split_sidebar_version(VERSION);
     let fill = if selected {
-        theme::NAV_ACTIVE
+        theme::nav_active()
     } else {
         Color32::TRANSPARENT
     };
     let resp = egui::Frame::new()
         .fill(fill)
-        .corner_radius(CornerRadius::same(7))
+        .corner_radius(CornerRadius::same(8))
         .inner_margin(egui::Margin::symmetric(10, 6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 1.0;
             ui.add(
                 egui::Label::new(RichText::new(&primary_line).size(12.0).color(if selected {
-                    theme::TEXT_PRIMARY
+                    theme::text_primary()
                 } else {
-                    theme::TEXT_MUTED
+                    theme::text_muted()
                 }))
                 .truncate(),
             );
             if let Some(ref second) = secondary_line {
                 ui.add(
-                    egui::Label::new(RichText::new(second).size(10.5).color(theme::TEXT_MUTED))
+                    egui::Label::new(RichText::new(second).size(10.5).color(theme::text_muted()))
                         .truncate(),
                 );
             }
         })
         .response
-        .interact(egui::Sense::click());
+        .interact(egui::Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
     if resp.hovered() && !selected {
         ui.painter().rect_stroke(
             resp.rect,
-            CornerRadius::same(7),
-            Stroke::new(1.0, theme::BORDER),
+            CornerRadius::same(8),
+            Stroke::new(1.0, theme::border()),
             StrokeKind::Inside,
         );
     }
@@ -1784,7 +1872,7 @@ fn draw_version_overview_page(
         RichText::new("版本与更新")
             .size(19.0)
             .strong()
-            .color(theme::TEXT_PRIMARY),
+            .color(theme::text_primary()),
     );
     ui.add_space(10.0);
 
@@ -1798,11 +1886,11 @@ fn draw_version_overview_page(
                     .num_columns(2)
                     .spacing([18.0, 8.0])
                     .show(ui, |ui| {
-                        ui.label(RichText::new("版本号").color(theme::TEXT_MUTED));
+                        ui.label(RichText::new("版本号").color(theme::text_muted()));
                         ui.label(RichText::new(VERSION).strong());
                         ui.end_row();
 
-                        ui.label(RichText::new("发布渠道").color(theme::TEXT_MUTED));
+                        ui.label(RichText::new("发布渠道").color(theme::text_muted()));
                         ui.label(channel.label());
                         ui.end_row();
                     });
@@ -1815,10 +1903,10 @@ fn draw_version_overview_page(
                     ui.label(
                         RichText::new(format!("正在下载… {pct}%"))
                             .size(13.0)
-                            .color(theme::TEXT_PRIMARY),
+                            .color(theme::text_primary()),
                     );
                     if !target.is_empty() {
-                        ui.label(RichText::new(target).size(12.0).color(theme::TEXT_MUTED));
+                        ui.label(RichText::new(target).size(12.0).color(theme::text_muted()));
                     }
                     ui.add_space(4.0);
                     ui.add(
@@ -1831,13 +1919,13 @@ fn draw_version_overview_page(
                     }
                 } else {
                     if let Some(err) = &snapshot.download_error {
-                        banner_box(ui, BANNER_ERR_BG, BANNER_ERR_TEXT, err);
+                        banner_box(ui, theme::banner_err_bg(), theme::banner_err_text(), err);
                         ui.add_space(6.0);
                     } else if snapshot.checking {
                         ui.label(
                             RichText::new("正在检查更新…")
                                 .size(13.0)
-                                .color(theme::TEXT_MUTED),
+                                .color(theme::text_muted()),
                         );
                         ui.add_space(6.0);
                     } else if let Some(entry) = &snapshot.available {
@@ -1845,17 +1933,17 @@ fn draw_version_overview_page(
                             RichText::new(format!("发现新版本 {}", entry.version))
                                 .size(13.0)
                                 .strong()
-                                .color(BANNER_INFO_TEXT),
+                                .color(theme::banner_info_text()),
                         );
                         ui.add_space(6.0);
                     } else if let Some(err) = &snapshot.check_error {
-                        banner_box(ui, BANNER_ERR_BG, BANNER_ERR_TEXT, err);
+                        banner_box(ui, theme::banner_err_bg(), theme::banner_err_text(), err);
                         ui.add_space(6.0);
                     } else if snapshot.check_done && channel != ReleaseChannel::Dev {
                         ui.label(
                             RichText::new("已是最新版本")
                                 .size(13.0)
-                                .color(theme::TEXT_MUTED),
+                                .color(theme::text_muted()),
                         );
                         ui.add_space(6.0);
                     }
@@ -1903,7 +1991,7 @@ fn draw_version_overview_page(
                         {
                             action = Some(UpdateUiAction::SwitchChannel(*target));
                         }
-                        ui.label(RichText::new(*desc).size(12.5).color(theme::TEXT_MUTED));
+                        ui.label(RichText::new(*desc).size(12.5).color(theme::text_muted()));
                     });
                 }
             });
@@ -1928,15 +2016,17 @@ fn draw_modal_backdrop(ctx: &egui::Context, id: &'static str) {
 fn primary_button(ui: &mut egui::Ui, text: &str) -> bool {
     ui.scope(|ui| {
         let visuals = &mut ui.style_mut().visuals;
-        visuals.widgets.inactive.weak_bg_fill = theme::PRIMARY_BTN_BG;
-        visuals.widgets.inactive.bg_fill = theme::PRIMARY_BTN_BG;
-        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, theme::ACCENT);
-        visuals.widgets.hovered.weak_bg_fill = theme::PRIMARY_BTN_HOVER;
-        visuals.widgets.hovered.bg_fill = theme::PRIMARY_BTN_HOVER;
-        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, theme::ACCENT_DEEP);
-        ui.add(egui::Button::new(
-            RichText::new(text).strong().color(theme::TEXT_PRIMARY),
-        ))
+        visuals.widgets.inactive.weak_bg_fill = theme::primary_btn_bg();
+        visuals.widgets.inactive.bg_fill = theme::primary_btn_bg();
+        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, theme::accent());
+        visuals.widgets.hovered.weak_bg_fill = theme::primary_btn_hover();
+        visuals.widgets.hovered.bg_fill = theme::primary_btn_hover();
+        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, theme::accent_deep());
+        ui.add(
+            egui::Button::new(RichText::new(text).strong().color(theme::primary_btn_fg()))
+                .corner_radius(CornerRadius::same(8)),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
     })
     .inner
@@ -1945,8 +2035,9 @@ fn primary_button(ui: &mut egui::Ui, text: &str) -> bool {
 fn banner_box(ui: &mut egui::Ui, bg: Color32, fg: Color32, text: &str) {
     egui::Frame::new()
         .fill(bg)
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(egui::Margin::symmetric(10, 6))
+        .stroke(Stroke::new(1.0, theme::banner_border(fg, bg)))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(egui::Margin::symmetric(12, 8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(RichText::new(text).color(fg).size(12.5));
@@ -1963,8 +2054,9 @@ fn banner_action_box(
     let mut clicked = false;
     egui::Frame::new()
         .fill(bg)
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(egui::Margin::symmetric(10, 6))
+        .stroke(Stroke::new(1.0, theme::banner_border(fg, bg)))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(egui::Margin::symmetric(12, 8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -2473,8 +2565,8 @@ port=COM5
                     .resizable(false)
                     .frame(
                         egui::Frame::new()
-                            .fill(theme::SIDEBAR_BG)
-                            .stroke(Stroke::new(1.0, theme::BORDER))
+                            .fill(theme::sidebar_bg())
+                            .stroke(Stroke::new(1.0, theme::border()))
                             .inner_margin(egui::Margin::symmetric(8, 10)),
                     )
                     .show(ui, |ui| {

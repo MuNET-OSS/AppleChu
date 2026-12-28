@@ -13,11 +13,6 @@ use crate::model::{
 };
 use crate::theme;
 
-const BANNER_ERR_BG: Color32 = Color32::from_rgb(0xFD, 0xE4, 0xE4);
-const BANNER_ERR_TEXT: Color32 = Color32::from_rgb(0x9E, 0x1C, 0x1C);
-const BANNER_INFO_BG: Color32 = Color32::from_rgb(0xE3, 0xF0, 0xFD);
-const BANNER_INFO_TEXT: Color32 = Color32::from_rgb(0x16, 0x4E, 0x87);
-
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum AimeKind {
     Com,
@@ -488,7 +483,7 @@ impl ConfigEditor {
                     egui::CentralPanel::default()
                         .frame(
                             egui::Frame::new()
-                                .fill(theme::PAGE_BG)
+                                .fill(theme::page_bg())
                                 .inner_margin(egui::Margin::symmetric(20, 16)),
                         )
                         .show(ui, |ui| {
@@ -609,8 +604,8 @@ impl ConfigEditor {
         egui::Panel::top(scope_id.with("banners"))
             .frame(
                 egui::Frame::new()
-                    .fill(theme::PAGE_BG)
-                    .stroke(Stroke::new(1.0, theme::BORDER))
+                    .fill(theme::page_bg())
+                    .stroke(Stroke::new(1.0, theme::border()))
                     .inner_margin(egui::Margin::symmetric(12, 8)),
             )
             .show(ui, |ui| {
@@ -618,13 +613,18 @@ impl ConfigEditor {
                 if has_migration {
                     banner_box(
                         ui,
-                        BANNER_INFO_BG,
-                        BANNER_INFO_TEXT,
+                        theme::banner_info_bg(),
+                        theme::banner_info_text(),
                         "已转换旧版配置，保存后生效为 ConfigVersion = 2",
                     );
                 }
                 if let Some(conflict) = option_conflict.as_deref() {
-                    banner_box(ui, BANNER_ERR_BG, BANNER_ERR_TEXT, conflict);
+                    banner_box(
+                        ui,
+                        theme::banner_err_bg(),
+                        theme::banner_err_text(),
+                        conflict,
+                    );
                 }
                 if !errors.is_empty() {
                     let text = if errors.len() == 1 {
@@ -632,7 +632,7 @@ impl ConfigEditor {
                     } else {
                         errors.join("\n")
                     };
-                    banner_box(ui, BANNER_ERR_BG, BANNER_ERR_TEXT, &text);
+                    banner_box(ui, theme::banner_err_bg(), theme::banner_err_text(), &text);
                 }
             });
     }
@@ -650,8 +650,8 @@ impl ConfigEditor {
             .resizable(false)
             .frame(
                 egui::Frame::new()
-                    .fill(theme::SIDEBAR_BG)
-                    .stroke(Stroke::new(1.0, theme::BORDER))
+                    .fill(theme::sidebar_bg())
+                    .stroke(Stroke::new(1.0, theme::border()))
                     .inner_margin(egui::Margin::symmetric(8, 10)),
             )
             .show(ui, |ui| {
@@ -701,7 +701,7 @@ impl ConfigEditor {
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
-                    .fill(theme::PAGE_BG)
+                    .fill(theme::page_bg())
                     .inner_margin(egui::Margin::symmetric(20, 16)),
             )
             .show(ui, |ui| {
@@ -709,7 +709,7 @@ impl ConfigEditor {
                     RichText::new(self.page.label())
                         .size(19.0)
                         .strong()
-                        .color(theme::TEXT_PRIMARY),
+                        .color(theme::text_primary()),
                 );
                 ui.add_space(10.0);
                 let changed = egui::ScrollArea::vertical()
@@ -1060,7 +1060,7 @@ impl ConfigEditor {
                             ui.label(
                                 RichText::new("可拖入 .dll 或 .txt 文件到此区域快速切换")
                                     .small()
-                                    .color(theme::TEXT_MUTED),
+                                    .color(theme::text_muted()),
                             );
                         });
                         drop_rects.push((DropTarget::Aime, resp.response.rect));
@@ -1227,7 +1227,7 @@ impl ConfigEditor {
                             ui.label(
                                 RichText::new("可拖入 .dll 文件到此区域快速切换")
                                     .small()
-                                    .color(theme::TEXT_MUTED),
+                                    .color(theme::text_muted()),
                             );
                         });
                         drop_rects.push((DropTarget::ControllerDll, resp.response.rect));
@@ -1309,9 +1309,9 @@ impl ConfigEditor {
         let mut changed = false;
         let d = &mut self.loaded.config.display;
         section_card(ui, None, |ui| {
-            changed |= ui.checkbox(&mut d.windowed, "窗口模式").changed();
+            changed |= toggle_switch(ui, &mut d.windowed, "窗口模式").changed();
             ui.add_enabled_ui(d.windowed, |ui| {
-                changed |= ui.checkbox(&mut d.framed, "显示边框").changed();
+                changed |= toggle_switch(ui, &mut d.framed, "显示边框").changed();
             });
             ui.add_space(6.0);
             ui.horizontal(|ui| {
@@ -1323,7 +1323,7 @@ impl ConfigEditor {
                     ui.label(
                         RichText::new("（0 为主显示器）")
                             .small()
-                            .color(theme::TEXT_MUTED),
+                            .color(theme::text_muted()),
                     );
                 } else {
                     let current_label = self
@@ -1345,7 +1345,7 @@ impl ConfigEditor {
                 }
             });
             ui.add_space(6.0);
-            changed |= ui.checkbox(&mut d.show_fps, "显示帧率").changed();
+            changed |= toggle_switch(ui, &mut d.show_fps, "显示帧率").changed();
             changed |= checkbox_with_info(
                 ui,
                 &mut d.dpi_aware,
@@ -1372,9 +1372,7 @@ impl ConfigEditor {
                 "强制共享音频",
                 "改为共享音频模式，方便同时听其他软件声音或录屏。系统采样率必须设为 48000Hz，可能略微增加延迟",
             );
-            changed |= ui
-                .checkbox(&mut d.force_2ch_audio, "强制双声道音频")
-                .changed();
+            changed |= toggle_switch(ui, &mut d.force_2ch_audio, "强制双声道音频").changed();
         });
         changed
     }
@@ -1392,7 +1390,7 @@ impl ConfigEditor {
                 .num_columns(2)
                 .spacing([36.0, 8.0])
                 .show(ui, |ui| {
-                    changed |= ui.checkbox(&mut g.free_play, "免费游玩").changed();
+                    changed |= toggle_switch(ui, &mut g.free_play, "免费游玩").changed();
                     changed |= checkbox_with_info(
                         ui,
                         &mut g.credit_freeze,
@@ -1400,21 +1398,17 @@ impl ConfigEditor {
                         "投币后不消耗剩余币数（Credit）",
                     );
                     ui.end_row();
-                    changed |= ui.checkbox(&mut g.skip_warning, "跳过警告界面").changed();
-                    changed |= ui
-                        .checkbox(&mut g.skip_map_animation, "跳过地图动画")
-                        .changed();
+                    changed |= toggle_switch(ui, &mut g.skip_warning, "跳过警告界面").changed();
+                    changed |=
+                        toggle_switch(ui, &mut g.skip_map_animation, "跳过地图动画").changed();
                     ui.end_row();
-                    changed |= ui
-                        .checkbox(&mut g.skip_outro, "音符结束后显示跳过按钮")
-                        .changed();
-                    changed |= ui
-                        .checkbox(&mut g.disable_song_timer, "关闭选歌倒计时")
-                        .changed();
+                    changed |=
+                        toggle_switch(ui, &mut g.skip_outro, "音符结束后显示跳过按钮").changed();
+                    changed |=
+                        toggle_switch(ui, &mut g.disable_song_timer, "关闭选歌倒计时").changed();
                     ui.end_row();
-                    changed |= ui
-                        .checkbox(&mut g.unlock_all_difficulty, "解锁全难度")
-                        .changed();
+                    changed |=
+                        toggle_switch(ui, &mut g.unlock_all_difficulty, "解锁全难度").changed();
                     changed |= checkbox_with_info(
                         ui,
                         &mut g.immediate_save,
@@ -1454,7 +1448,7 @@ impl ConfigEditor {
                     ui.label("单局最大曲数");
                     let mut enabled = self.loaded.config.gameplay.max_tracks.is_some();
                     ui.horizontal(|ui| {
-                        if ui.checkbox(&mut enabled, "启用").changed() {
+                        if toggle_switch(ui, &mut enabled, "启用").changed() {
                             self.loaded.config.gameplay.max_tracks = enabled.then_some(4);
                             changed = true;
                         }
@@ -1528,16 +1522,16 @@ impl ConfigEditor {
                 .num_columns(2)
                 .spacing([36.0, 8.0])
                 .show(ui, |ui| {
-                    changed |= ui.checkbox(&mut u.chara, "角色").changed();
-                    changed |= ui.checkbox(&mut u.music, "乐曲").changed();
+                    changed |= toggle_switch(ui, &mut u.chara, "角色").changed();
+                    changed |= toggle_switch(ui, &mut u.music, "乐曲").changed();
                     ui.end_row();
-                    changed |= ui.checkbox(&mut u.nameplate, "姓名框").changed();
-                    changed |= ui.checkbox(&mut u.system_voice, "系统语音").changed();
+                    changed |= toggle_switch(ui, &mut u.nameplate, "姓名框").changed();
+                    changed |= toggle_switch(ui, &mut u.system_voice, "系统语音").changed();
                     ui.end_row();
-                    changed |= ui.checkbox(&mut u.event, "Event").changed();
-                    changed |= ui.checkbox(&mut u.map_icon, "跑图图标").changed();
+                    changed |= toggle_switch(ui, &mut u.event, "Event").changed();
+                    changed |= toggle_switch(ui, &mut u.map_icon, "跑图图标").changed();
                     ui.end_row();
-                    changed |= ui.checkbox(&mut u.trophy, "称号").changed();
+                    changed |= toggle_switch(ui, &mut u.trophy, "称号").changed();
                     ui.end_row();
                 });
         });
@@ -1741,14 +1735,14 @@ impl ConfigEditor {
             );
         });
         section_card(ui, None, |ui| {
-            changed |= ui.checkbox(&mut a.vfs, "VFS").changed();
-            changed |= ui.checkbox(&mut a.pcbid, "PCBID").changed();
-            changed |= ui.checkbox(&mut a.amvideo, "AmVideo").changed();
-            changed |= ui.checkbox(&mut a.dvd, "DVD").changed();
-            changed |= ui.checkbox(&mut a.epay, "EPay").changed();
-            changed |= ui.checkbox(&mut a.clock, "时钟").changed();
-            changed |= ui.checkbox(&mut a.misc, "Misc").changed();
-            changed |= ui.checkbox(&mut a.net_env, "NetEnv").changed();
+            changed |= toggle_switch(ui, &mut a.vfs, "VFS").changed();
+            changed |= toggle_switch(ui, &mut a.pcbid, "PCBID").changed();
+            changed |= toggle_switch(ui, &mut a.amvideo, "AmVideo").changed();
+            changed |= toggle_switch(ui, &mut a.dvd, "DVD").changed();
+            changed |= toggle_switch(ui, &mut a.epay, "EPay").changed();
+            changed |= toggle_switch(ui, &mut a.clock, "时钟").changed();
+            changed |= toggle_switch(ui, &mut a.misc, "Misc").changed();
+            changed |= toggle_switch(ui, &mut a.net_env, "NetEnv").changed();
         });
         changed
     }
@@ -1972,17 +1966,110 @@ impl ConfigEditor {
     }
 }
 
+fn toggle_switch(ui: &mut egui::Ui, value: &mut bool, label: &str) -> egui::Response {
+    let font_id = egui::FontId::proportional(13.5);
+    let text_color = if ui.is_enabled() {
+        theme::text_primary()
+    } else {
+        theme::text_muted().gamma_multiply(0.65)
+    };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font_id, text_color);
+
+    let track_w: f32 = 34.0;
+    let track_h: f32 = 18.0;
+    let gap: f32 = 9.0;
+    let total_w = track_w + gap + galley.size().x;
+    let total_h = track_h.max(galley.size().y).max(24.0);
+
+    let (rect, mut response) =
+        ui.allocate_exact_size(Vec2::new(total_w, total_h), egui::Sense::click());
+    if response.clicked() {
+        *value = !*value;
+        response.mark_changed();
+    }
+    if ui.is_enabled() {
+        response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+
+    if ui.is_rect_visible(rect) {
+        let how_on = ui.ctx().animate_bool_responsive(response.id, *value);
+        let painter = ui.painter();
+        let enabled = ui.is_enabled();
+        let hovered = enabled && response.hovered();
+
+        let track_rect = Rect::from_min_size(
+            egui::pos2(rect.left(), rect.center().y - track_h * 0.5),
+            Vec2::new(track_w, track_h),
+        );
+        let radius = track_h * 0.5;
+        let on_fill = if hovered {
+            theme::accent_deep()
+        } else {
+            theme::accent()
+        };
+        let off_fill = theme::switch_track_off();
+        let mut track_fill = theme::blend(off_fill, on_fill, how_on);
+        let mut stroke_color = if how_on > 0.5 {
+            on_fill
+        } else if hovered {
+            theme::accent()
+        } else {
+            theme::input_border()
+        };
+        let mut thumb_color =
+            theme::blend(theme::switch_thumb_off(), theme::switch_thumb_on(), how_on);
+
+        if !enabled {
+            track_fill = track_fill.gamma_multiply(0.5);
+            stroke_color = stroke_color.gamma_multiply(0.45);
+            thumb_color = thumb_color.gamma_multiply(0.6);
+        }
+
+        painter.rect(
+            track_rect,
+            CornerRadius::same(radius.round() as u8),
+            track_fill,
+            Stroke::new(1.0, stroke_color),
+            egui::StrokeKind::Inside,
+        );
+
+        let knob_radius = (track_h - 6.0) * 0.5;
+        let knob_x = egui::lerp(
+            (track_rect.left() + radius)..=(track_rect.right() - radius),
+            how_on,
+        );
+        painter.circle_filled(
+            egui::pos2(knob_x, track_rect.center().y),
+            knob_radius,
+            thumb_color,
+        );
+
+        let text_pos = egui::pos2(
+            track_rect.right() + gap,
+            rect.center().y - galley.size().y * 0.5,
+        );
+        painter.galley(text_pos, galley, text_color);
+    }
+
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *value, label)
+    });
+    response
+}
+
 /// 自绘侧边栏导航项：固定文字绘制起点，避免悬停/激活时文字位移抖动，并补齐无障碍按钮语义。
 fn sidebar_item(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
     let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), egui::Sense::click());
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), egui::Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let painter = ui.painter();
 
     let bg = if selected {
-        Some(theme::NAV_ACTIVE)
+        Some(theme::nav_active())
     } else if response.hovered() {
-        Some(theme::NAV_HOVER)
+        Some(theme::nav_hover())
     } else {
         None
     };
@@ -1994,14 +2081,14 @@ fn sidebar_item(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Respons
             egui::pos2(rect.left() + 4.0, rect.center().y - 8.0),
             Vec2::new(3.0, 16.0),
         );
-        painter.rect_filled(bar, CornerRadius::same(2), theme::ACCENT);
+        painter.rect_filled(bar, CornerRadius::same(2), theme::accent());
     }
 
     let font_id = egui::FontId::proportional(13.5);
     let text_color = if selected {
-        theme::TEXT_PRIMARY
+        theme::text_primary()
     } else {
-        Color32::from_rgb(0x4A, 0x46, 0x3E)
+        theme::nav_inactive_text()
     };
     painter.text(
         egui::pos2(rect.left() + 14.0, rect.center().y),
@@ -2040,27 +2127,29 @@ fn section_card_inner(
     add_contents: impl FnOnce(&mut egui::Ui),
 ) {
     egui::Frame::new()
-        .fill(theme::CARD_BG)
-        .stroke(Stroke::new(1.0, theme::BORDER))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(egui::Margin::symmetric(14, 12))
+        .fill(theme::card_bg())
+        .stroke(Stroke::new(1.0, theme::border()))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(egui::Margin::symmetric(16, 14))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             if let Some(title) = title {
-                let heading = RichText::new(title)
-                    .size(13.5)
-                    .strong()
-                    .color(theme::TEXT_PRIMARY);
-                if let Some(tip) = tip {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        ui.label(heading);
+                ui.horizontal(|ui| {
+                    let (bar_rect, _) =
+                        ui.allocate_exact_size(Vec2::new(3.0, 14.0), egui::Sense::hover());
+                    ui.painter()
+                        .rect_filled(bar_rect, CornerRadius::same(2), theme::accent());
+                    ui.label(
+                        RichText::new(title)
+                            .size(13.5)
+                            .strong()
+                            .color(theme::text_primary()),
+                    );
+                    if let Some(tip) = tip {
                         info_icon(ui, tip);
-                    });
-                } else {
-                    ui.label(heading);
-                }
-                ui.add_space(4.0);
+                    }
+                });
+                ui.add_space(6.0);
             }
             add_contents(ui);
         });
@@ -2070,9 +2159,9 @@ fn section_card_inner(
 fn info_icon(ui: &mut egui::Ui, tip: &str) {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(15.0), egui::Sense::hover());
     let color = if response.hovered() {
-        theme::ACCENT
+        theme::accent()
     } else {
-        theme::TEXT_MUTED
+        theme::text_muted()
     };
     let ppp = ui.ctx().pixels_per_point();
     let snap = |v: f32| ((v * ppp).floor() + 0.5) / ppp;
@@ -2105,7 +2194,7 @@ fn label_with_info(ui: &mut egui::Ui, label: &str, tip: &str) {
 fn checkbox_with_info(ui: &mut egui::Ui, checked: &mut bool, label: &str, tip: &str) -> bool {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        let changed = ui.checkbox(checked, label).changed();
+        let changed = toggle_switch(ui, checked, label).changed();
         info_icon(ui, tip);
         changed
     })
@@ -2115,15 +2204,17 @@ fn checkbox_with_info(ui: &mut egui::Ui, checked: &mut bool, label: &str, tip: &
 pub(crate) fn primary_button(ui: &mut egui::Ui, text: &str) -> bool {
     ui.scope(|ui| {
         let visuals = &mut ui.style_mut().visuals;
-        visuals.widgets.inactive.weak_bg_fill = theme::PRIMARY_BTN_BG;
-        visuals.widgets.inactive.bg_fill = theme::PRIMARY_BTN_BG;
-        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, theme::ACCENT);
-        visuals.widgets.hovered.weak_bg_fill = theme::PRIMARY_BTN_HOVER;
-        visuals.widgets.hovered.bg_fill = theme::PRIMARY_BTN_HOVER;
-        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, theme::ACCENT_DEEP);
-        ui.add(egui::Button::new(
-            RichText::new(text).strong().color(theme::TEXT_PRIMARY),
-        ))
+        visuals.widgets.inactive.weak_bg_fill = theme::primary_btn_bg();
+        visuals.widgets.inactive.bg_fill = theme::primary_btn_bg();
+        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, theme::accent());
+        visuals.widgets.hovered.weak_bg_fill = theme::primary_btn_hover();
+        visuals.widgets.hovered.bg_fill = theme::primary_btn_hover();
+        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, theme::accent_deep());
+        ui.add(
+            egui::Button::new(RichText::new(text).strong().color(theme::primary_btn_fg()))
+                .corner_radius(CornerRadius::same(8)),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
     })
     .inner
@@ -2132,7 +2223,7 @@ pub(crate) fn primary_button(ui: &mut egui::Ui, text: &str) -> bool {
 fn text_input(text: &mut String, width: f32) -> egui::TextEdit<'_> {
     egui::TextEdit::singleline(text)
         .desired_width(width)
-        .margin(egui::Margin::symmetric(8, 4))
+        .margin(egui::Margin::symmetric(10, 5))
         .vertical_align(egui::Align::Center)
         .min_size(Vec2::new(width, theme::CONTROL_HEIGHT))
 }
@@ -2161,8 +2252,9 @@ fn local_dll_combo(ui: &mut egui::Ui, dlls: &[String], id: Id) -> Option<String>
 fn banner_box(ui: &mut egui::Ui, bg: Color32, fg: Color32, text: &str) {
     egui::Frame::new()
         .fill(bg)
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(egui::Margin::symmetric(10, 6))
+        .stroke(Stroke::new(1.0, theme::banner_border(fg, bg)))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(egui::Margin::symmetric(12, 8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(RichText::new(text).color(fg).size(12.5));
@@ -2202,7 +2294,7 @@ fn timer_row(ui: &mut egui::Ui, label: &str, value: &mut Option<i8>) -> bool {
     ui.label(label);
     let mut enabled = value.is_some();
     ui.horizontal(|ui| {
-        if ui.checkbox(&mut enabled, "启用").changed() {
+        if toggle_switch(ui, &mut enabled, "启用").changed() {
             *value = enabled.then_some(60);
             changed = true;
         }
