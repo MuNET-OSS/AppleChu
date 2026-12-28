@@ -23,6 +23,7 @@ standalone = [
     "dep:serde",
     "dep:serde_json",
     "dep:sha2",
+    "dep:wgpu",
     "dep:windows-sys",
     "egui/default_fonts",
 ]
@@ -34,9 +35,7 @@ eframe = { version = "0.36.2", default-features = false, features = [
     "accesskit",
     "default_fonts",
     "links",
-    "wgpu",
-    "wayland",
-    "x11",
+    "wgpu_no_default_features",
 ], optional = true }
 egui = { version = "0.36.2", default-features = false }
 # 只开 xdg-portal（Linux 后端），不要开 common-controls-v6，避免无清单环境启动报错
@@ -45,7 +44,19 @@ self-replace-safe = { git = "https://github.com/MuNET-OSS/self-replace-safe", op
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
 sha2 = { workspace = true, optional = true }
+wgpu = { version = "30", default-features = false, features = [
+    "std",
+    "parking_lot",
+    "wgsl",
+], optional = true }
 windows-sys = { workspace = true, optional = true }
+
+[target.'cfg(windows)'.dependencies]
+wgpu = { version = "30", default-features = false, features = ["dx12"], optional = true }
+
+[target.'cfg(not(windows))'.dependencies]
+eframe = { version = "0.36.2", default-features = false, features = ["wayland", "x11"], optional = true }
+wgpu = { version = "30", default-features = false, features = ["vulkan", "gles"], optional = true }
 
 [build-dependencies]
 embed-resource = "3"
