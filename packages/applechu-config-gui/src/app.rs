@@ -150,7 +150,7 @@ impl EditorState {
         let mut editor = ConfigEditor::from_loaded(loaded, env);
         editor.set_aime_card(aime_card);
 
-        Self {
+        let mut state = Self {
             dir,
             editor,
             dll_report,
@@ -165,7 +165,21 @@ impl EditorState {
             allow_close: false,
             show_version_page: false,
             was_focused: true,
-        }
+        };
+        state.refresh_fullscreen_optimizations();
+        state
+    }
+
+    fn chusan_exe_path(&self) -> Option<PathBuf> {
+        let exe = self.dir.join("chusanApp.exe");
+        exe.is_file().then_some(exe)
+    }
+
+    fn refresh_fullscreen_optimizations(&mut self) {
+        let disabled = self
+            .chusan_exe_path()
+            .is_some_and(|exe| platform::is_fullscreen_optimizations_disabled(&exe));
+        self.editor.set_disable_fullscreen_optimizations(disabled);
     }
 
     fn apply_post_update_dlls(&mut self, embedded: EmbeddedDlls) {
@@ -340,6 +354,28 @@ impl EditorState {
         match action {
             EditorAction::RefreshComPorts => {
                 self.editor.environment_mut().com_ports = platform::enumerate_com_ports();
+            }
+            EditorAction::SetDisableFullscreenOptimizations(disabled) => {
+                let Some(exe) = self.chusan_exe_path() else {
+                    self.refresh_fullscreen_optimizations();
+                    self.set_status("未找到 chusanApp.exe", true);
+                    return;
+                };
+                match platform::set_fullscreen_optimizations_disabled(&exe, disabled) {
+                    Ok(actual) => {
+                        self.editor.set_disable_fullscreen_optimizations(actual);
+                        let msg = if actual {
+                            "已禁用 chusanApp.exe 全屏优化"
+                        } else {
+                            "已恢复 chusanApp.exe 全屏优化"
+                        };
+                        self.set_status(msg, false);
+                    }
+                    Err(err) => {
+                        self.refresh_fullscreen_optimizations();
+                        self.set_status(err, true);
+                    }
+                }
             }
             EditorAction::PickFile(kind) => {
                 let (title, filter_name, exts, target): (&str, &str, &[&str], DropTarget) =
@@ -1048,6 +1084,7 @@ impl EditorState {
         if focused && !self.was_focused {
             self.editor.refresh_option_dir();
             self.editor.refresh_io_dll_issues();
+            self.refresh_fullscreen_optimizations();
         }
         self.was_focused = focused;
         self.drop_rects.clear();
@@ -1062,6 +1099,7 @@ impl EditorState {
             show_file_browse: true,
             show_com_refresh: true,
             show_drop_hints: true,
+            show_fullscreen_optimizations: cfg!(windows) && self.chusan_exe_path().is_some(),
         };
 
         let mut open_version_page = false;

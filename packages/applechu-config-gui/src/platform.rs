@@ -240,6 +240,17 @@ mod fallback {
     }
 
     pub fn harden_dll_search_path() {}
+
+    pub fn is_fullscreen_optimizations_disabled(_exe_path: &Path) -> bool {
+        false
+    }
+
+    pub fn set_fullscreen_optimizations_disabled(
+        _exe_path: &Path,
+        _disabled: bool,
+    ) -> Result<bool, String> {
+        Err("仅在 Windows 上支持禁用全屏优化".to_owned())
+    }
 }
 
 #[cfg(windows)]
@@ -250,17 +261,21 @@ mod windows_impl {
     use std::os::windows::ffi::OsStrExt;
     use std::ptr;
 
-    use windows_sys::Win32::Foundation::{FreeLibrary, BOOL, LPARAM, RECT, TRUE};
+    use windows_sys::Win32::Foundation::{
+        FreeLibrary, BOOL, ERROR_FILE_NOT_FOUND, LPARAM, RECT, TRUE,
+    };
     use windows_sys::Win32::Graphics::Gdi::{
         EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
     };
+    use windows_sys::Win32::Storage::FileSystem::GetFullPathNameW;
     use windows_sys::Win32::System::LibraryLoader::{
         GetProcAddress, LoadLibraryExW, SetDefaultDllDirectories, SetDllDirectoryW,
         LOAD_LIBRARY_SEARCH_SYSTEM32,
     };
     use windows_sys::Win32::System::Registry::{
-        RegCloseKey, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE,
-        KEY_READ, REG_SZ,
+        RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegEnumValueW, RegOpenKeyExW,
+        RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ,
+        KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ,
     };
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -792,6 +807,227 @@ mod windows_impl {
                     LoadLibraryExW(wide.as_ptr(), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
             }
         }
+    }
+
+    fn full_windows_path(path: &Path) -> Result<String, String> {
+        let input: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut buf = vec![0u16; 260];
+        loop {
+            // SAFETY: input 以 NUL 结尾，buf 长度与传入值一致
+            let len = unsafe {
+                GetFullPathNameW(
+                    input.as_ptr(),
+                    buf.len() as u32,
+                    buf.as_mut_ptr(),
+                    ptr::null_mut(),
+                )
+            };
+            if len == 0 {
+                return Err(format!(
+                    "获取完整路径失败：{}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            if (len as usize) < buf.len() {
+                let text = String::from_utf16_lossy(&buf[..len as usize]);
+                // Explorer 兼容性注册表值名不使用 \\?\ 扩展前缀
+                let normalized = if let Some(rest) = text.strip_prefix(r"\\?\") {
+                    if rest.starts_with(r"UNC\") {
+                        text
+                    } else {
+                        rest.to_owned()
+                    }
+                } else {
+                    text
+                };
+                return Ok(normalized);
+            }
+            buf.resize(len as usize + 1, 0);
+        }
+    }
+
+    fn find_layers_value(hkey: HKEY, full_path: &str) -> Option<(String, Option<String>)> {
+        let target_lower = full_path.to_lowercase();
+        let mut index = 0u32;
+        let mut name_buf = vec![0u16; 512];
+        let mut data_buf = vec![0u8; 512];
+        loop {
+            let mut name_len = name_buf.len() as u32;
+            let mut data_len = data_buf.len() as u32;
+            let mut value_type = 0u32;
+            // SAFETY: 所有缓冲区及长度指针在调用期间有效
+            let ret = unsafe {
+                RegEnumValueW(
+                    hkey,
+                    index,
+                    name_buf.as_mut_ptr(),
+                    &mut name_len,
+                    ptr::null_mut(),
+                    &mut value_type,
+                    data_buf.as_mut_ptr(),
+                    &mut data_len,
+                )
+            };
+            if ret == ERROR_MORE_DATA {
+                if data_len as usize > data_buf.len() {
+                    data_buf.resize(data_len as usize, 0);
+                } else {
+                    name_buf.resize(name_buf.len().saturating_mul(2), 0);
+                }
+                continue;
+            }
+            if ret != 0 {
+                return None;
+            }
+            index += 1;
+            let name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+            if name.to_lowercase() == target_lower {
+                let value = if value_type == REG_SZ && data_len >= 2 {
+                    Some(utf16_bytes_to_string(&data_buf[..data_len as usize]))
+                } else {
+                    None
+                };
+                return Some((name, value));
+            }
+        }
+    }
+
+    fn write_reg_sz(hkey: HKEY, name: &str, value: &str) -> Result<(), String> {
+        let name_w: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+        let value_w: Vec<u16> = value.encode_utf16().chain(Some(0)).collect();
+        let bytes_len = (value_w.len() * std::mem::size_of::<u16>()) as u32;
+        // SAFETY: name_w 与 value_w 均以 NUL 结尾且字节长度精确对应 value_w
+        let rc = unsafe {
+            RegSetValueExW(
+                hkey,
+                name_w.as_ptr(),
+                0,
+                REG_SZ,
+                value_w.as_ptr().cast(),
+                bytes_len,
+            )
+        };
+        if rc != 0 {
+            Err(format!("写入注册表失败（错误码 {rc}）"))
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn is_fullscreen_optimizations_disabled(exe_path: &Path) -> bool {
+        use applechu_config_gui::app_compat::{
+            contains_flag, DISABLE_FULLSCREEN_OPTIMIZATIONS, LAYERS_KEY_PATH,
+        };
+
+        let Ok(full_path) = full_windows_path(exe_path) else {
+            return false;
+        };
+        let subkey: Vec<u16> = LAYERS_KEY_PATH.encode_utf16().chain(Some(0)).collect();
+        let mut hkey: HKEY = ptr::null_mut();
+        // SAFETY: subkey 以 NUL 结尾且 hkey 为栈上输出指针
+        let status =
+            unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut hkey) };
+        if status != 0 || hkey.is_null() {
+            return false;
+        }
+        let found = find_layers_value(hkey, &full_path);
+        // SAFETY: hkey 由 RegOpenKeyExW 成功打开
+        unsafe { RegCloseKey(hkey) };
+        found
+            .and_then(|(_, raw)| raw)
+            .is_some_and(|raw| contains_flag(Some(&raw), DISABLE_FULLSCREEN_OPTIMIZATIONS))
+    }
+
+    pub fn set_fullscreen_optimizations_disabled(
+        exe_path: &Path,
+        disabled: bool,
+    ) -> Result<bool, String> {
+        use applechu_config_gui::app_compat::{
+            add_flag_to_value, contains_flag, remove_flag_from_value,
+            DISABLE_FULLSCREEN_OPTIMIZATIONS, LAYERS_KEY_PATH,
+        };
+
+        let full_path = full_windows_path(exe_path)?;
+        let subkey: Vec<u16> = LAYERS_KEY_PATH.encode_utf16().chain(Some(0)).collect();
+        let mut hkey: HKEY = ptr::null_mut();
+
+        if disabled {
+            // SAFETY: subkey 以 NUL 结尾且 hkey 为栈上输出指针
+            let status = unsafe {
+                RegCreateKeyExW(
+                    HKEY_CURRENT_USER,
+                    subkey.as_ptr(),
+                    0,
+                    ptr::null_mut(),
+                    REG_OPTION_NON_VOLATILE,
+                    KEY_READ | KEY_WRITE,
+                    ptr::null(),
+                    &mut hkey,
+                    ptr::null_mut(),
+                )
+            };
+            if status != 0 || hkey.is_null() {
+                return Err(format!("打开兼容性注册表失败（错误码 {status}）"));
+            }
+            let existing = find_layers_value(hkey, &full_path);
+            let (value_name, raw) = match existing {
+                Some((name, raw)) => (name, raw),
+                None => (full_path, None),
+            };
+            let result = if contains_flag(raw.as_deref(), DISABLE_FULLSCREEN_OPTIMIZATIONS) {
+                Ok(())
+            } else {
+                let next = add_flag_to_value(raw.as_deref(), DISABLE_FULLSCREEN_OPTIMIZATIONS);
+                write_reg_sz(hkey, &value_name, &next)
+            };
+            // SAFETY: hkey 由 RegCreateKeyExW 成功打开
+            unsafe { RegCloseKey(hkey) };
+            result?;
+        } else {
+            // SAFETY: subkey 以 NUL 结尾且 hkey 为栈上输出指针
+            let status = unsafe {
+                RegOpenKeyExW(
+                    HKEY_CURRENT_USER,
+                    subkey.as_ptr(),
+                    0,
+                    KEY_READ | KEY_WRITE,
+                    &mut hkey,
+                )
+            };
+            if status == ERROR_FILE_NOT_FOUND {
+                return Ok(false);
+            }
+            if status != 0 || hkey.is_null() {
+                return Err(format!("打开兼容性注册表失败（错误码 {status}）"));
+            }
+            let result = if let Some((value_name, raw)) = find_layers_value(hkey, &full_path) {
+                if contains_flag(raw.as_deref(), DISABLE_FULLSCREEN_OPTIMIZATIONS) {
+                    match remove_flag_from_value(raw.as_deref(), DISABLE_FULLSCREEN_OPTIMIZATIONS) {
+                        None => {
+                            let name_w: Vec<u16> =
+                                value_name.encode_utf16().chain(Some(0)).collect();
+                            // SAFETY: name_w 以 NUL 结尾且 hkey 可写
+                            let rc = unsafe { RegDeleteValueW(hkey, name_w.as_ptr()) };
+                            if rc != 0 && rc != ERROR_FILE_NOT_FOUND {
+                                Err(format!("删除注册表值失败（错误码 {rc}）"))
+                            } else {
+                                Ok(())
+                            }
+                        }
+                        Some(next) => write_reg_sz(hkey, &value_name, &next),
+                    }
+                } else {
+                    Ok(())
+                }
+            } else {
+                Ok(())
+            };
+            // SAFETY: hkey 由 RegOpenKeyExW 成功打开
+            unsafe { RegCloseKey(hkey) };
+            result?;
+        }
+
+        Ok(is_fullscreen_optimizations_disabled(exe_path))
     }
 }
 

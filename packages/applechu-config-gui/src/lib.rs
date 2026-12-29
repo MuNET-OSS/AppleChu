@@ -1,5 +1,6 @@
 //! 可嵌入的 AppleChu v2 配置编辑器纯 `egui` 库。
 
+pub mod app_compat;
 mod editor;
 mod keys;
 mod model;

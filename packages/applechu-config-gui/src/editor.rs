@@ -53,6 +53,7 @@ pub enum FilePickKind {
 pub enum EditorAction {
     PickFile(FilePickKind),
     RefreshComPorts,
+    SetDisableFullscreenOptimizations(bool),
 }
 
 /// 控制 `ConfigEditor::show_with_options` 的显示选项。
@@ -70,6 +71,8 @@ pub struct EditorShowOptions {
     pub show_com_refresh: bool,
     /// 是否显示“可拖入文件到此区域快速切换”的提示文案。
     pub show_drop_hints: bool,
+    /// 是否在显示页显示“禁用全屏优化”注册表开关（仅 Windows 且存在游戏主程序时由宿主启用）。
+    pub show_fullscreen_optimizations: bool,
 }
 
 impl Default for EditorShowOptions {
@@ -81,6 +84,7 @@ impl Default for EditorShowOptions {
             show_file_browse: false,
             show_com_refresh: false,
             show_drop_hints: false,
+            show_fullscreen_optimizations: false,
         }
     }
 }
@@ -125,6 +129,7 @@ pub struct ConfigEditor {
     check_option_dir: bool,
     option_dir_resolution: Option<OptionDirResolution>,
     io_dll_issues: Vec<IoDllIssue>,
+    disable_fullscreen_optimizations: bool,
     key_inputs: [String; 7],
 }
 
@@ -239,6 +244,7 @@ impl ConfigEditor {
             check_option_dir,
             option_dir_resolution,
             io_dll_issues,
+            disable_fullscreen_optimizations: false,
             key_inputs,
         }
     }
@@ -319,6 +325,14 @@ impl ConfigEditor {
     pub fn set_aime_card(&mut self, card: String) {
         self.aime_card = card;
         self.aime_card_dirty = false;
+    }
+
+    pub fn disable_fullscreen_optimizations(&self) -> bool {
+        self.disable_fullscreen_optimizations
+    }
+
+    pub fn set_disable_fullscreen_optimizations(&mut self, disabled: bool) {
+        self.disable_fullscreen_optimizations = disabled;
     }
 
     /// 写入用户编辑后的虚拟卡号并标记为未保存。
@@ -761,7 +775,7 @@ impl ConfigEditor {
                             Page::Server => self.draw_server(ui, scope_id),
                             Page::Cabinet => self.draw_cabinet(ui, scope_id),
                             Page::Input => self.draw_input(ui, scope_id, options, output),
-                            Page::Display => self.draw_display(ui, scope_id),
+                            Page::Display => self.draw_display(ui, scope_id, options, output),
                             Page::Audio => self.draw_audio(ui),
                             Page::Gameplay => self.draw_gameplay(ui, scope_id, output),
                             Page::Unlocker => self.draw_unlocker(ui, scope_id),
@@ -1378,7 +1392,13 @@ impl ConfigEditor {
         ui.end_row();
     }
 
-    fn draw_display(&mut self, ui: &mut egui::Ui, scope_id: Id) -> bool {
+    fn draw_display(
+        &mut self,
+        ui: &mut egui::Ui,
+        scope_id: Id,
+        options: &EditorShowOptions,
+        output: &mut EditorOutput,
+    ) -> bool {
         let mut changed = false;
         let d = &mut self.loaded.config.display;
         section_card(ui, None, |ui| {
@@ -1437,6 +1457,14 @@ impl ConfigEditor {
                 "原生 2K / 4K 渲染",
                 "按目标显示器支持的最高 16:9 分辨率原生渲染；1080p 屏幕保持原分辨率。窗口模式下建议同时开启高 DPI 适配",
             );
+            if options.show_fullscreen_optimizations {
+                let mut disabled = self.disable_fullscreen_optimizations;
+                if checkbox_with_info(ui, &mut disabled, "禁用全屏优化", "可能能降低延迟")
+                {
+                    self.disable_fullscreen_optimizations = disabled;
+                    output.action = Some(EditorAction::SetDisableFullscreenOptimizations(disabled));
+                }
+            }
         });
         changed
     }
