@@ -213,6 +213,7 @@ pub struct AdvancedConfig {
     pub bypass_appuser: bool,
     pub skip_dns_lan_dwell: bool,
     pub skip_version_check: bool,
+    pub font_fallback: bool,
     pub vfs: bool,
     pub pcbid: bool,
     pub amvideo: bool,
@@ -255,6 +256,7 @@ impl Default for AdvancedConfig {
             bypass_appuser: true,
             skip_dns_lan_dwell: true,
             skip_version_check: true,
+            font_fallback: true,
             vfs: true,
             pcbid: true,
             amvideo: true,
@@ -971,6 +973,7 @@ pub(crate) fn parse_v2(
             p.bool("BypassAppUser", &mut cfg.advanced.bypass_appuser);
             p.bool("SkipDnsLanDwell", &mut cfg.advanced.skip_dns_lan_dwell);
             p.bool("SkipVersionCheck", &mut cfg.advanced.skip_version_check);
+            p.bool("FontFallback", &mut cfg.advanced.font_fallback);
             p.bool("Vfs", &mut cfg.advanced.vfs);
             p.bool("Pcbid", &mut cfg.advanced.pcbid);
             p.bool("AmVideo", &mut cfg.advanced.amvideo);

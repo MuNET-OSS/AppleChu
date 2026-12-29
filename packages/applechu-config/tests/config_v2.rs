@@ -666,6 +666,29 @@ fn skip_version_check_defaults_true_and_roundtrips() {
 }
 
 #[test]
+fn font_fallback_defaults_true_and_roundtrips() {
+    let default_cfg = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n",
+    )
+    .unwrap();
+    assert!(default_cfg.advanced.font_fallback);
+
+    let disabled_cfg = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n[Advanced]\nFontFallback = false\n",
+    )
+    .unwrap();
+    assert!(disabled_cfg.is_valid());
+    assert!(!disabled_cfg.advanced.font_fallback);
+    let rendered = disabled_cfg.to_toml();
+    assert!(rendered.contains("FontFallback = false"));
+    let reparsed = LoadedConfig::parse(".", &rendered).unwrap();
+    assert!(reparsed.is_valid());
+    assert!(!reparsed.advanced.font_fallback);
+}
+
+#[test]
 fn option_dir_distinguishes_unspecified_empty_and_explicit() {
     // 缺省/注释 -> None，渲染为注释行
     let omitted = LoadedConfig::parse(
