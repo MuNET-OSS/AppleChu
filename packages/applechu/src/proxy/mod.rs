@@ -21,7 +21,9 @@ use windows_sys::Win32::System::Memory::{
 };
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
-pub(crate) use d3d9::{set_d3d9ex_mode, set_windowed_mode};
+pub(crate) use d3d9::{
+    raw_get_viewport, set_d3d9ex_mode, set_framed_mode, set_native_high_res_mode, set_windowed_mode,
+};
 
 const DLL_PROCESS_ATTACH: u32 = 1;
 const DLL_PROCESS_DETACH: u32 = 0;

@@ -14,6 +14,9 @@ pub(super) unsafe extern "system" fn hooked_present(
     frame_lock_wait();
     run_present_callbacks(this);
 
+    let mut scaled_src = high_res::D3dWinRect::default();
+    let source_rect = high_res::scale_rect_if_active(source_rect, &mut scaled_src);
+
     if D3D9EX_ACTIVE.load(Ordering::SeqCst) {
         return present_ex(
             this,
@@ -151,6 +154,7 @@ unsafe fn reset_ex_with_saved_params(device: *mut c_void) -> i32 {
     let reset_ex: ResetExFn = std::mem::transmute(reset_ex_addr);
     let hr = reset_ex(device, &mut params, mode_ptr);
     if hr == D3D_OK {
+        high_res::on_device_reset();
         run_reset_callbacks(device, 1);
         log_info("D3D9Ex: ResetEx succeeded");
     } else {
@@ -193,8 +197,18 @@ pub(super) unsafe extern "system" fn hooked_reset(
 ) -> i32 {
     if !presentation_parameters.is_null() {
         PRESENTATION_PARAMETERS.store(presentation_parameters as usize, Ordering::SeqCst);
+        let params_mut = &mut *(presentation_parameters as *mut D3dPresentParameters);
+        if WINDOWED_MODE.load(Ordering::SeqCst) {
+            params_mut.force_windowed();
+        }
+        if high_res::is_active() {
+            high_res::scale_target_size(
+                &mut params_mut.back_buffer_width,
+                &mut params_mut.back_buffer_height,
+            );
+        }
         if D3D9EX_ACTIVE.load(Ordering::SeqCst) {
-            let params = *(presentation_parameters as *const D3dPresentParameters);
+            let params = *params_mut;
             if let Ok(mut guard) = SAVED_PRESENT_PARAMS.lock() {
                 *guard = Some(params);
             }
@@ -235,6 +249,7 @@ pub(super) unsafe extern "system" fn hooked_reset(
             let reset_ex: ResetExFn = std::mem::transmute(reset_ex_addr);
             let result = reset_ex(this, params_ptr, mode_ptr);
             if result == D3D_OK {
+                high_res::on_device_reset();
                 run_reset_callbacks(this, 1);
             }
             return result;
@@ -248,6 +263,7 @@ pub(super) unsafe extern "system" fn hooked_reset(
     let original: ResetFn = std::mem::transmute(addr);
     let result = original(this, presentation_parameters);
     if result == D3D_OK {
+        high_res::on_device_reset();
         run_reset_callbacks(this, 1);
     }
     result
@@ -276,6 +292,7 @@ unsafe fn recover_device(device: *mut c_void) {
                 run_reset_callbacks(device, 0);
                 let reset: ResetFn = std::mem::transmute(reset_addr);
                 if reset(device, params) == D3D_OK {
+                    high_res::on_device_reset();
                     run_reset_callbacks(device, 1);
                     log_info("D3D9 device recovered");
                 } else {

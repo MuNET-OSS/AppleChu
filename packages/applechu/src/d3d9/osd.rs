@@ -152,6 +152,7 @@ struct TextTexture {
 struct CachedTextTexture {
     device: usize,
     text: String,
+    font_height: i32,
     texture: TextTexture,
 }
 
@@ -214,16 +215,32 @@ pub unsafe fn render(device: *mut c_void) {
         return;
     }
 
+    let scale = if viewport.height > 1080 {
+        viewport.height as f32 / 1080.0
+    } else {
+        1.0
+    };
+    let font_height = (18.0 * scale).round().max(18.0) as i32;
+    let fps_width = FPS_WIDTH * scale;
+    let fps_height = FPS_HEIGHT * scale;
+    let fps_margin = FPS_MARGIN * scale;
+    let autoplay_width = AUTOPLAY_WIDTH * scale;
+    let autoplay_height = AUTOPLAY_HEIGHT * scale;
+    let autoplay_margin = AUTOPLAY_MARGIN * scale;
+    let save_width = SAVE_WIDTH * scale;
+    let save_height = SAVE_HEIGHT * scale;
+    let save_gap = SAVE_GAP * scale;
+
     let mut labels = Vec::with_capacity(3);
 
     if FPS_VISIBLE.load(Ordering::Relaxed) {
         let fps_x10 = FPS_X10.load(Ordering::Relaxed);
         labels.push(Label {
             text: format!("{}.{} FPS", fps_x10 / 10, fps_x10 % 10),
-            x: FPS_MARGIN,
-            y: FPS_MARGIN,
-            width: FPS_WIDTH,
-            height: FPS_HEIGHT,
+            x: fps_margin,
+            y: fps_margin,
+            width: fps_width,
+            height: fps_height,
             color: TEXT_COLOR,
         });
     }
@@ -235,27 +252,27 @@ pub unsafe fn render(device: *mut c_void) {
     } else {
         None
     };
-    let mut right_y = AUTOPLAY_MARGIN;
+    let mut right_y = autoplay_margin;
     if let Some(text) = autoplay_text {
         labels.push(Label {
             text: text.to_owned(),
-            x: viewport.width as f32 - AUTOPLAY_MARGIN - AUTOPLAY_WIDTH,
+            x: viewport.width as f32 - autoplay_margin - autoplay_width,
             y: right_y,
-            width: AUTOPLAY_WIDTH,
-            height: AUTOPLAY_HEIGHT,
+            width: autoplay_width,
+            height: autoplay_height,
             color: TEXT_COLOR,
         });
-        right_y += AUTOPLAY_HEIGHT + SAVE_GAP;
+        right_y += autoplay_height + save_gap;
     }
 
     let (save_status, save_updated_ms) = unpack_save_state(SAVE_STATE.load(Ordering::Acquire));
     if let Some(text) = resolve_save_label(save_status, save_updated_ms, GetTickCount64()) {
         labels.push(Label {
             text: text.to_owned(),
-            x: viewport.width as f32 - AUTOPLAY_MARGIN - SAVE_WIDTH,
+            x: viewport.width as f32 - autoplay_margin - save_width,
             y: right_y,
-            width: SAVE_WIDTH,
-            height: SAVE_HEIGHT,
+            width: save_width,
+            height: save_height,
             color: TEXT_COLOR,
         });
     }
@@ -271,7 +288,7 @@ pub unsafe fn render(device: *mut c_void) {
         return;
     };
     for label in labels {
-        let Some((text_width, text_height)) = measure_text(&label.text) else {
+        let Some((text_width, text_height)) = measure_text(&label.text, font_height) else {
             continue;
         };
         push_rect(
@@ -288,6 +305,7 @@ pub unsafe fn render(device: *mut c_void) {
             &label.text,
             text_width as u32,
             text_height as u32,
+            font_height,
         ) else {
             continue;
         };
@@ -381,14 +399,14 @@ fn texture_vertex(x: f32, y: f32, color: u32, u: f32, v: f32) -> TextureVertex {
     }
 }
 
-fn measure_text(text: &str) -> Option<(i32, i32)> {
+fn measure_text(text: &str, font_height: i32) -> Option<(i32, i32)> {
     unsafe {
         let hdc = CreateCompatibleDC(0);
         if hdc == 0 {
             return None;
         }
         let font = CreateFontA(
-            18,
+            font_height,
             0,
             0,
             0,
@@ -420,6 +438,7 @@ unsafe fn cached_text_texture(
     text: &str,
     width: u32,
     height: u32,
+    font_height: i32,
 ) -> Option<*const TextTexture> {
     let device_key = device as usize;
     if cache
@@ -431,17 +450,21 @@ unsafe fn cached_text_texture(
         }
         cache.clear();
     }
-    if let Some(index) = cache.iter().position(|entry| entry.text == text) {
+    if let Some(index) = cache
+        .iter()
+        .position(|entry| entry.text == text && entry.font_height == font_height)
+    {
         return Some(&cache[index].texture as *const TextTexture);
     }
 
     let width = width.max(1);
     let height = height.max(1);
-    let bitmap = render_text_bitmap(text, width, height)?;
+    let bitmap = render_text_bitmap(text, width, height, font_height)?;
     let texture = create_texture_from_bitmap(device, width, height, &bitmap)?;
     cache.push(CachedTextTexture {
         device: device_key,
         text: text.to_owned(),
+        font_height,
         texture,
     });
     cache
@@ -449,7 +472,12 @@ unsafe fn cached_text_texture(
         .map(|entry| &entry.texture as *const TextTexture)
 }
 
-unsafe fn render_text_bitmap(text: &str, width: u32, height: u32) -> Option<Vec<u8>> {
+unsafe fn render_text_bitmap(
+    text: &str,
+    width: u32,
+    height: u32,
+    font_height: i32,
+) -> Option<Vec<u8>> {
     let hdc = CreateCompatibleDC(0);
     if hdc == 0 {
         return None;
@@ -480,7 +508,7 @@ unsafe fn render_text_bitmap(text: &str, width: u32, height: u32) -> Option<Vec<
 
     let old_bitmap = SelectObject(hdc, bitmap);
     let font = CreateFontA(
-        18,
+        font_height,
         0,
         0,
         0,
@@ -598,9 +626,16 @@ unsafe fn end_scene(device: *mut c_void) -> i32 {
 }
 
 unsafe fn get_viewport(device: *mut c_void, viewport: *mut Viewport) -> i32 {
-    let func: unsafe extern "system" fn(*mut c_void, *mut Viewport) -> i32 =
-        std::mem::transmute(vtable_entry(device, 48));
-    func(device, viewport)
+    #[cfg(target_arch = "x86")]
+    {
+        crate::proxy::raw_get_viewport(device, viewport as *mut _ as *mut _)
+    }
+    #[cfg(not(target_arch = "x86"))]
+    {
+        let func: unsafe extern "system" fn(*mut c_void, *mut Viewport) -> i32 =
+            std::mem::transmute(vtable_entry(device, 48));
+        func(device, viewport)
+    }
 }
 
 unsafe fn set_render_state(device: *mut c_void, state: u32, value: u32) -> i32 {

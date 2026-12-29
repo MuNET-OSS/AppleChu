@@ -1431,6 +1431,12 @@ impl ConfigEditor {
                 "启用 D3D9Ex（实验性）",
                 "使用 D3D9Ex 渲染，可防止切屏或锁屏时游戏闪退",
             );
+            changed |= checkbox_with_info(
+                ui,
+                &mut d.native_high_res,
+                "原生 2K / 4K 渲染",
+                "按目标显示器支持的最高 16:9 分辨率原生渲染；1080p 屏幕保持原分辨率。窗口模式下建议同时开启高 DPI 适配",
+            );
         });
         changed
     }
@@ -1883,6 +1889,10 @@ impl ConfigEditor {
         );
         exp.set("Display.D3D9Ex", cfg.display.d3d9ex != def.display.d3d9ex);
         exp.set(
+            "Display.NativeHighRes",
+            cfg.display.native_high_res != def.display.native_high_res,
+        );
+        exp.set(
             "Display.ForceSharedAudio",
             cfg.display.force_shared_audio != def.display.force_shared_audio,
         );
@@ -2304,21 +2314,25 @@ mod tests {
         assert!(editor.is_valid());
 
         editor.loaded_mut().config.display.show_fps = true;
+        editor.loaded_mut().config.display.native_high_res = true;
         editor.loaded_mut().config.advanced.hide_amdaemon_window = true;
         editor.mark_changed();
         assert!(editor.is_dirty());
 
         let saved = editor.to_toml();
         assert!(saved.contains("ShowFps = true"));
+        assert!(saved.contains("NativeHighRes = true"));
         assert!(saved.contains("HideAmdaemonWindow = true"));
 
         editor.mark_saved();
         assert!(!editor.is_dirty());
 
         editor.loaded_mut().config.display.show_fps = false;
+        editor.loaded_mut().config.display.native_high_res = false;
         editor.mark_changed();
         let saved2 = editor.to_toml();
         assert!(saved2.contains("#ShowFps = false"));
+        assert!(saved2.contains("#NativeHighRes = false"));
     }
 
     #[test]

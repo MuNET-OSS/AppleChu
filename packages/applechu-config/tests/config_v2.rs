@@ -322,16 +322,20 @@ fn example_and_full_templates_roundtrip_cleanly() {
     assert!(!full.contains("SkipStartup"));
     assert!(example.contains("D3D9Ex = false"));
     assert!(full.contains("D3D9Ex = false"));
+    assert!(example.contains("NativeHighRes = false"));
+    assert!(full.contains("NativeHighRes = false"));
 
     let parsed_example = LoadedConfig::parse(".", &example).unwrap();
     assert!(parsed_example.is_valid());
     assert!(parsed_example.diagnostics().is_empty());
     assert!(!parsed_example.display.d3d9ex);
+    assert!(!parsed_example.display.native_high_res);
 
     let parsed_full = LoadedConfig::parse(".", &full).unwrap();
     assert!(parsed_full.is_valid());
     assert!(parsed_full.diagnostics().is_empty());
     assert!(!parsed_full.display.d3d9ex);
+    assert!(!parsed_full.display.native_high_res);
 }
 
 #[test]
@@ -343,6 +347,17 @@ fn d3d9ex_display_option_parses_and_roundtrips() {
     assert!(cfg.diagnostics().is_empty());
     assert!(cfg.display.d3d9ex);
     assert!(cfg.to_toml().contains("D3D9Ex = true"));
+}
+
+#[test]
+fn native_high_res_display_option_parses_and_roundtrips() {
+    let raw =
+        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n[Display]\nNativeHighRes = true\n";
+    let cfg = LoadedConfig::parse(".", raw).unwrap();
+    assert!(cfg.is_valid());
+    assert!(cfg.diagnostics().is_empty());
+    assert!(cfg.display.native_high_res);
+    assert!(cfg.to_toml().contains("NativeHighRes = true"));
 }
 
 #[test]

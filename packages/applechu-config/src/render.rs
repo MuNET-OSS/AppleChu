@@ -178,6 +178,12 @@ fn render(cfg: &Config, mode: Mode<'_>) -> String {
     );
     w.bool(
         "Display",
+        "NativeHighRes",
+        cfg.display.native_high_res,
+        "原生 2K/4K 渲染（跟随显示器 16:9 分辨率）",
+    );
+    w.bool(
+        "Display",
         "ForceSharedAudio",
         cfg.display.force_shared_audio,
         "强制共享音频（系统采样率须为 48000Hz，可能增加延迟）",

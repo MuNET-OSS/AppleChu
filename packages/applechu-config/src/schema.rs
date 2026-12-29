@@ -124,6 +124,7 @@ pub struct DisplayConfig {
     pub show_fps: bool,
     pub dpi_aware: bool,
     pub d3d9ex: bool,
+    pub native_high_res: bool,
     pub force_shared_audio: bool,
     pub force_2ch_audio: bool,
 }
@@ -137,6 +138,7 @@ impl Default for DisplayConfig {
             show_fps: false,
             dpi_aware: false,
             d3d9ex: false,
+            native_high_res: false,
             force_shared_audio: false,
             force_2ch_audio: true,
         }
@@ -836,6 +838,7 @@ pub(crate) fn parse_v2(
         p.bool("ShowFps", &mut cfg.display.show_fps);
         p.bool("DpiAware", &mut cfg.display.dpi_aware);
         p.bool("D3D9Ex", &mut cfg.display.d3d9ex);
+        p.bool("NativeHighRes", &mut cfg.display.native_high_res);
         p.bool("ForceSharedAudio", &mut cfg.display.force_shared_audio);
         p.bool("Force2chAudio", &mut cfg.display.force_2ch_audio);
         p.finish();

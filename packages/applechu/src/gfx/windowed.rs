@@ -2,7 +2,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 #[cfg(target_arch = "x86")]
-use crate::proxy::{set_d3d9ex_mode, set_windowed_mode};
+use crate::proxy::{set_d3d9ex_mode, set_framed_mode, set_native_high_res_mode, set_windowed_mode};
 use crate::util::api::Api;
 use crate::util::iat_hook::hook_iat_all_modules;
 use applechu_config::DisplayConfig;
@@ -54,7 +54,9 @@ pub fn init(api: &Api, config: &DisplayConfig) {
     #[cfg(target_arch = "x86")]
     {
         set_windowed_mode(config.windowed);
+        set_framed_mode(config.framed);
         set_d3d9ex_mode(config.d3d9ex);
+        set_native_high_res_mode(config.native_high_res);
     }
     if !config.windowed {
         return;

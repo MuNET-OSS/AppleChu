@@ -10,7 +10,7 @@ use std::sync::{Mutex, OnceLock};
 
 use super::hooks::hook_slot_helper;
 use super::iat_hook::vtable_slot;
-use super::{log_info, log_warn, D3D_OK};
+use super::{log_info, log_warn, CreateTextureFn, D3dSurfaceDesc, D3D_OK};
 
 const D3DPOOL_DEFAULT: u32 = 0;
 const D3DPOOL_MANAGED: u32 = 1;
@@ -25,7 +25,6 @@ const E_POINTER: i32 = 0x8000_4003u32 as i32;
 const D3DERR_INVALIDCALL: i32 = 0x8876_086Cu32 as i32;
 
 const DEVICE_EVICT_MANAGED_RESOURCES_INDEX: usize = 5;
-const DEVICE_CREATE_TEXTURE_INDEX: usize = 23;
 const DEVICE_CREATE_VOLUME_TEXTURE_INDEX: usize = 24;
 const DEVICE_CREATE_CUBE_TEXTURE_INDEX: usize = 25;
 const DEVICE_CREATE_VERTEX_BUFFER_INDEX: usize = 26;
@@ -33,10 +32,7 @@ const DEVICE_CREATE_INDEX_BUFFER_INDEX: usize = 27;
 const DEVICE_UPDATE_SURFACE_INDEX: usize = 30;
 const DEVICE_UPDATE_TEXTURE_INDEX: usize = 31;
 const DEVICE_GET_RENDER_TARGET_DATA_INDEX: usize = 32;
-const DEVICE_STRETCH_RECT_INDEX: usize = 34;
-const DEVICE_COLOR_FILL_INDEX: usize = 35;
 const DEVICE_CREATE_OFFSCREEN_PLAIN_SURFACE_INDEX: usize = 36;
-const DEVICE_SET_RENDER_TARGET_INDEX: usize = 37;
 const DEVICE_SET_DEPTH_STENCIL_SURFACE_INDEX: usize = 39;
 const DEVICE_GET_TEXTURE_INDEX: usize = 64;
 const DEVICE_SET_TEXTURE_INDEX: usize = 65;
@@ -98,31 +94,7 @@ const IID_IDIRECT3D_SURFACE9: Guid = Guid::from_u128(
     [0x99, 0xB3, 0xA2, 0x79, 0x6A, 0xF8, 0xB8, 0x9B],
 );
 
-#[repr(C)]
-#[derive(Clone, Copy, Default, Debug)]
-struct D3dSurfaceDesc {
-    format: u32,
-    resource_type: u32,
-    usage: u32,
-    pool: u32,
-    multi_sample_type: u32,
-    multi_sample_quality: u32,
-    width: u32,
-    height: u32,
-}
-
 type EvictManagedResourcesFn = unsafe extern "system" fn(*mut c_void) -> i32;
-type CreateTextureFn = unsafe extern "system" fn(
-    *mut c_void,
-    u32,
-    u32,
-    u32,
-    u32,
-    u32,
-    u32,
-    *mut *mut c_void,
-    *mut usize,
-) -> i32;
 type CreateVolumeTextureFn = unsafe extern "system" fn(
     *mut c_void,
     u32,
@@ -161,22 +133,11 @@ type UpdateSurfaceFn = unsafe extern "system" fn(
 type UpdateTextureFn = unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c_void) -> i32;
 type GetRenderTargetDataFn =
     unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c_void) -> i32;
-type StretchRectFn = unsafe extern "system" fn(
-    *mut c_void,
-    *mut c_void,
-    *const c_void,
-    *mut c_void,
-    *const c_void,
-    u32,
-) -> i32;
-type ColorFillFn = unsafe extern "system" fn(*mut c_void, *mut c_void, *const c_void, u32) -> i32;
-type SetRenderTargetFn = unsafe extern "system" fn(*mut c_void, u32, *mut c_void) -> i32;
 type SetDepthStencilSurfaceFn = unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32;
 type GetTextureFn = unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> i32;
 type SetTextureFn = unsafe extern "system" fn(*mut c_void, u32, *mut c_void) -> i32;
 
 static ORIGINAL_EVICT_MANAGED_RESOURCES: AtomicUsize = AtomicUsize::new(0);
-static ORIGINAL_CREATE_TEXTURE: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_CREATE_VOLUME_TEXTURE: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_CREATE_CUBE_TEXTURE: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_CREATE_VERTEX_BUFFER: AtomicUsize = AtomicUsize::new(0);
@@ -184,10 +145,7 @@ static ORIGINAL_CREATE_INDEX_BUFFER: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_UPDATE_SURFACE: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_UPDATE_TEXTURE: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_GET_RENDER_TARGET_DATA: AtomicUsize = AtomicUsize::new(0);
-static ORIGINAL_STRETCH_RECT: AtomicUsize = AtomicUsize::new(0);
-static ORIGINAL_COLOR_FILL: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_CREATE_OFFSCREEN_PLAIN_SURFACE: AtomicUsize = AtomicUsize::new(0);
-static ORIGINAL_SET_RENDER_TARGET: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_SET_DEPTH_STENCIL_SURFACE: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_GET_TEXTURE: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_SET_TEXTURE: AtomicUsize = AtomicUsize::new(0);
@@ -301,14 +259,6 @@ pub(super) unsafe fn install_device_hooks(device: *mut c_void, installed: &mut V
     );
     hook_slot_helper(
         device,
-        DEVICE_CREATE_TEXTURE_INDEX,
-        fptr!(hooked_create_texture),
-        &ORIGINAL_CREATE_TEXTURE,
-        "CreateTexture",
-        installed,
-    );
-    hook_slot_helper(
-        device,
         DEVICE_CREATE_VOLUME_TEXTURE_INDEX,
         fptr!(hooked_create_volume_texture),
         &ORIGINAL_CREATE_VOLUME_TEXTURE,
@@ -365,34 +315,10 @@ pub(super) unsafe fn install_device_hooks(device: *mut c_void, installed: &mut V
     );
     hook_slot_helper(
         device,
-        DEVICE_STRETCH_RECT_INDEX,
-        fptr!(hooked_stretch_rect),
-        &ORIGINAL_STRETCH_RECT,
-        "StretchRect",
-        installed,
-    );
-    hook_slot_helper(
-        device,
-        DEVICE_COLOR_FILL_INDEX,
-        fptr!(hooked_color_fill),
-        &ORIGINAL_COLOR_FILL,
-        "ColorFill",
-        installed,
-    );
-    hook_slot_helper(
-        device,
         DEVICE_CREATE_OFFSCREEN_PLAIN_SURFACE_INDEX,
         fptr!(hooked_create_offscreen_plain_surface),
         &ORIGINAL_CREATE_OFFSCREEN_PLAIN_SURFACE,
         "CreateOffscreenPlainSurface",
-        installed,
-    );
-    hook_slot_helper(
-        device,
-        DEVICE_SET_RENDER_TARGET_INDEX,
-        fptr!(hooked_set_render_target),
-        &ORIGINAL_SET_RENDER_TARGET,
-        "SetRenderTarget",
         installed,
     );
     hook_slot_helper(
@@ -686,7 +612,8 @@ unsafe extern "system" fn hooked_evict_managed_resources(_this: *mut c_void) -> 
     D3D_OK
 }
 
-unsafe extern "system" fn hooked_create_texture(
+pub(super) unsafe fn handle_create_texture(
+    original: CreateTextureFn,
     this: *mut c_void,
     width: u32,
     height: u32,
@@ -697,11 +624,6 @@ unsafe extern "system" fn hooked_create_texture(
     texture: *mut *mut c_void,
     shared_handle: *mut usize,
 ) -> i32 {
-    let addr = ORIGINAL_CREATE_TEXTURE.load(Ordering::SeqCst);
-    if addr == 0 {
-        return D3DERR_INVALIDCALL;
-    }
-    let original: CreateTextureFn = std::mem::transmute(addr);
     if pool != D3DPOOL_MANAGED || texture.is_null() {
         return original(
             this,
@@ -1167,51 +1089,18 @@ unsafe extern "system" fn hooked_get_render_target_data(
     hr
 }
 
-unsafe extern "system" fn hooked_stretch_rect(
-    this: *mut c_void,
+pub(super) unsafe fn unwrap_stretch_rect_surfaces(
     source_surface: *mut c_void,
-    source_rect: *const c_void,
     dest_surface: *mut c_void,
-    dest_rect: *const c_void,
-    filter: u32,
-) -> i32 {
-    let addr = ORIGINAL_STRETCH_RECT.load(Ordering::SeqCst);
-    if addr == 0 {
-        return D3DERR_INVALIDCALL;
-    }
-    let original: StretchRectFn = std::mem::transmute(addr);
-    let src = unwrap_gpu_surface(source_surface, true);
-    let dst = unwrap_gpu_surface(dest_surface, false);
-    original(this, src, source_rect, dst, dest_rect, filter)
+) -> (*mut c_void, *mut c_void) {
+    (
+        unwrap_gpu_surface(source_surface, true),
+        unwrap_gpu_surface(dest_surface, false),
+    )
 }
 
-unsafe extern "system" fn hooked_color_fill(
-    this: *mut c_void,
-    surface: *mut c_void,
-    rect: *const c_void,
-    color: u32,
-) -> i32 {
-    let addr = ORIGINAL_COLOR_FILL.load(Ordering::SeqCst);
-    if addr == 0 {
-        return D3DERR_INVALIDCALL;
-    }
-    let original: ColorFillFn = std::mem::transmute(addr);
-    let dst = unwrap_gpu_surface(surface, false);
-    original(this, dst, rect, color)
-}
-
-unsafe extern "system" fn hooked_set_render_target(
-    this: *mut c_void,
-    render_target_index: u32,
-    render_target: *mut c_void,
-) -> i32 {
-    let addr = ORIGINAL_SET_RENDER_TARGET.load(Ordering::SeqCst);
-    if addr == 0 {
-        return D3DERR_INVALIDCALL;
-    }
-    let original: SetRenderTargetFn = std::mem::transmute(addr);
-    let rt = unwrap_gpu_surface(render_target, false);
-    original(this, render_target_index, rt)
+pub(super) unsafe fn unwrap_gpu_surface_for_write(surface: *mut c_void) -> *mut c_void {
+    unwrap_gpu_surface(surface, false)
 }
 
 unsafe extern "system" fn hooked_set_depth_stencil_surface(

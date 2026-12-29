@@ -141,42 +141,17 @@ unsafe fn query_adapter_refresh_rate(d3d: *mut c_void, adapter: u32) -> u32 {
     }
 }
 
-unsafe extern "system" fn hooked_create_device(
+unsafe fn create_device_attempt(
     this: *mut c_void,
-    _adapter: u32,
+    orig_create_device: usize,
+    adapter: u32,
     device_type: u32,
     focus_window: usize,
     behavior_flags: u32,
     presentation_parameters: *mut D3dPresentParameters,
     returned_device_interface: *mut *mut c_void,
 ) -> i32 {
-    let addr = ORIGINAL_CREATE_DEVICE.load(Ordering::SeqCst);
-    if addr == 0 {
-        return -1;
-    }
-    if WINDOWED_MODE.load(Ordering::SeqCst) {
-        // SAFETY: [类别 8：FFI 边界] Direct3D 保证非空参数在调用期间指向可写且正确对齐的展示参数。
-        if let Some(parameters) = unsafe { presentation_parameters.as_mut() } {
-            parameters.force_windowed();
-        }
-    }
-    // 显示适配器始终使用配置值，不沿用游戏传入值
-    let get_adapter_count: GetAdapterCountFn =
-        std::mem::transmute(*(*(this as *const *const usize)).add(D3D9_GET_ADAPTER_COUNT_INDEX));
-    let adapter_count = get_adapter_count(this);
-    let configured_adapter = crate::gfx::monitor::preferred_adapter().max(0) as u32;
-    let adapter = crate::gfx::monitor::select_adapter(adapter_count);
-    SELECTED_ADAPTER.store(adapter, Ordering::SeqCst);
-    if configured_adapter == adapter {
-        log_info(&format!("D3D9 is using display adapter {adapter}"));
-    } else {
-        log_warn(&format!(
-            "gfx: requested adapter {configured_adapter}, but adapter count is {adapter_count}; using adapter 0"
-        ));
-    }
-    let behavior_flags = sanitize_behavior_flags(behavior_flags);
-
-    let result = if D3D9EX_ACTIVE.load(Ordering::SeqCst) {
+    if D3D9EX_ACTIVE.load(Ordering::SeqCst) {
         let mut mode_ex = if let Some(params) = unsafe { presentation_parameters.as_ref() } {
             if let Ok(mut guard) = SAVED_PRESENT_PARAMS.lock() {
                 *guard = Some(*params);
@@ -242,37 +217,132 @@ unsafe extern "system" fn hooked_create_device(
         };
 
         if hr >= 0 {
-            hr
+            return hr;
+        }
+    }
+
+    let original: CreateDeviceFn = std::mem::transmute(orig_create_device);
+    original(
+        this,
+        adapter,
+        device_type,
+        focus_window,
+        behavior_flags,
+        presentation_parameters,
+        returned_device_interface,
+    )
+}
+
+unsafe extern "system" fn hooked_create_device(
+    this: *mut c_void,
+    _adapter: u32,
+    device_type: u32,
+    focus_window: usize,
+    behavior_flags: u32,
+    presentation_parameters: *mut D3dPresentParameters,
+    returned_device_interface: *mut *mut c_void,
+) -> i32 {
+    let addr = ORIGINAL_CREATE_DEVICE.load(Ordering::SeqCst);
+    if addr == 0 {
+        return -1;
+    }
+    if WINDOWED_MODE.load(Ordering::SeqCst) {
+        // SAFETY: [类别 8：FFI 边界] Direct3D 保证非空参数在调用期间指向可写且正确对齐的展示参数。
+        if let Some(parameters) = unsafe { presentation_parameters.as_mut() } {
+            parameters.force_windowed();
+        }
+    }
+    // 显示适配器始终使用配置值，不沿用游戏传入值
+    let adapter = if !this.is_null() {
+        let get_adapter_count: GetAdapterCountFn = std::mem::transmute(
+            *(*(this as *const *const usize)).add(D3D9_GET_ADAPTER_COUNT_INDEX),
+        );
+        let adapter_count = get_adapter_count(this);
+        let configured_adapter = crate::gfx::monitor::preferred_adapter().max(0) as u32;
+        let selected = crate::gfx::monitor::select_adapter(adapter_count);
+        SELECTED_ADAPTER.store(selected, Ordering::SeqCst);
+        if configured_adapter == selected {
+            log_info(&format!("D3D9 is using display adapter {selected}"));
         } else {
-            let original: CreateDeviceFn = std::mem::transmute(addr);
-            original(
+            log_warn(&format!(
+                "gfx: requested adapter {configured_adapter}, but adapter count is {adapter_count}; using adapter 0"
+            ));
+        }
+        selected
+    } else {
+        SELECTED_ADAPTER.store(0, Ordering::SeqCst);
+        0
+    };
+    let behavior_flags = sanitize_behavior_flags(behavior_flags);
+
+    let mut orig_size = None;
+    if let Some(params) = unsafe { presentation_parameters.as_mut() } {
+        if let Some((target_w, target_h)) =
+            high_res::resolve_target_for_device(this, adapter, params)
+        {
+            orig_size = Some((params.back_buffer_width, params.back_buffer_height));
+            params.back_buffer_width = target_w;
+            params.back_buffer_height = target_h;
+            high_res::activate(target_w, target_h);
+            log_info(&format!(
+                "NativeHighRes: rendering at {target_w}x{target_h} (windowed={})",
+                params.windowed
+            ));
+        } else {
+            high_res::deactivate();
+        }
+    } else {
+        high_res::deactivate();
+    }
+
+    let mut result = create_device_attempt(
+        this,
+        addr,
+        adapter,
+        device_type,
+        focus_window,
+        behavior_flags,
+        presentation_parameters,
+        returned_device_interface,
+    );
+
+    if result < 0 {
+        if let Some((orig_w, orig_h)) = orig_size {
+            log_warn(&format!(
+                "NativeHighRes: device creation failed (hr=0x{:08X}); falling back to {orig_w}x{orig_h}",
+                result as u32
+            ));
+            high_res::deactivate();
+            if let Some(params) = unsafe { presentation_parameters.as_mut() } {
+                params.back_buffer_width = orig_w;
+                params.back_buffer_height = orig_h;
+            }
+            result = create_device_attempt(
                 this,
+                addr,
                 adapter,
                 device_type,
                 focus_window,
                 behavior_flags,
                 presentation_parameters,
                 returned_device_interface,
-            )
+            );
         }
-    } else {
-        let original: CreateDeviceFn = std::mem::transmute(addr);
-        original(
-            this,
-            adapter,
-            device_type,
-            focus_window,
-            behavior_flags,
-            presentation_parameters,
-            returned_device_interface,
-        )
-    };
+    }
 
     if result >= 0 && !returned_device_interface.is_null() {
         let device = *returned_device_interface;
         if !device.is_null() {
+            let target_hwnd = unsafe { presentation_parameters.as_ref() }
+                .map(|p| p.device_window)
+                .filter(|&h| h != 0)
+                .unwrap_or(focus_window);
             GAME_HWND.store(focus_window, Ordering::SeqCst);
             hook_device(device, presentation_parameters);
+            if high_res::is_active() {
+                high_res::on_device_reset();
+                high_res::fit_borderless_window(this, adapter, target_hwnd);
+            }
         }
     }
     result
@@ -292,7 +362,9 @@ unsafe fn hook_device(device: *mut c_void, presentation_parameters: *mut D3dPres
     );
 
     let mut installed = Vec::new();
-    if D3D9EX_ACTIVE.load(Ordering::SeqCst) {
+    let d3d9ex_active = D3D9EX_ACTIVE.load(Ordering::SeqCst);
+    let high_res_active = high_res::is_active();
+    if d3d9ex_active {
         remember_slot(device, DEVICE_PRESENT_EX_INDEX, &ORIGINAL_PRESENT_EX);
         remember_slot(
             device,
@@ -301,6 +373,45 @@ unsafe fn hook_device(device: *mut c_void, presentation_parameters: *mut D3dPres
         );
         remember_slot(device, DEVICE_RESET_EX_INDEX, &ORIGINAL_RESET_EX);
         managed::install_device_hooks(device, &mut installed);
+    }
+
+    if d3d9ex_active || high_res_active {
+        hook_slot(
+            device,
+            DEVICE_CREATE_TEXTURE_INDEX,
+            shared_create_texture as *const () as usize,
+            &ORIGINAL_CREATE_TEXTURE,
+            "CreateTexture",
+            &mut installed,
+        );
+        hook_slot(
+            device,
+            DEVICE_STRETCH_RECT_INDEX,
+            shared_stretch_rect as *const () as usize,
+            &ORIGINAL_STRETCH_RECT,
+            "StretchRect",
+            &mut installed,
+        );
+        hook_slot(
+            device,
+            DEVICE_COLOR_FILL_INDEX,
+            shared_color_fill as *const () as usize,
+            &ORIGINAL_COLOR_FILL,
+            "ColorFill",
+            &mut installed,
+        );
+        hook_slot(
+            device,
+            DEVICE_SET_RENDER_TARGET_INDEX,
+            shared_set_render_target as *const () as usize,
+            &ORIGINAL_SET_RENDER_TARGET,
+            "SetRenderTarget",
+            &mut installed,
+        );
+    }
+
+    if high_res_active {
+        high_res::install_device_hooks(device, &mut installed);
     }
 
     hook_slot(
@@ -334,6 +445,133 @@ unsafe fn hook_device(device: *mut c_void, presentation_parameters: *mut D3dPres
             installed.join(", ")
         ));
     }
+}
+
+unsafe extern "system" fn shared_create_texture(
+    this: *mut c_void,
+    mut width: u32,
+    mut height: u32,
+    levels: u32,
+    usage: u32,
+    format: u32,
+    pool: u32,
+    texture: *mut *mut c_void,
+    shared_handle: *mut usize,
+) -> i32 {
+    let addr = ORIGINAL_CREATE_TEXTURE.load(Ordering::SeqCst);
+    if addr == 0 {
+        return -1;
+    }
+    if high_res::is_active()
+        && (usage & (high_res::D3DUSAGE_RENDERTARGET | high_res::D3DUSAGE_DEPTHSTENCIL)) != 0
+    {
+        high_res::scale_target_size(&mut width, &mut height);
+    }
+    let original: CreateTextureFn = std::mem::transmute(addr);
+    if D3D9EX_ACTIVE.load(Ordering::SeqCst) {
+        managed::handle_create_texture(
+            original,
+            this,
+            width,
+            height,
+            levels,
+            usage,
+            format,
+            pool,
+            texture,
+            shared_handle,
+        )
+    } else {
+        original(
+            this,
+            width,
+            height,
+            levels,
+            usage,
+            format,
+            pool,
+            texture,
+            shared_handle,
+        )
+    }
+}
+
+unsafe extern "system" fn shared_stretch_rect(
+    this: *mut c_void,
+    source_surface: *mut c_void,
+    source_rect: *const c_void,
+    dest_surface: *mut c_void,
+    dest_rect: *const c_void,
+    filter: u32,
+) -> i32 {
+    let addr = ORIGINAL_STRETCH_RECT.load(Ordering::SeqCst);
+    if addr == 0 {
+        return -1;
+    }
+    let (src, dst) = if D3D9EX_ACTIVE.load(Ordering::SeqCst) {
+        managed::unwrap_stretch_rect_surfaces(source_surface, dest_surface)
+    } else {
+        (source_surface, dest_surface)
+    };
+    let mut scaled_src = high_res::D3dWinRect::default();
+    let mut scaled_dst = high_res::D3dWinRect::default();
+    let (src_rect, dst_rect) = if high_res::is_active() {
+        (
+            high_res::maybe_scale_surface_rect(src, source_rect, &mut scaled_src),
+            high_res::maybe_scale_surface_rect(dst, dest_rect, &mut scaled_dst),
+        )
+    } else {
+        (source_rect, dest_rect)
+    };
+    let original: StretchRectFn = std::mem::transmute(addr);
+    original(this, src, src_rect, dst, dst_rect, filter)
+}
+
+unsafe extern "system" fn shared_color_fill(
+    this: *mut c_void,
+    surface: *mut c_void,
+    rect: *const c_void,
+    color: u32,
+) -> i32 {
+    let addr = ORIGINAL_COLOR_FILL.load(Ordering::SeqCst);
+    if addr == 0 {
+        return -1;
+    }
+    let dst = if D3D9EX_ACTIVE.load(Ordering::SeqCst) {
+        managed::unwrap_gpu_surface_for_write(surface)
+    } else {
+        surface
+    };
+    let mut scaled_rect = high_res::D3dWinRect::default();
+    let rect = if high_res::is_active() {
+        high_res::maybe_scale_surface_rect(dst, rect, &mut scaled_rect)
+    } else {
+        rect
+    };
+    let original: ColorFillFn = std::mem::transmute(addr);
+    original(this, dst, rect, color)
+}
+
+unsafe extern "system" fn shared_set_render_target(
+    this: *mut c_void,
+    render_target_index: u32,
+    render_target: *mut c_void,
+) -> i32 {
+    let addr = ORIGINAL_SET_RENDER_TARGET.load(Ordering::SeqCst);
+    if addr == 0 {
+        return -1;
+    }
+    let rt = if D3D9EX_ACTIVE.load(Ordering::SeqCst) {
+        managed::unwrap_gpu_surface_for_write(render_target)
+    } else {
+        render_target
+    };
+    let original: SetRenderTargetFn = std::mem::transmute(addr);
+    let hr = original(this, render_target_index, rt);
+    if render_target_index == 0 && hr >= 0 && high_res::is_active() {
+        high_res::on_set_render_target0(rt);
+    }
+    hr
 }
 
 unsafe fn remember_slot(device: *mut c_void, index: usize, original: &AtomicUsize) {

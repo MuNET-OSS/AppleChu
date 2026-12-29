@@ -19,7 +19,7 @@ pub(crate) struct D3dPresentParameters {
     multi_sample_type: u32,
     multi_sample_quality: u32,
     pub(crate) swap_effect: u32,
-    device_window: usize,
+    pub(crate) device_window: usize,
     pub(crate) windowed: i32,
     enable_auto_depth_stencil: i32,
     auto_depth_stencil_format: u32,

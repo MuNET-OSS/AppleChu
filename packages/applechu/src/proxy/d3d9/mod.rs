@@ -1,8 +1,10 @@
+mod high_res;
 mod hooks;
 mod iat_hook;
 mod managed;
 mod runtime;
 
+pub use high_res::raw_get_viewport;
 pub use hooks::install_early;
 pub use runtime::{
     api_get_d3d9_device, api_get_game_hwnd, api_register_present_callback,
@@ -31,6 +33,10 @@ const D3D9EX_CREATE_DEVICE_EX_INDEX: usize = 20;
 const DEVICE_TEST_COOPERATIVE_LEVEL_INDEX: usize = 3;
 const DEVICE_RESET_INDEX: usize = 16;
 const DEVICE_PRESENT_INDEX: usize = 17;
+const DEVICE_CREATE_TEXTURE_INDEX: usize = 23;
+const DEVICE_STRETCH_RECT_INDEX: usize = 34;
+const DEVICE_COLOR_FILL_INDEX: usize = 35;
+const DEVICE_SET_RENDER_TARGET_INDEX: usize = 37;
 const DEVICE_END_SCENE_INDEX: usize = 42;
 const DEVICE_PRESENT_EX_INDEX: usize = 121;
 const DEVICE_CHECK_DEVICE_STATE_INDEX: usize = 128;
@@ -71,6 +77,19 @@ pub(super) struct D3dDisplayModeEx {
     pub(super) scan_line_ordering: u32,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug)]
+pub(super) struct D3dSurfaceDesc {
+    pub(super) format: u32,
+    pub(super) resource_type: u32,
+    pub(super) usage: u32,
+    pub(super) pool: u32,
+    pub(super) multi_sample_type: u32,
+    pub(super) multi_sample_quality: u32,
+    pub(super) width: u32,
+    pub(super) height: u32,
+}
+
 type Direct3DCreate9Fn = unsafe extern "system" fn(u32) -> *mut c_void;
 type Direct3DCreate9ExFn = unsafe extern "system" fn(u32, *mut *mut c_void) -> i32;
 type GetAdapterCountFn = unsafe extern "system" fn(*mut c_void) -> u32;
@@ -95,6 +114,28 @@ type CreateDeviceExFn = unsafe extern "system" fn(
     *mut D3dDisplayModeEx,
     *mut *mut c_void,
 ) -> i32;
+pub(super) type CreateTextureFn = unsafe extern "system" fn(
+    *mut c_void,
+    u32,
+    u32,
+    u32,
+    u32,
+    u32,
+    u32,
+    *mut *mut c_void,
+    *mut usize,
+) -> i32;
+pub(super) type StretchRectFn = unsafe extern "system" fn(
+    *mut c_void,
+    *mut c_void,
+    *const c_void,
+    *mut c_void,
+    *const c_void,
+    u32,
+) -> i32;
+pub(super) type ColorFillFn =
+    unsafe extern "system" fn(*mut c_void, *mut c_void, *const c_void, u32) -> i32;
+pub(super) type SetRenderTargetFn = unsafe extern "system" fn(*mut c_void, u32, *mut c_void) -> i32;
 type PresentFn = unsafe extern "system" fn(
     *mut c_void,
     *const c_void,
@@ -122,6 +163,7 @@ static ORIGINAL_DIRECT3D_CREATE9: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_CREATE_DEVICE: AtomicUsize = AtomicUsize::new(0);
 static DEVICE_HOOKED: AtomicBool = AtomicBool::new(false);
 static WINDOWED_MODE: AtomicBool = AtomicBool::new(false);
+static FRAMED_MODE: AtomicBool = AtomicBool::new(true);
 static D3D9EX_ENABLED: AtomicBool = AtomicBool::new(false);
 static D3D9EX_ACTIVE: AtomicBool = AtomicBool::new(false);
 static SELECTED_ADAPTER: AtomicU32 = AtomicU32::new(0);
@@ -133,6 +175,10 @@ static ORIGINAL_RESET_EX: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_CHECK_DEVICE_STATE: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_END_SCENE: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_TEST_COOPERATIVE_LEVEL: AtomicUsize = AtomicUsize::new(0);
+static ORIGINAL_CREATE_TEXTURE: AtomicUsize = AtomicUsize::new(0);
+static ORIGINAL_STRETCH_RECT: AtomicUsize = AtomicUsize::new(0);
+static ORIGINAL_COLOR_FILL: AtomicUsize = AtomicUsize::new(0);
+static ORIGINAL_SET_RENDER_TARGET: AtomicUsize = AtomicUsize::new(0);
 
 static DEVICE_PTR: AtomicUsize = AtomicUsize::new(0);
 static GAME_HWND: AtomicUsize = AtomicUsize::new(0);
@@ -170,8 +216,16 @@ pub(crate) fn set_windowed_mode(enabled: bool) {
     WINDOWED_MODE.store(enabled, Ordering::SeqCst);
 }
 
+pub(crate) fn set_framed_mode(enabled: bool) {
+    FRAMED_MODE.store(enabled, Ordering::SeqCst);
+}
+
 pub(crate) fn set_d3d9ex_mode(enabled: bool) {
     D3D9EX_ENABLED.store(enabled, Ordering::SeqCst);
+}
+
+pub(crate) fn set_native_high_res_mode(enabled: bool) {
+    high_res::set_enabled(enabled);
 }
 
 #[link(name = "kernel32")]
