@@ -327,7 +327,7 @@ fn render(cfg: &Config, mode: Mode<'_>) -> String {
         "Advanced",
         "FontFallback",
         cfg.advanced.font_fallback,
-        "仅在原版字库缺少对应中文字符时动态补字，不替换原有字体",
+        "在原版字库缺少对应中文字符时动态补字",
     );
     w.comment("平台兼容模拟（默认开启；真机/segaboot 环境按需关闭）");
     w.bool("Advanced", "Vfs", cfg.advanced.vfs, "");

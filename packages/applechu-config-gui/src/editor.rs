@@ -1743,7 +1743,7 @@ impl ConfigEditor {
                 ui,
                 &mut a.font_fallback,
                 "中文字形补全",
-                "仅在原版字库缺少对应中文字符时动态补字，不替换原有日文字体，与 chusan_utf8.dll 兼容",
+                "在原版字库缺少对应中文字符时动态补字",
             );
         });
         section_card(ui, None, |ui| {
