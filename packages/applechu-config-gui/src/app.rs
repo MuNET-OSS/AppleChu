@@ -2295,20 +2295,26 @@ port=COM5
         let first = std::fs::read_to_string(bin.join("segatools.ini")).unwrap();
         assert!(!first.contains("[dns]"));
         assert!(!first.contains("[keychip]"));
-        assert!(first.contains("test=0x70"));
-        assert!(first.contains("service=0x71"));
+        assert!(first.contains("test=0x00"));
+        assert!(first.contains("service=0x00"));
+        assert!(first.contains("coin=0x00"));
         assert!(first.contains("[nico]\nport=COM5\n"));
 
-        // 修改 TestKey / ServiceKey 后再次保存，segatools.ini 应同步更新并保留 [nico]
+        // 修改 TestKey / ServiceKey 后再次保存，AppleChu.toml 写入新键，segatools.ini 保持置零并保留 [nico]
         state.editor.loaded_mut().config.cabinet.test_key = applechu_config::VirtualKey::new(0x74);
         state.editor.loaded_mut().config.cabinet.service_key =
             applechu_config::VirtualKey::new(0x75);
         state.editor.mark_changed();
         state.save().unwrap();
 
+        let saved_toml = std::fs::read_to_string(bin.join("AppleChu.toml")).unwrap();
+        assert!(saved_toml.contains("TestKey = \"F5\""));
+        assert!(saved_toml.contains("ServiceKey = \"F6\""));
+
         let updated = std::fs::read_to_string(bin.join("segatools.ini")).unwrap();
-        assert!(updated.contains("test=0x74"));
-        assert!(updated.contains("service=0x75"));
+        assert!(updated.contains("test=0x00"));
+        assert!(updated.contains("service=0x00"));
+        assert!(updated.contains("coin=0x00"));
         assert!(updated.contains("ir=0xAA"));
         assert!(updated.contains("[nico]\nport=COM5\n"));
 

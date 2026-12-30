@@ -1326,17 +1326,41 @@ impl ConfigEditor {
         output.drop_rects.extend(drop_rects);
 
         section_card(ui, Some("按键绑定"), |ui| {
-            egui::Grid::new(scope_id.with("cabinet_keys_grid"))
-                .num_columns(3)
-                .spacing([12.0, 8.0])
-                .show(ui, |ui| {
-                    self.key_row(ui, "测试键", KeySlot::Test, false, None, output);
-                    self.key_row(ui, "服务键", KeySlot::Service, false, None, output);
-                    self.key_row(ui, "投币键", KeySlot::Coin, false, None, output);
-                });
+            let notice = self.cabinet_keys_disabled_notice();
+            if let Some(notice) = notice {
+                if matches!(
+                    self.recording_key,
+                    Some(KeySlot::Test | KeySlot::Service | KeySlot::Coin)
+                ) {
+                    self.recording_key = None;
+                }
+                banner_box(ui, BANNER_WARN_BG, BANNER_WARN_TEXT, notice);
+                ui.add_space(6.0);
+            }
+            ui.add_enabled_ui(notice.is_none(), |ui| {
+                egui::Grid::new(scope_id.with("cabinet_keys_grid"))
+                    .num_columns(3)
+                    .spacing([12.0, 8.0])
+                    .show(ui, |ui| {
+                        self.key_row(ui, "测试键", KeySlot::Test, false, None, output);
+                        self.key_row(ui, "服务键", KeySlot::Service, false, None, output);
+                        self.key_row(ui, "投币键", KeySlot::Coin, false, None, output);
+                    });
+            });
         });
 
         changed
+    }
+
+    fn cabinet_keys_disabled_notice(&self) -> Option<&'static str> {
+        if self.loaded.config.effective_io4() {
+            return None;
+        }
+        if self.loaded.config.cabinet.controller == ControllerMode::Native {
+            Some("原装串口模式使用实体 IO4，以下按键绑定不生效")
+        } else {
+            Some("高级设置中已关闭 IO4 仿真，以下按键绑定不生效")
+        }
     }
 
     fn key_row(
@@ -2523,5 +2547,36 @@ mod tests {
         assert!(editor.io_dll_issues().is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cabinet_keys_disabled_notice_follows_io4_and_controller_mode() {
+        let mut editor = ConfigEditor::from_toml(
+            "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n",
+        )
+        .unwrap();
+        assert_eq!(editor.cabinet_keys_disabled_notice(), None);
+
+        editor.loaded_mut().config.cabinet.controller = ControllerMode::Dll("chuniio.dll".into());
+        assert_eq!(editor.cabinet_keys_disabled_notice(), None);
+
+        editor.loaded_mut().config.cabinet.controller = ControllerMode::Split;
+        assert_eq!(editor.cabinet_keys_disabled_notice(), None);
+
+        editor.loaded_mut().config.cabinet.controller = ControllerMode::Native;
+        assert_eq!(
+            editor.cabinet_keys_disabled_notice(),
+            Some("原装串口模式使用实体 IO4，以下按键绑定不生效")
+        );
+
+        editor.loaded_mut().config.advanced.io4 = Some(true);
+        assert_eq!(editor.cabinet_keys_disabled_notice(), None);
+
+        editor.loaded_mut().config.cabinet.controller = ControllerMode::Keyboard;
+        editor.loaded_mut().config.advanced.io4 = Some(false);
+        assert_eq!(
+            editor.cabinet_keys_disabled_notice(),
+            Some("高级设置中已关闭 IO4 仿真，以下按键绑定不生效")
+        );
     }
 }

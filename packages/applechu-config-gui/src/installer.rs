@@ -551,9 +551,15 @@ port=COM9
         assert!(!compat.contains("[dns]"));
         assert!(!compat.contains("[keychip]"));
         assert!(!compat.contains("[chuniio]"));
-        assert!(compat.contains("test=0x73"));
+        assert!(compat.contains("test=0x00"));
+        assert!(compat.contains("service=0x00"));
+        assert!(compat.contains("coin=0x00"));
         assert!(compat.contains("ir=0xAA"));
         assert!(compat.contains("[nico]\nport=COM9\n"));
+
+        // 迁移出的 AppleChu.toml 保留原始 test=0x73 (F4)
+        let migrated_toml = fs::read_to_string(bin.join(CONFIG_FILENAME)).unwrap();
+        assert!(migrated_toml.contains("TestKey = \"F4\""));
 
         let _ = fs::remove_dir_all(&root);
     }

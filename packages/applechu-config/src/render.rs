@@ -142,7 +142,7 @@ fn render(cfg: &Config, mode: Mode<'_>) -> String {
         cfg.cabinet.chuniio64.as_deref(),
         "chuniio_x64.dll",
     );
-    w.comment("常用机台按键（支持 \"F1\"/\"Home\" 等键名，也兼容 0x70 十六进制键码）");
+    w.comment("常用机台按键（键盘模拟与外部 DLL 模式生效；支持 \"F1\"/\"Home\" 等键名，也兼容 0x70 十六进制键码）");
     w.vk("Cabinet", "TestKey", cfg.cabinet.test_key);
     w.vk("Cabinet", "ServiceKey", cfg.cabinet.service_key);
     w.vk("Cabinet", "CoinKey", cfg.cabinet.coin_key);

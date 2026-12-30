@@ -193,12 +193,10 @@ pub fn render_compat_segatools_ini(
 
     if has_controller {
         out.push_str("\n[io3]\n");
-        out.push_str(&format!("test=0x{:02X}\n", config.cabinet.test_key.raw()));
-        out.push_str(&format!(
-            "service=0x{:02X}\n",
-            config.cabinet.service_key.raw()
-        ));
-        out.push_str(&format!("coin=0x{:02X}\n", config.cabinet.coin_key.raw()));
+        // 这三个按键已由 AppleChu 统一叠加处理，置零可防止读取 segatools.ini 的外部 DLL 重复触发投币
+        out.push_str("test=0x00\n");
+        out.push_str("service=0x00\n");
+        out.push_str("coin=0x00\n");
         let ir_raw = if is_nico
             && !explicit.has("Advanced.Keys.Ir")
             && config.advanced.keys.ir == VirtualKey::new(0x20)
@@ -782,9 +780,9 @@ port=52468
         ] {
             assert!(!rendered.contains(forbidden), "不应包含 {forbidden}");
         }
-        assert!(rendered.contains("test=0x74"));
-        assert!(rendered.contains("service=0x75"));
-        assert!(rendered.contains("coin=0x76"));
+        assert!(rendered.contains("test=0x00"));
+        assert!(rendered.contains("service=0x00"));
+        assert!(rendered.contains("coin=0x00"));
         // is_nico 且未显式配置 Ir 时自动保持 0xAA
         assert!(rendered.contains("ir=0xAA"));
         assert!(rendered.contains("customFlag=1"));
