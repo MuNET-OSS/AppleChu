@@ -225,17 +225,34 @@ jobs:
             }
           }
 
-          $notes = @(
+          $commitMessageLines = & git log -1 --format=%B $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) {
+            throw "读取提交信息失败（退出码：$LASTEXITCODE）"
+          }
+          $commitMessage = (@($commitMessageLines) -join "`n").Trim()
+
+          $notesLines = @(
             '自动构建自 `main` 分支最新提交（预发布版本，可能包含未稳定变更）。'
             ''
             ('- 版本：`{0}`' -f $meta.version)
             ('- 提交：`{0}`' -f $env:GITHUB_SHA)
-          ) -join "`n"
+          )
+          if (-not [string]::IsNullOrWhiteSpace($commitMessage)) {
+            $notesLines += @(
+              ''
+              '### 提交信息'
+              ''
+              $commitMessage
+            )
+          }
+          $notes = $notesLines -join "`n"
+          $notesFile = Join-Path ([System.IO.Path]::GetTempPath()) 'nightly-release-notes.md'
+          [System.IO.File]::WriteAllText($notesFile, $notes, [System.Text.UTF8Encoding]::new($false))
 
           & gh release create nightly AppleChu.zip `
             --repo $env:GITHUB_REPOSITORY `
             --title "Nightly ($($meta.version))" `
-            --notes $notes `
+            --notes-file $notesFile `
             --prerelease `
             --latest=false `
             --verify-tag
