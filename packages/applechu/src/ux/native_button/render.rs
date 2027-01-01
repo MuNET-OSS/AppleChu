@@ -9,7 +9,8 @@ use super::srd::{
     ANIM_CHAT_NORMAL_LOOP, ANIM_EFF_ACTION_EFFECT, ANIM_EFF_CHANGE_DEVICE, ANIM_LOOP_ACTIVE,
     ANIM_LOOP_CHANGE_DEVICE, ANIM_LOOP_HIDE, BUTTON_BAR_LABEL_Y, BUTTON_SET_CHAT,
     BUTTON_SET_MUSIC_RESULT_NET_BATTLE, CAST_CHAT_BUBBLE_FIRST, CAST_CHAT_BUBBLE_LAST,
-    CAST_CHAT_TEXT, CAST_EFF_01, CHAT_REF_DEFAULT_X, CHAT_REF_DEFAULT_Y, CHAT_TEXT_DEFAULT_POS,
+    CAST_CHAT_TEXT, CAST_EFF_01, CAST_LOOP_VEC_MIDDLE_00, CAST_LOOP_VEC_MIDDLE_01,
+    CAST_LOOP_VEC_SMALL, CHAT_REF_DEFAULT_X, CHAT_REF_DEFAULT_Y, CHAT_TEXT_DEFAULT_POS,
     LAYER_DEVICE_CHAT, LAYER_DEVICE_POS, LED_ANIM_RGBX_OFF, LED_ANIM_XXXA_BLINK_ONCE,
     LED_ANIM_XXXA_INVALID, LED_ANIM_XXXA_OFF, LED_ANIM_XXXA_ON, LED_TRACK_BLINK, LED_TRACK_COLOR,
     LED_TRACK_INVALID, LED_TRACK_ON, OVERLAY_CONTROL_ORIGIN_X, OVERLAY_CONTROL_ORIGIN_Y,
@@ -151,12 +152,28 @@ pub unsafe fn apply_button_visual(
         }
     }
 
+    let white = sr_rgba(255, 255, 255, 255);
+    let eff_cast = remap_layer(syms.eff_layer_base, CAST_EFF_01);
     if let Some((crop_idx, tint_rgba)) = profile.eff_override {
-        let eff_cast = remap_layer(syms.eff_layer_base, CAST_EFF_01);
         set_cast_crop(sr, eff_ref, eff_cast, crop_idx, 0);
         set_cast_color(sr, eff_ref, eff_cast, &tint_rgba);
+    } else {
+        set_cast_color(sr, eff_ref, eff_cast, &white);
     }
 
+    // 切换颜色前重置全部循环特效 Cast 颜色 避免残留上一次染色覆盖
+    for loop_cast in [
+        CAST_LOOP_VEC_SMALL,
+        CAST_LOOP_VEC_MIDDLE_00,
+        CAST_LOOP_VEC_MIDDLE_01,
+    ] {
+        set_cast_color(
+            sr,
+            loop_ref,
+            remap_layer(syms.loop_layer_base, loop_cast),
+            &white,
+        );
+    }
     if let Some((loop_cast_id, loop_rgba)) = profile.loop_color_override {
         set_cast_color(
             sr,

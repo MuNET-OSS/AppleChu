@@ -242,14 +242,32 @@ pub fn ensure_initialized(api: &Api) -> Result<(), String> {
 
 pub fn shutdown() {
     let _guard = INIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let impl_ptr = LIVE_IMPL_PTR.swap(0, Ordering::AcqRel) as *mut u8;
     if let Ok(mut state) = STATE.lock() {
+        if let Some(syms) = SYMBOLS.get() {
+            if !impl_ptr.is_null() {
+                let prev_set_id = unsafe { current_button_set_id(syms, impl_ptr) };
+                for btn in &state.buttons {
+                    if btn.shown_in_current_set {
+                        unsafe {
+                            hide_button_visual(syms, impl_ptr, btn.spec.slot, false);
+                            clear_slider_led(syms, btn.last_key_range.0, btn.last_key_range.1);
+                        }
+                    }
+                }
+                if state.owned_label_layer != ActiveLabelLayer::None {
+                    unsafe {
+                        hide_label_overlay(syms, impl_ptr, prev_set_id, state.owned_label_layer);
+                    }
+                }
+            }
+        }
         state.buttons.clear();
         state.dirty = false;
         state.wait_for_queue = false;
         state.owned_label_layer = ActiveLabelLayer::None;
         state.active_set_id = -1;
     }
-    LIVE_IMPL_PTR.store(0, Ordering::Release);
     CURRENT_SET_ID.store(-1, Ordering::Release);
     if HOOKS_INSTALLED.swap(0, Ordering::AcqRel) != 0 {
         if let (Some(api), Some(syms)) = (API_HANDLE.get(), SYMBOLS.get()) {
@@ -429,7 +447,7 @@ unsafe extern "thiscall" fn hook_set_button_set(
         -1
     };
 
-    // 在原生切换执行前为上一个按钮集上的自定义按钮播放退场动画
+    // 在原生切换执行前为上一个按钮集上的自定义按钮播放退场动画并清理手台 LED
     if let Some(syms) = syms {
         let prev_set_id = current_button_set_id(syms, this);
         if prev_set_id != new_set_id {
@@ -437,6 +455,7 @@ unsafe extern "thiscall" fn hook_set_button_set(
                 for btn in &mut state.buttons {
                     if btn.shown_in_current_set {
                         hide_button_visual(syms, this, btn.spec.slot, true);
+                        clear_slider_led(syms, btn.last_key_range.0, btn.last_key_range.1);
                         btn.shown_in_current_set = false;
                         btn.triggered_latched = false;
                     }
@@ -458,12 +477,18 @@ unsafe extern "thiscall" fn hook_set_button_set(
     if let Some(syms) = syms {
         let active_id = current_button_set_id(syms, this);
         CURRENT_SET_ID.store(active_id, Ordering::Release);
+        let queue_busy = is_anim_queue_busy(syms, this);
+        let cond_results = if !queue_busy && active_id >= 0 {
+            evaluate_conditions_for_set(active_id)
+        } else {
+            Vec::new()
+        };
         if let Ok(mut state) = STATE.lock() {
             state.active_set_id = active_id;
             state.dirty = true;
-            state.wait_for_queue = is_anim_queue_busy(syms, this);
+            state.wait_for_queue = queue_busy;
             if !state.wait_for_queue {
-                sync_buttons_locked(syms, this, &mut state, true);
+                sync_buttons_locked(syms, this, &mut state, true, &cond_results);
             }
         }
     }
@@ -557,6 +582,12 @@ unsafe extern "thiscall" fn hook_update(this: *mut u8) {
     }
 
     let queue_busy = is_anim_queue_busy(syms, this);
+    // 在 STATE 锁外评估动态显示条件 避免条件回调重入按钮 API 导致死锁
+    let cond_results = if !queue_busy {
+        evaluate_conditions_for_set(active_id)
+    } else {
+        Vec::new()
+    };
     let mut fired_events: Vec<(Option<ButtonTriggerCallback>, ButtonTriggerEvent)> = Vec::new();
 
     if let Ok(mut state) = STATE.lock() {
@@ -578,17 +609,20 @@ unsafe extern "thiscall" fn hook_update(this: *mut u8) {
         let play_in = state.wait_for_queue;
         if state.wait_for_queue || state.dirty {
             state.wait_for_queue = false;
-            sync_buttons_locked(syms, this, &mut state, play_in);
+            sync_buttons_locked(syms, this, &mut state, play_in, &cond_results);
         } else {
-            // 当前按钮集激活期间重评估动态显示条件
             let condition_changed = state.buttons.iter().any(|btn| {
                 btn.spec.button_set_id == active_id && {
-                    let should_show = btn.spec.condition.is_none_or(|cond| cond());
+                    let should_show = cond_results
+                        .iter()
+                        .find(|&&(h, _)| h == btn.handle)
+                        .map(|&(_, ok)| ok)
+                        .unwrap_or(false);
                     should_show != btn.shown_in_current_set
                 }
             });
             if condition_changed {
-                sync_buttons_locked(syms, this, &mut state, true);
+                sync_buttons_locked(syms, this, &mut state, true, &cond_results);
             }
         }
 
@@ -641,11 +675,30 @@ unsafe extern "thiscall" fn hook_get_triggered(this: *mut u8, out_id: *mut i32) 
     }
 }
 
+fn evaluate_conditions_for_set(active_id: i32) -> Vec<(ButtonHandle, bool)> {
+    let candidates: Vec<(ButtonHandle, Option<ButtonConditionFn>)> = {
+        let Ok(state) = STATE.lock() else {
+            return Vec::new();
+        };
+        state
+            .buttons
+            .iter()
+            .filter(|btn| btn.spec.button_set_id == active_id)
+            .map(|btn| (btn.handle, btn.spec.condition))
+            .collect()
+    };
+    candidates
+        .into_iter()
+        .map(|(handle, cond)| (handle, cond.is_none_or(|f| f())))
+        .collect()
+}
+
 unsafe fn sync_buttons_locked(
     syms: &ButtonSymbols,
     impl_ptr: *mut u8,
     state: &mut RuntimeState,
     play_in_anim: bool,
+    cond_results: &[(ButtonHandle, bool)],
 ) {
     let active_id = state.active_set_id;
     state.dirty = false;
@@ -658,13 +711,19 @@ unsafe fn sync_buttons_locked(
 
     for (idx, btn) in state.buttons.iter_mut().enumerate() {
         let matches_set = btn.spec.button_set_id == active_id;
-        let cond_ok = matches_set && btn.spec.condition.is_none_or(|cond| cond());
+        let cond_ok = matches_set
+            && cond_results
+                .iter()
+                .find(|&&(h, _)| h == btn.handle)
+                .map(|&(_, ok)| ok)
+                .unwrap_or(false);
 
         if !cond_ok {
             if btn.shown_in_current_set {
                 hide_button_visual(syms, impl_ptr, btn.spec.slot, true);
                 clear_slider_led(syms, btn.last_key_range.0, btn.last_key_range.1);
                 btn.shown_in_current_set = false;
+                btn.triggered_latched = false;
             }
             continue;
         }
