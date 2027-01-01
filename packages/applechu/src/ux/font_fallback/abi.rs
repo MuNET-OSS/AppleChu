@@ -43,6 +43,7 @@ pub(super) struct GlyphData {
     pub _tail_pad: u16,
 }
 
+// SEGA fennel::Texture::lock 输出结构 (+0x00 像素指针 +0x04 行字节步长 非 D3D9 D3DLOCKED_RECT)
 #[repr(C)]
 pub(super) struct LockedRect {
     pub pixels: *mut u8,

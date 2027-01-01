@@ -18,8 +18,8 @@ use abi::{
     FontFallbackSymbols, GetGlyphFn, GlyphData, GlyphKey, SlotMetrics, ATLAS_SIZE, GLYPH_MARGIN,
 };
 use atlas::AtlasPool;
-use discover::discover_symbols_in_image;
-use rasterizer::GdiRasterizer;
+use discover::discover_symbols_in_memory;
+use rasterizer::{GdiRasterizer, RasterizeOutcome};
 
 const PROBE_CODEPOINTS: &[u16] = &[0x4E9C, 0x56FD, 0x4E00, 0x3042, 0x0030];
 
@@ -33,7 +33,7 @@ struct FallbackState {
     rasterizer: GdiRasterizer,
     atlas: AtlasPool,
     slot_metrics: HashMap<u16, SlotMetrics>,
-    glyphs: HashMap<(u16, u16), Option<CachedGlyph>>,
+    glyphs: HashMap<(u16, u16, u32), Option<CachedGlyph>>,
 }
 
 impl FallbackState {
@@ -51,11 +51,16 @@ impl FallbackState {
         sym: &FontFallbackSymbols,
         slot_id: u16,
         codepoint: u16,
+        style_flags: u32,
         metrics: SlotMetrics,
     ) -> *mut GlyphData {
-        let Some(raster) = self.rasterizer.rasterize(slot_id, codepoint, metrics) else {
-            self.glyphs.insert((slot_id, codepoint), None);
-            return std::ptr::null_mut();
+        let raster = match self.rasterizer.rasterize(slot_id, codepoint, metrics) {
+            RasterizeOutcome::Glyph(g) => g,
+            RasterizeOutcome::Missing => {
+                self.glyphs.insert((slot_id, codepoint, style_flags), None);
+                return std::ptr::null_mut();
+            }
+            RasterizeOutcome::TransientError => return std::ptr::null_mut(),
         };
         let Some(uploaded) =
             self.atlas
@@ -74,7 +79,7 @@ impl FallbackState {
             _reserved0: 0,
             font_slot_id: slot_id,
             codepoint,
-            style_flags: 0,
+            style_flags,
             _reserved1: 0,
             atlas_x: uploaded.atlas_x,
             atlas_y: uploaded.atlas_y,
@@ -98,8 +103,10 @@ impl FallbackState {
             _tail_pad: 0,
         }));
         let raw = data.get();
-        self.glyphs
-            .insert((slot_id, codepoint), Some(CachedGlyph { data }));
+        self.glyphs.insert(
+            (slot_id, codepoint, style_flags),
+            Some(CachedGlyph { data }),
+        );
         raw
     }
 }
@@ -113,7 +120,7 @@ static GET_GLYPH_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 pub fn init(api: &Api) -> Result<(), String> {
     let _ = API.set(*api);
     let game = GameImage::read(api)?;
-    let sym = discover_symbols_in_image(&game)?;
+    let sym = discover_symbols_in_memory(api, &game)?;
     let _ = SYMBOLS.set(sym);
     let _ = STATE.set(Mutex::new(FallbackState::new()));
 
@@ -149,6 +156,7 @@ pub fn shutdown() {
     GET_GLYPH_ORIGINAL.store(0, Ordering::Release);
     if let Some(state) = STATE.get() {
         if let Ok(mut guard) = state.lock() {
+            // 图集纹理与采样器仍可能被引擎渲染管线引用 进程退出时由引擎统一回收 此处仅释放 GDI 句柄
             unsafe {
                 guard.rasterizer.cleanup();
             }
@@ -165,7 +173,9 @@ pub(super) fn is_chinese_fallback_codepoint(cp: u16) -> bool {
             | 0xF900..=0xFAFF
             | 0xFE10..=0xFE1F
             | 0xFE30..=0xFE6F
-            | 0xFF00..=0xFFEF
+            // 仅覆盖全角 ASCII/标点/符号 排除 0xFF61..=0xFF9F 半角片假名
+            | 0xFF01..=0xFF60
+            | 0xFFE0..=0xFFEE
     )
 }
 
@@ -181,22 +191,24 @@ unsafe fn probe_slot_metrics(original: GetGlyphFn, this: *mut c_void, slot_id: u
         if !glyph.is_null() {
             let line_height = (*glyph).line_height;
             if line_height > 0 {
+                let is_cjk = cp >= 0x3000;
                 let raw_adv = (*glyph).advance_x;
-                let advance_x = if cp >= 0x3000 && raw_adv > 0 {
+                let advance_x = if is_cjk && raw_adv > 0 {
                     raw_adv
                 } else {
                     raw_adv.max(line_height)
                 };
                 let advance_y = (*glyph).advance_y.max(line_height);
+                // 非 CJK 探测字符 (如 ASCII '0') 仅借用行高 不将其窄包围盒当作 CJK 对齐基准
                 return SlotMetrics {
                     line_height,
                     advance_x,
                     advance_y,
-                    probe_cp: cp,
-                    probe_origin_x: (*glyph).origin_x,
-                    probe_origin_y: (*glyph).origin_y,
-                    probe_glyph_w: (*glyph).glyph_w,
-                    probe_glyph_h: (*glyph).glyph_h,
+                    probe_cp: if is_cjk { cp } else { 0 },
+                    probe_origin_x: if is_cjk { (*glyph).origin_x } else { 0 },
+                    probe_origin_y: if is_cjk { (*glyph).origin_y } else { 0 },
+                    probe_glyph_w: if is_cjk { (*glyph).glyph_w } else { 0 },
+                    probe_glyph_h: if is_cjk { (*glyph).glyph_h } else { 0 },
                 };
             }
         }
@@ -219,15 +231,13 @@ unsafe fn lookup_cached(
     cp: u16,
     style_flags: u32,
 ) -> Option<*mut GlyphData> {
-    state.glyphs.get(&(slot_id, cp)).map(|entry| match entry {
-        Some(cached) => {
-            let ptr = cached.data.get();
-            (*ptr).font_slot_id = slot_id;
-            (*ptr).style_flags = style_flags;
-            ptr
-        }
-        None => std::ptr::null_mut(),
-    })
+    state
+        .glyphs
+        .get(&(slot_id, cp, style_flags))
+        .map(|entry| match entry {
+            Some(cached) => cached.data.get(),
+            None => std::ptr::null_mut(),
+        })
 }
 
 unsafe extern "fastcall" fn hooked_get_glyph(
@@ -281,10 +291,5 @@ unsafe extern "fastcall" fn hooked_get_glyph(
         return ptr;
     }
 
-    let ptr = guard.build_and_cache(sym, slot_id, cp, metrics);
-    if !ptr.is_null() {
-        (*ptr).font_slot_id = slot_id;
-        (*ptr).style_flags = key_val.style_flags;
-    }
-    ptr
+    guard.build_and_cache(sym, slot_id, cp, key_val.style_flags, metrics)
 }

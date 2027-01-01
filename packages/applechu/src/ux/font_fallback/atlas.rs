@@ -38,6 +38,9 @@ impl AtlasPool {
         glyph_h: u32,
         bitmap: &[u8],
     ) -> Option<AtlasUpload> {
+        let prev_page_count = self.pages.len();
+        let prev_cursor = self.pages.last().map(|p| (p.cursor_x, p.cursor_y, p.row_h));
+
         let (page_idx, atlas_x, atlas_y) = self.alloc_cell(sym, glyph_w, glyph_h)?;
         let page_tex = self.pages[page_idx].tex;
         let page_sampler = self.pages[page_idx].sampler;
@@ -50,6 +53,20 @@ impl AtlasPool {
         };
         tex_lock(page_tex, &mut rect, 0);
         if rect.pixels.is_null() {
+            // 锁定失败时回滚当前页已预留的单元格 避免重试持续消耗图集空间
+            if page_idx + 1 == prev_page_count {
+                if let Some((cx, cy, rh)) = prev_cursor {
+                    let page = &mut self.pages[page_idx];
+                    page.cursor_x = cx;
+                    page.cursor_y = cy;
+                    page.row_h = rh;
+                }
+            } else {
+                let page = &mut self.pages[page_idx];
+                page.cursor_x = 0;
+                page.cursor_y = 0;
+                page.row_h = 0;
+            }
             return None;
         }
 
@@ -81,8 +98,11 @@ impl AtlasPool {
         let tex_create: CreateObjFn = std::mem::transmute(sym.tex_create_fn);
         let sampler_create: CreateObjFn = std::mem::transmute(sym.sampler_create_fn);
         let tex = tex_create();
+        if tex.is_null() {
+            return None;
+        }
         let sampler = sampler_create();
-        if tex.is_null() || sampler.is_null() {
+        if sampler.is_null() {
             return None;
         }
 
@@ -96,16 +116,17 @@ impl AtlasPool {
             pitch_bytes: 0,
         };
         tex_lock(tex, &mut rect, 0);
-        if !rect.pixels.is_null() {
-            let stride = (rect.pitch_bytes / 2).max(ATLAS_SIZE) as usize;
-            for y in 0..ATLAS_SIZE as usize {
-                let row = rect.pixels.cast::<u16>().add(y * stride);
-                for x in 0..ATLAS_SIZE as usize {
-                    row.add(x).write(ATLAS_CLEAR_A4R4G4B4);
-                }
-            }
-            tex_unlock(tex);
+        if rect.pixels.is_null() {
+            return None;
         }
+        let stride = (rect.pitch_bytes / 2).max(ATLAS_SIZE) as usize;
+        for y in 0..ATLAS_SIZE as usize {
+            let row = rect.pixels.cast::<u16>().add(y * stride);
+            for x in 0..ATLAS_SIZE as usize {
+                row.add(x).write(ATLAS_CLEAR_A4R4G4B4);
+            }
+        }
+        tex_unlock(tex);
 
         let set_tex: SamplerSetPtrFn = std::mem::transmute(sym.sampler_set_tex_fn);
         let set_p1: SamplerSetU32Fn = std::mem::transmute(sym.sampler_set_param1_fn);

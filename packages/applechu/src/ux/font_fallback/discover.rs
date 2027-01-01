@@ -1,8 +1,45 @@
-use crate::gameplay::state_machine::{find_bytes, GameImage};
+use crate::gameplay::state_machine::{read_u32_le, GameImage};
+use crate::util::memory::PatchMemory;
+use crate::util::pattern;
 
 use super::abi::FontFallbackSymbols;
 
 pub(super) const INVALID_SLOT_STR: &[u8] = b"[teaFontRenderer] fontSlotID is invalid.\0";
+
+// fennel::FontManager::getGlyph 入口特征 (兼容 VERSE/X-VERSE-X 与 SUN/LMN 寄存器分配)
+// 元组为 (特征串, push <str_va> 立即数在特征内的偏移)
+const GET_GLYPH_PATTERNS: &[(&str, usize)] = &[
+    (
+        "55 8B EC 56 66 8B 75 08 B8 AB AA AA 2A 57 8B 79 04 8B 4F 30 2B 4F 2C F7 E9 D1 FA 8B C2 C1 E8 1F 03 C2 66 3B F0 72 15 68 ?? ?? ?? ?? E8 ?? ?? ?? ?? 83 C4 04 5F 33 C0 5E 5D C2 08 00",
+        40,
+    ),
+    (
+        "55 8B EC 8B 41 04 56 8B 48 30 66 8B 75 08 57 8B 78 2C 2B CF B8 AB AA AA 2A F7 E9 D1 FA 8B C2 C1 E8 1F 03 C2 66 3B F0 72 15 68 ?? ?? ?? ?? E8 ?? ?? ?? ?? 83 C4 04 5F 33 C0 5E 5D C2 08 00",
+        42,
+    ),
+];
+
+// FontDriverFiT::Impl::allocAtlasPages 中的 A4R4G4B4 清零与解锁/采样器配置序列 (全版本一致)
+// E8 调用偏移: +22 tex_unlock / +30 sampler_set_tex / +39 +48 +57 sampler_set_param1..3
+const ATLAS_CLEAR_PATTERN: &str = "8B 10 85 FF 74 0E 8B CF B8 FF 0F FF 0F 8B FA F3 AB 8B 7D F0 8B CE E8 ?? ?? ?? ?? 56 8B CB E8 ?? ?? ?? ?? 6A 01 8B CB E8 ?? ?? ?? ?? 6A 01 8B CB E8 ?? ?? ?? ?? 6A 01 8B CB E8 ?? ?? ?? ??";
+
+// 紧邻 ATLAS_CLEAR_PATTERN 之前的 tex_allocate 与 tex_lock 调用 (兼容 VERSE+ 与 SUN/LMN)
+// 元组为 (特征串, tex_allocate E8 偏移, tex_lock E8 偏移)
+const ATLAS_ALLOC_LOCK_PATTERNS: &[(&str, usize, usize)] = &[
+    (
+        "6A 00 6A 04 6A 01 8B 40 04 50 50 E8 ?? ?? ?? ?? 6A 00 8D 45 E8 8B CE 50 E8 ?? ?? ?? ??",
+        11,
+        24,
+    ),
+    (
+        "6A 00 8B 40 04 6A 04 6A 01 50 50 8B CE E8 ?? ?? ?? ?? 6A 00 8D 45 E8 50 8B CE E8 ?? ?? ?? ??",
+        13,
+        26,
+    ),
+];
+
+// allocAtlasPages 中 tex_create 与 sampler_create 创建调用 (E8 偏移: +0 与 +10)
+const ATLAS_CREATE_PATTERN: &str = "E8 ?? ?? ?? ?? 8B F0 89 75 CC E8 ?? ?? ?? ??";
 
 type AtlasApiTuple = (
     usize,
@@ -16,8 +53,11 @@ type AtlasApiTuple = (
     usize,
 );
 
-pub(super) fn discover_symbols_in_image(game: &GameImage) -> Result<FontFallbackSymbols, String> {
-    let get_glyph_fn = discover_get_glyph_in_image(game)?;
+pub(super) fn discover_symbols_in_memory<M: PatchMemory>(
+    mem: &M,
+    game: &GameImage,
+) -> Result<FontFallbackSymbols, String> {
+    let get_glyph_fn = discover_get_glyph(mem, game)?;
     let (
         tex_create_fn,
         sampler_create_fn,
@@ -28,7 +68,7 @@ pub(super) fn discover_symbols_in_image(game: &GameImage) -> Result<FontFallback
         sampler_set_param1_fn,
         sampler_set_param2_fn,
         sampler_set_param3_fn,
-    ) = discover_atlas_api_in_image(game)?;
+    ) = discover_atlas_api(mem, game)?;
 
     Ok(FontFallbackSymbols {
         get_glyph_fn,
@@ -44,39 +84,22 @@ pub(super) fn discover_symbols_in_image(game: &GameImage) -> Result<FontFallback
     })
 }
 
-fn discover_get_glyph_in_image(game: &GameImage) -> Result<usize, String> {
-    let str_off = find_bytes(game.image(), INVALID_SLOT_STR)
-        .ok_or_else(|| "fontSlotID diagnostic string was not found".to_owned())?;
-    let str_va = (game.game_base() + str_off) as u32;
-    let mut push_pat = [0u8; 5];
-    push_pat[0] = 0x68;
-    push_pat[1..5].copy_from_slice(&str_va.to_le_bytes());
-
-    let text = game.text();
+fn discover_get_glyph<M: PatchMemory>(mem: &M, game: &GameImage) -> Result<usize, String> {
+    let text_base = game.text_base();
+    let text_len = game.text().len();
     let mut matched = Vec::new();
-    let mut search = 0usize;
-    while let Some(rel) = find_bytes(&text[search..], &push_pat) {
-        let push_off = search + rel;
-        search = push_off + 1;
 
-        let scan_start = push_off.saturating_sub(0x50);
-        let mut fn_off = None;
-        let mut k = push_off;
-        while k >= scan_start + 3 {
-            k -= 1;
-            if text[k..k + 3] == [0x55, 0x8B, 0xEC] {
-                fn_off = Some(k);
+    for &(pat, str_imm_off) in GET_GLYPH_PATTERNS {
+        let mut cursor = text_base;
+        let text_end = text_base + text_len;
+        while cursor < text_end {
+            let hit = pattern::scan_range(mem, cursor, (text_end - cursor) as u32, pat);
+            if hit == 0 {
                 break;
             }
-        }
-        let Some(fn_off) = fn_off else {
-            continue;
-        };
-        let tail_end = (fn_off + 0xA0).min(text.len());
-        if find_bytes(&text[push_off..tail_end], &[0xC2, 0x08, 0x00]).is_some() {
-            let va = game.text_base() + fn_off;
-            if !matched.contains(&va) {
-                matched.push(va);
+            cursor = hit + 1;
+            if points_to_invalid_slot_str(game, hit + str_imm_off) && !matched.contains(&hit) {
+                matched.push(hit);
             }
         }
     }
@@ -90,43 +113,78 @@ fn discover_get_glyph_in_image(game: &GameImage) -> Result<usize, String> {
     Ok(matched[0])
 }
 
-fn discover_atlas_api_in_image(game: &GameImage) -> Result<AtlasApiTuple, String> {
-    let text = game.text();
-    // 锚定 FontDriverFiT::Impl::allocAtlasPages 中的 A4R4G4B4 分配与清零序列
-    let clear_pat = [0xB8, 0xFF, 0x0F, 0xFF, 0x0F];
-    let alloc_pat = [0x6A, 0x00, 0x6A, 0x04, 0x6A, 0x01];
-
+fn discover_atlas_api<M: PatchMemory>(mem: &M, game: &GameImage) -> Result<AtlasApiTuple, String> {
+    let text_base = game.text_base();
+    let text_end = text_base + game.text().len();
     let mut matched = Vec::new();
-    let mut search = 0usize;
-    while let Some(rel) = find_bytes(&text[search..], &clear_pat) {
-        let clear_off = search + rel;
-        search = clear_off + 1;
+    let mut cursor = text_base;
 
-        let pre_start = clear_off.saturating_sub(0x40);
-        let Some(alloc_rel) = find_bytes(&text[pre_start..clear_off], &alloc_pat) else {
+    while cursor < text_end {
+        let clear_va =
+            pattern::scan_range(mem, cursor, (text_end - cursor) as u32, ATLAS_CLEAR_PATTERN);
+        if clear_va == 0 {
+            break;
+        }
+        cursor = clear_va + 1;
+
+        let alloc_start = clear_va.saturating_sub(0x40).max(text_base);
+        let Some((alloc_va, alloc_call_off, lock_call_off)) =
+            ATLAS_ALLOC_LOCK_PATTERNS.iter().find_map(|&(pat, a, l)| {
+                let hit =
+                    pattern::scan_range(mem, alloc_start, (clear_va - alloc_start) as u32, pat);
+                (hit != 0).then_some((hit, a, l))
+            })
+        else {
             continue;
         };
-        let alloc_off = pre_start + alloc_rel;
-        let create_start = alloc_off.saturating_sub(0x48);
-        let create_calls = collect_e8_targets(game, create_start, alloc_off);
-        let alloc_lock_calls = collect_e8_targets(game, alloc_off + alloc_pat.len(), clear_off);
-        let post_end = (clear_off + 0x48).min(text.len());
-        let post_calls = collect_e8_targets(game, clear_off + clear_pat.len(), post_end);
 
-        if create_calls.len() >= 2 && alloc_lock_calls.len() == 2 && post_calls.len() >= 5 {
-            let n = create_calls.len();
-            matched.push((
-                create_calls[n - 2],
-                create_calls[n - 1],
-                alloc_lock_calls[0],
-                alloc_lock_calls[1],
-                post_calls[0],
-                post_calls[1],
-                post_calls[2],
-                post_calls[3],
-                post_calls[4],
-            ));
+        let create_start = alloc_va.saturating_sub(0x50).max(text_base);
+        let create_va = pattern::scan_range(
+            mem,
+            create_start,
+            (alloc_va - create_start) as u32,
+            ATLAS_CREATE_PATTERN,
+        );
+        if create_va == 0 {
+            continue;
         }
+
+        let (
+            Some(tex_create_fn),
+            Some(sampler_create_fn),
+            Some(tex_allocate_fn),
+            Some(tex_lock_fn),
+            Some(tex_unlock_fn),
+            Some(sampler_set_tex_fn),
+            Some(sampler_set_param1_fn),
+            Some(sampler_set_param2_fn),
+            Some(sampler_set_param3_fn),
+        ) = (
+            resolve_call_at(game, create_va),
+            resolve_call_at(game, create_va + 10),
+            resolve_call_at(game, alloc_va + alloc_call_off),
+            resolve_call_at(game, alloc_va + lock_call_off),
+            resolve_call_at(game, clear_va + 22),
+            resolve_call_at(game, clear_va + 30),
+            resolve_call_at(game, clear_va + 39),
+            resolve_call_at(game, clear_va + 48),
+            resolve_call_at(game, clear_va + 57),
+        )
+        else {
+            continue;
+        };
+
+        matched.push((
+            tex_create_fn,
+            sampler_create_fn,
+            tex_allocate_fn,
+            tex_lock_fn,
+            tex_unlock_fn,
+            sampler_set_tex_fn,
+            sampler_set_param1_fn,
+            sampler_set_param2_fn,
+            sampler_set_param3_fn,
+        ));
     }
 
     if matched.len() != 1 {
@@ -138,21 +196,26 @@ fn discover_atlas_api_in_image(game: &GameImage) -> Result<AtlasApiTuple, String
     Ok(matched[0])
 }
 
-fn collect_e8_targets(game: &GameImage, start: usize, end: usize) -> Vec<usize> {
+fn points_to_invalid_slot_str(game: &GameImage, imm_va: usize) -> bool {
+    let Some(imm_off) = imm_va.checked_sub(game.game_base()) else {
+        return false;
+    };
+    let Some(str_va) = read_u32_le(game.image(), imm_off).map(|v| v as usize) else {
+        return false;
+    };
+    let Some(str_off) = str_va.checked_sub(game.game_base()) else {
+        return false;
+    };
+    game.image()
+        .get(str_off..str_off + INVALID_SLOT_STR.len())
+        .is_some_and(|slice| slice == INVALID_SLOT_STR)
+}
+
+fn resolve_call_at(game: &GameImage, call_va: usize) -> Option<usize> {
+    let off = call_va.checked_sub(game.text_base())?;
     let text = game.text();
-    let body = &text[start..end.min(text.len())];
-    let base_va = game.text_base() + start;
-    let mut out = Vec::new();
-    let mut i = 0usize;
-    while i + 5 <= body.len() {
-        if body[i] == 0xE8 {
-            if let Some(target) = game.resolve_rel32_call_in(base_va, body, i + 1) {
-                out.push(target);
-                i += 5;
-                continue;
-            }
-        }
-        i += 1;
+    if text.get(off) != Some(&0xE8) {
+        return None;
     }
-    out
+    game.resolve_rel32_call_in(call_va, text.get(off..off + 5)?, 1)
 }

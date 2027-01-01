@@ -67,6 +67,12 @@ pub(super) struct RasterizedGlyph {
     pub bitmap: Vec<u8>,
 }
 
+pub(super) enum RasterizeOutcome {
+    Glyph(RasterizedGlyph),
+    Missing,
+    TransientError,
+}
+
 pub(super) struct GdiRasterizer {
     hdc: HDC,
     slot_fonts: HashMap<(u16, usize), Option<GdiFontEntry>>,
@@ -87,8 +93,15 @@ impl GdiRasterizer {
         slot_id: u16,
         codepoint: u16,
         metrics: SlotMetrics,
-    ) -> Option<RasterizedGlyph> {
-        let hdc = self.ensure_hdc()?;
+    ) -> RasterizeOutcome {
+        // U+3000 表意全角空格无墨迹位图 直接返回 1x1 透明字形保留全角前进宽度
+        if codepoint == 0x3000 {
+            return RasterizeOutcome::Glyph(ideographic_space_glyph(metrics));
+        }
+
+        let Some(hdc) = self.ensure_hdc() else {
+            return RasterizeOutcome::TransientError;
+        };
         let identity = identity_mat2();
 
         for face_idx in 0..FALLBACK_FACES.len() {
@@ -125,7 +138,7 @@ impl GdiRasterizer {
                         embolden_gray8(gm.gmBlackBoxX, gm.gmBlackBoxY, &bitmap, em_px, stem_boost);
                     let (origin_x, advance_x) =
                         compute_horizontal_metrics(codepoint, width, &gm, metrics);
-                    return Some(RasterizedGlyph {
+                    return RasterizeOutcome::Glyph(RasterizedGlyph {
                         width,
                         height,
                         origin_x,
@@ -138,7 +151,7 @@ impl GdiRasterizer {
                 SelectObject(hdc, prev);
             }
         }
-        None
+        RasterizeOutcome::Missing
     }
 
     pub unsafe fn cleanup(&mut self) {
@@ -372,6 +385,17 @@ fn compute_horizontal_metrics(
     } else {
         let advance_x = (gm.gmCellIncX as i32).max(glyph_w as i32) as u32;
         (gm.gmptGlyphOrigin.x, advance_x)
+    }
+}
+
+pub(super) fn ideographic_space_glyph(metrics: SlotMetrics) -> RasterizedGlyph {
+    RasterizedGlyph {
+        width: 1,
+        height: 1,
+        origin_x: 0,
+        origin_y: 0,
+        advance_x: metrics.advance_x.max(metrics.line_height),
+        bitmap: vec![0, 0, 0, 0],
     }
 }
 
