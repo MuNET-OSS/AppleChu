@@ -94,6 +94,8 @@ pub fn init_game(api: &Api, config: &Config) {
 pub fn shutdown_all() {
     #[cfg(target_arch = "x86")]
     crate::gameplay::shutdown_all();
+    #[cfg(target_arch = "x86")]
+    crate::ux::native_button::shutdown();
     crate::autoplay::shutdown_all();
 }
 
