@@ -1870,6 +1870,12 @@ impl ConfigEditor {
                 "允许账号版本降级",
                 "如果账号版本比当前游戏设定的版本高的话，就会不能登录，开启这个功能就可以登录了",
             );
+            changed |= checkbox_with_info(
+                ui,
+                &mut a.font_fallback,
+                "中文字形补全",
+                "在原版字库缺少对应中文字符时动态补字",
+            );
         });
         section_card(ui, None, |ui| {
             changed |= ui.checkbox(&mut a.vfs, "VFS").changed();
@@ -2065,6 +2071,10 @@ impl ConfigEditor {
         exp.set(
             "Advanced.SkipVersionCheck",
             cfg.advanced.skip_version_check != def.advanced.skip_version_check,
+        );
+        exp.set(
+            "Advanced.FontFallback",
+            cfg.advanced.font_fallback != def.advanced.font_fallback,
         );
         exp.set("Advanced.Vfs", cfg.advanced.vfs != def.advanced.vfs);
         exp.set("Advanced.Pcbid", cfg.advanced.pcbid != def.advanced.pcbid);

@@ -83,6 +83,11 @@ pub fn init_game(api: &Api, config: &Config) {
     if config.display.dpi_aware {
         crate::ux::dpi_aware::init(api);
     }
+    if config.advanced.font_fallback {
+        if let Err(error) = crate::ux::font_fallback::init(api) {
+            api.log_warn(&format!("Chinese glyph fallback init skipped: {error}"));
+        }
+    }
     crate::d3d9::init_all(api, config);
     if let Err(error) = crate::gameplay::init(api, config) {
         api.log_error(&format!("Module gameplay::init failed: {error}"));
@@ -94,6 +99,8 @@ pub fn init_game(api: &Api, config: &Config) {
 pub fn shutdown_all() {
     #[cfg(target_arch = "x86")]
     crate::gameplay::shutdown_all();
+    #[cfg(target_arch = "x86")]
+    crate::ux::font_fallback::shutdown();
     crate::autoplay::shutdown_all();
 }
 
@@ -216,6 +223,9 @@ pub(crate) fn planned_steps(config: &Config) -> Vec<&'static str> {
     }
     if config.display.dpi_aware {
         steps.push("ux::dpi_aware");
+    }
+    if config.advanced.font_fallback {
+        steps.push("ux::font_fallback");
     }
     steps.push("d3d9");
     steps.push("gameplay");
