@@ -3,6 +3,7 @@ mod hotkeys;
 pub(crate) mod immediate_save;
 mod play_music_hook;
 mod restart_song;
+mod result_retry;
 mod skip_outro;
 mod skip_song;
 mod skip_version_check;
@@ -43,10 +44,16 @@ pub fn init(api: &Api, config: &Config) -> Result<(), String> {
             api.log_warn(&format!("ImmediateSave init skipped: {err}"));
         }
     }
+    if config.gameplay.result_retry {
+        if let Err(err) = result_retry::init(api) {
+            api.log_warn(&format!("ResultRetry init skipped: {err}"));
+        }
+    }
     Ok(())
 }
 
 pub fn shutdown_all() {
+    result_retry::shutdown();
     immediate_save::shutdown();
     skip_version_check::shutdown();
     skip_warning::shutdown();

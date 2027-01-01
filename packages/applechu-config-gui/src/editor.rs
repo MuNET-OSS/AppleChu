@@ -1553,6 +1553,13 @@ impl ConfigEditor {
                         "每打完一首歌立即向服务器上传成绩，不必等到整局结算",
                     );
                     ui.end_row();
+                    changed |= checkbox_with_info(
+                        ui,
+                        &mut g.result_retry,
+                        "结算页显示重开按钮",
+                        "在单曲结算页底部显示黄色 Retry 按钮，不增加 Track 计数直接重打本曲",
+                    );
+                    ui.end_row();
                 });
         });
 
@@ -1995,6 +2002,10 @@ impl ConfigEditor {
         exp.set(
             "Gameplay.ImmediateSave",
             cfg.gameplay.immediate_save != def.gameplay.immediate_save,
+        );
+        exp.set(
+            "Gameplay.ResultRetry",
+            cfg.gameplay.result_retry != def.gameplay.result_retry,
         );
         exp.set(
             "Gameplay.CustomVersion",

@@ -255,6 +255,12 @@ fn render(cfg: &Config, mode: Mode<'_>) -> String {
         cfg.gameplay.immediate_save,
         "打完一首歌立即向服务器保存成绩（实验性）",
     );
+    w.bool(
+        "Gameplay",
+        "ResultRetry",
+        cfg.gameplay.result_retry,
+        "歌曲结算页显示重开（Retry）按钮，保留当前 Track 计数直接重打",
+    );
     w.comment("自定义版本号显示文本（取消注释生效）");
     w.opt_str(
         "Gameplay",

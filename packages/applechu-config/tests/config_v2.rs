@@ -658,6 +658,29 @@ fn immediate_save_defaults_false_and_roundtrips() {
 }
 
 #[test]
+fn result_retry_defaults_false_and_roundtrips() {
+    let default_cfg = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n",
+    )
+    .unwrap();
+    assert!(!default_cfg.gameplay.result_retry);
+
+    let enabled_cfg = LoadedConfig::parse(
+        ".",
+        "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n[Gameplay]\nResultRetry = true\n",
+    )
+    .unwrap();
+    assert!(enabled_cfg.is_valid());
+    assert!(enabled_cfg.gameplay.result_retry);
+    let rendered = enabled_cfg.to_toml();
+    assert!(rendered.contains("ResultRetry = true"));
+    let reparsed = LoadedConfig::parse(".", &rendered).unwrap();
+    assert!(reparsed.is_valid());
+    assert!(reparsed.gameplay.result_retry);
+}
+
+#[test]
 fn skip_version_check_defaults_true_and_roundtrips() {
     let default_cfg = LoadedConfig::parse(
         ".",

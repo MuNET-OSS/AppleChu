@@ -157,6 +157,7 @@ pub struct GameplayConfig {
     pub max_tracks: Option<i32>,
     pub unlock_all_difficulty: bool,
     pub immediate_save: bool,
+    pub result_retry: bool,
     pub custom_version: Option<String>,
     pub autoplay_key: Option<VirtualKey>,
     pub restart_song_key: Option<VirtualKey>,
@@ -861,6 +862,7 @@ pub(crate) fn parse_v2(
             &mut cfg.gameplay.unlock_all_difficulty,
         );
         p.bool("ImmediateSave", &mut cfg.gameplay.immediate_save);
+        p.bool("ResultRetry", &mut cfg.gameplay.result_retry);
         p.opt_nonempty_string("CustomVersion", &mut cfg.gameplay.custom_version);
         p.opt_vk("AutoplayKey", &mut cfg.gameplay.autoplay_key);
         p.opt_vk("RestartSongKey", &mut cfg.gameplay.restart_song_key);
