@@ -100,6 +100,8 @@ pub fn shutdown_all() {
     #[cfg(target_arch = "x86")]
     crate::gameplay::shutdown_all();
     #[cfg(target_arch = "x86")]
+    crate::ux::native_button::shutdown();
+    #[cfg(target_arch = "x86")]
     crate::ux::font_fallback::shutdown();
     crate::autoplay::shutdown_all();
 }
