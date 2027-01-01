@@ -28,6 +28,7 @@ fn default_keyboard_config_initializes_all_modules_in_order() {
         "vfd",
         "led15093",
         "national_match",
+        "ux::font_fallback",
         "d3d9",
         "gameplay",
     ];
@@ -67,6 +68,8 @@ DpiAware = true
 AutoplayKey = "Home"
 [Unlocker]
 Music = true
+[Advanced]
+FontFallback = false
 [Advanced.Platform]
 HookPlatformModules = false
 "#,
@@ -75,6 +78,7 @@ HookPlatformModules = false
     let steps = planned_steps(&config);
 
     assert!(!steps.contains(&"platform::misc"));
+    assert!(!steps.contains(&"ux::font_fallback"));
     assert!(steps.contains(&"unlocker"));
     assert!(steps.contains(&"autoplay"));
     assert!(steps.contains(&"ux::dpi_aware"));
