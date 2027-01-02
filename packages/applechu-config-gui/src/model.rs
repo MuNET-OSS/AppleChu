@@ -142,6 +142,26 @@ pub fn is_config_file(path: &Path) -> bool {
         .is_some_and(|name| name.eq_ignore_ascii_case(CONFIG_FILENAME))
 }
 
+fn path_contains_non_ascii(path: &Path) -> bool {
+    !path.to_str().is_some_and(str::is_ascii)
+}
+
+/// 检测路径（含符号链接目标及父级目录）是否包含中文等非 ASCII 字符。
+pub fn has_non_ascii_path(path: &Path) -> bool {
+    if path_contains_non_ascii(path) {
+        return true;
+    }
+    if let Ok(canonical) = std::fs::canonicalize(path) {
+        return path_contains_non_ascii(&canonical);
+    }
+    if path.is_relative() {
+        if let Ok(cwd) = std::env::current_dir() {
+            return path_contains_non_ascii(&cwd.join(path));
+        }
+    }
+    false
+}
+
 pub fn is_valid_aime_card(card: &str) -> bool {
     card.len() == 20 && card.bytes().all(|byte| byte.is_ascii_digit())
 }
@@ -231,5 +251,36 @@ mod tests {
         assert!(DropTarget::ChuniIo64.accepts_path(Path::new("io_x64.DLL")));
         assert!(is_config_file(Path::new("/tmp/AppleChu.toml")));
         assert!(!is_config_file(Path::new("/tmp/other.toml")));
+    }
+
+    #[test]
+    fn non_ascii_path_detection() {
+        assert!(!path_contains_non_ascii(Path::new("C:/Games/chusan/bin")));
+        assert!(path_contains_non_ascii(Path::new("C:/游戏/chusan")));
+        assert!(path_contains_non_ascii(Path::new("C:/Games/测试，目录")));
+        assert!(path_contains_non_ascii(Path::new("C:/Games/チュウニズム")));
+
+        #[cfg(windows)]
+        let missing_ascii = Path::new(r"C:\applechu-nonexistent-ascii-path\bin");
+        #[cfg(not(windows))]
+        let missing_ascii = Path::new("/applechu-nonexistent-ascii-path/bin");
+        assert!(!has_non_ascii_path(missing_ascii));
+
+        let temp_root = std::env::temp_dir();
+        if !path_contains_non_ascii(&temp_root) {
+            let ascii_dir = temp_root.join(format!("applechu-ascii-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&ascii_dir);
+            std::fs::create_dir_all(&ascii_dir).unwrap();
+            assert!(!has_non_ascii_path(&ascii_dir));
+            let _ = std::fs::remove_dir_all(&ascii_dir);
+        }
+
+        let cn_root = temp_root.join(format!("applechu-中文-{}", std::process::id()));
+        let cn_bin = cn_root.join("bin");
+        let _ = std::fs::remove_dir_all(&cn_root);
+        std::fs::create_dir_all(&cn_bin).unwrap();
+        assert!(has_non_ascii_path(&cn_root));
+        assert!(has_non_ascii_path(&cn_bin));
+        let _ = std::fs::remove_dir_all(&cn_root);
     }
 }

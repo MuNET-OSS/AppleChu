@@ -12,6 +12,6 @@ pub use editor::{
 };
 pub use keys::egui_key_to_vk;
 pub use model::{
-    is_config_file, is_valid_aime_card, random_aime_card, ComPortInfo, DropTarget,
-    EnvironmentOptions, KeySlot, MonitorInfo, Page,
+    has_non_ascii_path, is_config_file, is_valid_aime_card, random_aime_card, ComPortInfo,
+    DropTarget, EnvironmentOptions, KeySlot, MonitorInfo, Page,
 };

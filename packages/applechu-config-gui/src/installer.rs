@@ -41,6 +41,7 @@ pub struct TargetDirInspection {
     pub has_existing_applechu: bool,
     pub has_existing_config: bool,
     pub will_migrate_segatools: bool,
+    pub has_non_ascii_path: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -92,6 +93,7 @@ pub fn inspect_target_dir(dir: &Path) -> TargetDirInspection {
         || find_child_ci(dir, CONFIG_EXE_NAME).is_some_and(|p| p.is_file());
     let has_segatools = find_child_ci(dir, SEGATOOLS_FILENAME).is_some_and(|p| p.is_file());
     let will_migrate_segatools = !has_existing_config && has_segatools;
+    let has_non_ascii_path = applechu_config_gui::has_non_ascii_path(dir);
 
     TargetDirInspection {
         has_chusan_app,
@@ -99,6 +101,7 @@ pub fn inspect_target_dir(dir: &Path) -> TargetDirInspection {
         has_existing_applechu,
         has_existing_config,
         will_migrate_segatools,
+        has_non_ascii_path,
     }
 }
 
@@ -628,5 +631,22 @@ port=COM9
         assert!(err_new.is_err());
         assert!(!dir_new.join("winhttp.dll").exists());
         let _ = fs::remove_dir_all(&dir_new);
+    }
+
+    #[test]
+    fn inspect_target_dir_flags_non_ascii_paths() {
+        let temp_root = std::env::temp_dir();
+        if temp_root.to_str().is_some_and(str::is_ascii) {
+            let ascii_dir = make_temp_dir("ascii-check");
+            assert!(!inspect_target_dir(&ascii_dir).has_non_ascii_path);
+            let _ = fs::remove_dir_all(&ascii_dir);
+        }
+
+        let cn_root = make_temp_dir("中文目录");
+        let cn_bin = cn_root.join("bin");
+        fs::create_dir_all(&cn_bin).unwrap();
+        assert!(inspect_target_dir(&cn_root).has_non_ascii_path);
+        assert!(inspect_target_dir(&cn_bin).has_non_ascii_path);
+        let _ = fs::remove_dir_all(&cn_root);
     }
 }

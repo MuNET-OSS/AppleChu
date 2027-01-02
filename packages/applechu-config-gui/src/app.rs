@@ -812,6 +812,7 @@ impl EditorState {
     }
 
     fn draw_top_banners(&mut self, ui: &mut egui::Ui, embedded: EmbeddedDlls) {
+        let non_ascii_warning = self.editor.non_ascii_path_warning();
         let has_dll_banner = !self.dll_report.is_ok();
         let has_migration = self.editor.migrated_from_v1();
         let has_segatools_migration = self.migrated_from_segatools;
@@ -828,7 +829,8 @@ impl EditorState {
             .into_iter()
             .map(|d| d.message.clone())
             .collect();
-        if !has_dll_banner
+        if non_ascii_warning.is_none()
+            && !has_dll_banner
             && !has_migration
             && !has_segatools_migration
             && option_conflict.is_none()
@@ -850,6 +852,9 @@ impl EditorState {
             )
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 6.0;
+                if let Some(warning) = non_ascii_warning {
+                    banner_box(ui, BANNER_ERR_BG, BANNER_ERR_TEXT, warning);
+                }
                 if self.dll_report.has_read_error() {
                     let details: Vec<String> = self
                         .dll_report
@@ -1403,6 +1408,15 @@ impl ConfigApp {
                 let mut switch_to_bin = None;
                 if let Some(insp) = &state.inspection {
                     ui.add_space(12.0);
+                    if insp.has_non_ascii_path {
+                        banner_box(
+                            ui,
+                            BANNER_ERR_BG,
+                            BANNER_ERR_TEXT,
+                            "所选目录路径包含中文等非英文字符，游戏无法运行，请将游戏移动到纯英文路径下",
+                        );
+                        ui.add_space(6.0);
+                    }
                     if insp.has_existing_applechu {
                         let msg = if insp.has_existing_config {
                             "所选目录已有 AppleChu 文件，安装将覆盖组件（保留现有配置）"

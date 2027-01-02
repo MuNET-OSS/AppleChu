@@ -10,7 +10,8 @@ use egui::{Align2, Color32, CornerRadius, Id, Rect, RichText, Stroke, Vec2};
 
 use crate::keys::{resolve_recorded_key, resolve_recorded_text};
 use crate::model::{
-    is_valid_aime_card, random_aime_card, DropTarget, EnvironmentOptions, KeySlot, Page,
+    has_non_ascii_path, is_valid_aime_card, random_aime_card, DropTarget, EnvironmentOptions,
+    KeySlot, Page,
 };
 use crate::theme;
 
@@ -127,6 +128,7 @@ pub struct ConfigEditor {
     appdata_input: String,
     option_input: String,
     check_option_dir: bool,
+    has_non_ascii_base_dir: bool,
     option_dir_resolution: Option<OptionDirResolution>,
     io_dll_issues: Vec<IoDllIssue>,
     disable_fullscreen_optimizations: bool,
@@ -188,6 +190,7 @@ impl ConfigEditor {
         let amfs_input = loaded.advanced.amfs.clone().unwrap_or_default();
         let appdata_input = loaded.advanced.appdata.clone().unwrap_or_default();
         let option_input = loaded.advanced.option.clone().unwrap_or_default();
+        let has_non_ascii_base_dir = check_option_dir && has_non_ascii_path(&loaded.base_dir);
         let option_dir_resolution = check_option_dir.then(|| {
             resolve_option_dir(&loaded.base_dir, loaded.config.advanced.option.as_deref())
         });
@@ -242,6 +245,7 @@ impl ConfigEditor {
             appdata_input,
             option_input,
             check_option_dir,
+            has_non_ascii_base_dir,
             option_dir_resolution,
             io_dll_issues,
             disable_fullscreen_optimizations: false,
@@ -403,6 +407,12 @@ impl ConfigEditor {
 
     pub fn option_dir_resolution(&self) -> Option<&OptionDirResolution> {
         self.option_dir_resolution.as_ref()
+    }
+
+    /// 当前游戏目录路径包含中文等非英文字符时返回错误提示（仅启用本地检测模式时生效）。
+    pub fn non_ascii_path_warning(&self) -> Option<&'static str> {
+        self.has_non_ascii_base_dir
+            .then_some("当前游戏路径包含中文等非英文字符，游戏无法运行，请将游戏移动到纯英文路径下")
     }
 
     /// 返回当前启用 VFS 时的 Option 多目录冲突提示（未启用或无冲突时返回 `None`）。
@@ -636,6 +646,7 @@ impl ConfigEditor {
     }
 
     fn draw_internal_banners(&self, ui: &mut egui::Ui, scope_id: Id) {
+        let non_ascii_warning = self.non_ascii_path_warning();
         let has_migration = self.loaded.migrated_from_v1;
         let option_conflict = self.option_dir_conflict_message();
         let io_dll_warnings: Vec<String> =
@@ -645,7 +656,8 @@ impl ConfigEditor {
             .into_iter()
             .map(|d| d.message.clone())
             .collect();
-        if !has_migration
+        if non_ascii_warning.is_none()
+            && !has_migration
             && option_conflict.is_none()
             && io_dll_warnings.is_empty()
             && errors.is_empty()
@@ -662,6 +674,9 @@ impl ConfigEditor {
             )
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 6.0;
+                if let Some(warning) = non_ascii_warning {
+                    banner_box(ui, BANNER_ERR_BG, BANNER_ERR_TEXT, warning);
+                }
                 if has_migration {
                     banner_box(
                         ui,
@@ -2599,5 +2614,42 @@ mod tests {
             editor.cabinet_keys_disabled_notice(),
             Some("高级设置中已关闭 IO4 仿真，以下按键绑定不生效")
         );
+    }
+
+    #[test]
+    fn non_ascii_path_warning_only_triggers_for_local_non_ascii_dirs() {
+        let mem_editor = ConfigEditor::from_toml(
+            "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n",
+        )
+        .unwrap();
+        assert_eq!(mem_editor.non_ascii_path_warning(), None);
+        assert_eq!(ConfigEditor::new_initial().non_ascii_path_warning(), None);
+
+        let temp_root = std::env::temp_dir();
+        if temp_root.to_str().is_some_and(str::is_ascii) {
+            let ascii_dir = temp_root.join(format!("applechu-editor-ascii-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&ascii_dir);
+            std::fs::create_dir_all(&ascii_dir).unwrap();
+            let loaded = LoadedConfig::parse(
+                &ascii_dir,
+                "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n",
+            )
+            .unwrap();
+            let editor = ConfigEditor::from_loaded(loaded, EnvironmentOptions::default());
+            assert_eq!(editor.non_ascii_path_warning(), None);
+            let _ = std::fs::remove_dir_all(&ascii_dir);
+        }
+
+        let cn_dir = temp_root.join(format!("applechu-editor-中文-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&cn_dir);
+        std::fs::create_dir_all(&cn_dir).unwrap();
+        let loaded = LoadedConfig::parse(
+            &cn_dir,
+            "ConfigVersion = 2\n[Server]\nKeychip = \"A69E-01A88888888\"\n",
+        )
+        .unwrap();
+        let editor = ConfigEditor::from_loaded(loaded, EnvironmentOptions::default());
+        assert!(editor.non_ascii_path_warning().is_some());
+        let _ = std::fs::remove_dir_all(&cn_dir);
     }
 }
